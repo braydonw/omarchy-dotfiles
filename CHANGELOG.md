@@ -1,0 +1,25 @@
+# Changelog
+
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-23
+
+### Added
+
+- An Omarchy bar widget with Git status indicators and a keyboard-driven panel.
+- A `dotfiles` CLI and setup wizard for new or existing bare Git repositories.
+- File selection, diffs, staging, checkpoints, fast-forward pulls and restores
+  that preserve later history.
+- Shared, profile and local TOML settings for apps, keybindings and bar layouts.
+  Superwhisper microphone preferences stay on each machine.
+- An app inventory with Omarchy defaults, curated installers, user apps and
+  saved installation preferences.
+- Optional systemd checks and notifications. Background fetches require
+  permission on each machine.
+- An audit command and maintenance skill for reviewing Omarchy updates.
+
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/braydonw/omarchy-dotfiles/tree/v0.1.0
