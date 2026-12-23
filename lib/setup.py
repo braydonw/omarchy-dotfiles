@@ -61,35 +61,138 @@ def yes(prompt):
     return input(prompt + " [y/N] ").strip().lower() in ("y", "yes")
 
 
+def bitwarden_agent():
+    """Probe Bitwarden only. Keep key fingerprints and comments out of wizard output."""
+    sock = HOME / ".bitwarden-ssh-agent.sock"
+    if not sock.is_socket():
+        return "Bitwarden's SSH agent socket is missing (~/.bitwarden-ssh-agent.sock)."
+    try:
+        result = subprocess.run(
+            ["ssh-add", "-l"],
+            env={**os.environ, "SSH_AUTH_SOCK": str(sock)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "Bitwarden did not respond. Check for an unlock prompt."
+    if result.returncode == 0:
+        os.environ["SSH_AUTH_SOCK"] = str(sock)
+        return ""
+    if result.returncode == 1:
+        return (
+            "The agent has no available keys. Unlock and sync the vault containing your GitHub SSH key."
+        )
+    return "Cannot reach the Bitwarden SSH agent. Restart Bitwarden and check its SSH agent setting."
+
+
+def setup_bitwarden(confirm):
+    require(shutil.which("ssh-add"), "Install OpenSSH to use Bitwarden, or select HTTPS.")
+    problem = bitwarden_agent()
+    if not problem:
+        return True
+    desktop = shutil.which("bitwarden-desktop") or shutil.which("bitwarden")
+    if not desktop:
+        confirm("Install Bitwarden Desktop?")
+        run("omarchy", "pkg", "add", "bitwarden", interactive=True)
+        desktop = shutil.which("bitwarden-desktop") or shutil.which("bitwarden")
+    print("Sign in to Bitwarden Desktop and unlock your vault.")
+    print("In Settings > App settings, turn on Enable SSH agent. Leave Bitwarden running.")
+    if desktop:
+        subprocess.Popen(
+            [desktop],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    while problem:
+        print(problem)
+        answer = input("Enter to retry, H to use HTTPS, or Q to cancel: ").strip().lower()
+        if answer == "h":
+            return False
+        require(answer != "q", "Canceled.")
+        problem = bitwarden_agent()
+    return True
+
+
+def github_login(confirm, ssh):
+    if not shutil.which("gh"):
+        confirm("Install GitHub CLI for the repository picker?")
+        run("omarchy", "pkg", "add", "curated", "github-cli", interactive=True)
+    query = ("gh", "api", "--hostname", "github.com", "user", "--jq", ".login")
+    user = run(*query, check=False)
+    if not user:
+        if os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN"):
+            raise ValueError("GitHub sign-in failed. Check GH_TOKEN or GITHUB_TOKEN before retrying.")
+        print("GitHub CLI needs access to list repositories, even when Git uses SSH.")
+        confirm("Sign in to GitHub in your browser?")
+        run(
+            "gh",
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--web",
+            "--git-protocol",
+            "ssh" if ssh else "https",
+            "--skip-ssh-key",
+            interactive=True,
+        )
+        user = run(*query)
+    return name(user)
+
+
+def token_remote():
+    selected = input("Existing GitHub repository (owner/repo): ").strip().removesuffix(".git")
+    require(
+        re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[\w.-]{1,100}", selected, re.ASCII)
+        and selected.split("/")[1] not in (".", ".."),
+        "Enter owner/repo only.",
+    )
+    require(
+        (Path(run("git", "--exec-path")) / "git-credential-libsecret").is_file(),
+        "Git's libsecret helper is unavailable. Choose GitHub CLI or a manual URL.",
+    )
+    page = "https://github.com/settings/personal-access-tokens"
+    print("Choose only", selected, "and grant Contents: Read and write for sync.")
+    print("Enter your GitHub username and paste the token only at Git's password prompt.")
+    print("Git will use the desktop keyring for this repository.")
+    print(page)
+    if yes("Open the fine-grained token page?"):
+        run("omarchy", "launch", "browser", page, check=False, interactive=True)
+    return "https://github.com/" + selected + ".git", "libsecret"
+
+
 def remote_choice(confirm):
-    auth = choice("Authentication", ["HTTPS · GitHub CLI", "SSH · Bitwarden", "Manual Git URL"])
+    auth = choice(
+        "Authentication",
+        [
+            "HTTPS · GitHub CLI",
+            "SSH · Bitwarden",
+            "HTTPS · Fine-grained token",
+            "Manual Git URL",
+        ],
+    )
     if auth.startswith("Manual"):
         url = input("HTTPS or SSH repository URL: ").strip()
         require(
             re.fullmatch(r"(https://[\w.-]+/|git@[\w.-]+:|ssh://git@[\w.-]+/)[\w./-]+", url),
             "Enter an HTTPS or SSH URL without passwords.",
         )
-        return url
-    ssh = auth.startswith("SSH")
-    if ssh:
-        if not shutil.which("bitwarden"):
-            confirm("Install Bitwarden?")
-            run("omarchy", "pkg", "add", "bitwarden", interactive=True)
-        input("Sign into Bitwarden and enable Settings > SSH agent. Press Enter to test. ")
-        os.environ["SSH_AUTH_SOCK"] = str(HOME / ".bitwarden-ssh-agent.sock")
-        run("ssh-add", "-l")
-    if not (
-        shutil.which("gh")
-        and run("gh", "api", "user", "--jq", ".login", check=False)
-        and run("git", "config", "--global", "user.email", check=False)
-    ):
-        print("Omarchy will offer GitHub sign-in. Credentials stay with GitHub CLI.")
-        run("omarchy", "setup", "git", interactive=True)
-    user = name(run("gh", "api", "user", "--jq", ".login"))
+        return url, ""
+    if "Fine-grained" in auth:
+        return token_remote()
+    ssh = auth.startswith("SSH") and setup_bitwarden(confirm)
+    user = github_login(confirm, ssh)
     create = "Create a new private repository"
     repos = run(
         "gh",
         "api",
+        "--hostname",
+        "github.com",
         "--paginate",
         "user/repos?per_page=100&sort=updated",
         "--jq",
@@ -101,8 +204,44 @@ def remote_choice(confirm):
     if selected == create:
         selected = user + "/" + name(input("New private repository name: ").strip())
         confirm("Create private GitHub repository " + selected + "?")
-        run("gh", "repo", "create", selected, "--private", interactive=True)
-    return ("git@github.com:" if ssh else "https://github.com/") + selected + ".git"
+        run(
+            "gh",
+            "repo",
+            "create",
+            selected,
+            "--private",
+            env={"GH_HOST": "github.com"},
+            interactive=True,
+        )
+    if ssh:
+        return "git@github.com:" + selected + ".git", ""
+    return "https://github.com/" + selected + ".git", "!gh auth git-credential"
+
+
+def clone(repo, confirm):
+    url, helper = remote_choice(confirm)
+    confirm(f"Clone {url} into {repo.path}?")
+    options = []
+    if helper:
+        # Reset inherited helpers for this host in the clone only, including the initial fetch.
+        prefix = "credential.https://github.com."
+        options = ["--config", prefix + "helper=", "--config", prefix + "helper=" + helper]
+        if helper == "libsecret":
+            options.extend(["--config", prefix + "useHttpPath=true"])
+    run("git", "clone", "--bare", *options, "--", url, repo.path, interactive=True)
+    repo.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    if repo.history(limit=1):
+        repo.fetch()
+
+
+def commit_identity(repo):
+    for field in ("name", "email"):
+        key = "user." + field
+        if not repo.git("config", "--get", key, check=False):
+            value = input(f"Git commit {field} for this repository only (Enter to skip): ").strip()
+            if value:
+                require(value.isprintable() and len(value) <= 254, "Invalid Git identity")
+                repo.git("config", "--local", key, value)
 
 
 def checkout(repo, confirm):
@@ -154,7 +293,7 @@ def checkout(repo, confirm):
             repo.git("checkout-index", "-f", "--", *files[start : start + 200])
 
 
-def wizard(confirm, choose):
+def wizard(confirm, choose, recover=None):
     repo = Repo()
     if not repo.exists():
         action = choice(
@@ -172,12 +311,7 @@ def wizard(confirm, choose):
             if action == "Start locally":
                 run("git", "init", "--bare", "-b", "main", repo.path)
             else:
-                url = remote_choice(confirm)
-                confirm(f"Clone {url} into {repo.path}?")
-                run("git", "clone", "--bare", "--", url, repo.path, interactive=True)
-                repo.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-                if repo.history(limit=1):
-                    repo.fetch()
+                clone(repo, confirm)
     else:
         confirm("Adopt existing repository " + str(repo.path) + "?")
     require(
@@ -187,6 +321,7 @@ def wizard(confirm, choose):
     if not (repo.path / "index").exists() and repo.history(limit=1):
         checkout(repo, confirm)
     repo.prepare()
+    commit_identity(repo)
     for src in (ROOT / "examples").glob("*.toml"):
         target = SHARED if src.name == "config.toml" else CONFIG / "profiles" / src.name
         if not target.exists():
@@ -214,7 +349,7 @@ def wizard(confirm, choose):
     print(
         "Track config.toml and profiles through Files > Untracked. Review sensitive paths before syncing."
     )
-    return cfg.apply(which, confirm, choose)
+    return cfg.apply(which, confirm, choose, recover)
 
 
 def tick(repo):

@@ -63,7 +63,7 @@ FILE_ACTIONS = {"add", "stage", "unstage", "untrack", "ignore", "unignore", "dis
 
 def checkup(repo):
     findings = []
-    for binary in ("git", "omarchy", "pacman", "gum", "hyprctl", "gh"):
+    for binary in ("git", "omarchy", "pacman", "gum", "hyprctl"):
         if not shutil.which(binary):
             findings.append("Missing: " + binary)
     if not repo.exists():
@@ -117,6 +117,24 @@ def main(o):
         require(all(s.isdigit() and 0 < int(s) <= len(items) for s in answer), "Invalid selection")
         return [x for i, x in enumerate(items, 1) if str(i) in answer]
 
+    def install_failed(key, error):
+        print(clean(error), file=sys.stderr)
+        while True:
+            answer = (
+                input(f"{key}: [s]kip once, [i]gnore on this machine, [r]etry, or [q]uit: ")
+                .strip()
+                .lower()
+            )
+            if answer in ("s", "skip"):
+                return "skip"
+            if answer in ("i", "ignore"):
+                return "ignore"
+            if answer in ("r", "retry"):
+                return "retry"
+            if answer in ("q", "quit", ""):
+                raise ValueError("Stopped. Run dotfiles apply to review remaining changes.")
+
+    recover = install_failed if sys.stdin.isatty() and not (o.yes or o.json) else None
     if op == "help":
         return HELP
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
@@ -136,7 +154,7 @@ def main(o):
             "note": "No files, packages or remotes changed.",
         }
     if op == "setup":
-        return setup.wizard(confirm, choose)
+        return setup.wizard(confirm, choose, recover)
     if op == "tick":
         return setup.tick(repo)
     if op == "doctor":
@@ -173,11 +191,11 @@ def main(o):
         return {"opened": str(target)}
     if op == "profile":
         if arg == "use":
-            return cfg.apply(args[1], confirm, choose)
+            return cfg.apply(args[1], confirm, choose, recover)
         require(arg in ("", "list"), "Use profile list or profile use NAME")
         return {"active": profile(), "profiles": cfg.profiles()}
     if op == "apply":
-        return cfg.apply(arg or None, confirm, choose)
+        return cfg.apply(arg or None, confirm, choose, recover)
     if op == "migrate":
         return cfg.migrate(repo, confirm)
     if op == "capture":

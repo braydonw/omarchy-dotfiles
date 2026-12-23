@@ -58,8 +58,28 @@ Then run the setup wizard above.
 
 The wizard can adopt `~/.dotfiles`, connect another bare repo, create a
 local one, browse your GitHub repositories or create a private GitHub repo.
-It offers Omarchy Git setup, HTTPS, Bitwarden-backed SSH, and manual URLs.
-For a manual URL, configure credentials and your commit identity first.
+For **HTTPS · GitHub CLI** and **SSH · Bitwarden**, the repository picker
+uses your existing GitHub CLI session or offers browser sign-in. If `gh` is
+missing, the wizard offers to install it. GitHub CLI manages the credentials.
+If no credential store is available, `gh` can fall back to a plaintext file.
+Check the storage location with `gh auth status`. If your Git name or email
+is missing after checkout, the wizard offers to set it for this repository.
+
+For **SSH · Bitwarden**, sign in to Bitwarden Desktop, unlock your vault and
+turn on **Settings → App settings → Enable SSH agent**. Keep the app running.
+Return to the wizard and press Enter to retry, or press `H` for GitHub CLI
+over HTTPS. The SSH check looks for a key at `~/.bitwarden-ssh-agent.sock`.
+GitHub must also recognize your public key. The SSH agent works without
+the Bitwarden CLI.
+
+For **HTTPS · Fine-grained token**, enter an existing `owner/repo`.
+The wizard can open [GitHub's fine-grained token settings](https://github.com/settings/personal-access-tokens).
+Limit access to that repository and grant **Contents: Read and write** for
+sync. Enter the token only at Git's password prompt. Git uses `libsecret`
+and your desktop keyring, with the repository path included in the lookup.
+This option and **Manual Git URL** skip the picker. Manual URLs use your
+existing Git credentials.
+
 Only clone dotfiles you trust. They may include shell startup files, executable
 bar widgets and bindings. Review the listed paths before restoring. Files that
 would be replaced are copied under `~/.local/state/bw.dotfiles/backups/`.
@@ -71,6 +91,21 @@ operations and rerun `dotfiles apply` later. New configs are created from
 `examples/`; explicitly track them through Files or `dotfiles add`. The CLI
 and agent skill are symlinked from the plugin checkout. Open a new shell for
 the optional Bash `df` shorthand. `df -h` still invokes the system utility.
+
+### Resuming an interrupted install
+
+Once you've selected a profile, `dotfiles apply` reviews what remains.
+If a package installer fails during interactive setup or apply, you can retry,
+skip it once, ignore it on this machine or stop. `--yes` and `--json` stop on
+failure. Use `dotfiles apps remember NAME forget local` to clear a local override.
+
+If `apps.install` includes `bitwarden-cli` and Arch requires a conflicting
+Node.js LTS package, Dotfiles offers Bitwarden's standalone `bw` through
+mise. It leaves system Node.js and your development tools in place. The local
+mise setting lives in `~/.config/mise/conf.d/bw-dotfiles-bitwarden.toml`.
+Check it with `mise which bw` and update it with `mise up bitwarden`.
+Existing Arch installations still count as installed. Explicit `apps.packages`
+and `apps.aur` entries keep their requested source.
 
 ## Panel
 

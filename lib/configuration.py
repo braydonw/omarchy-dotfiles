@@ -378,24 +378,44 @@ def plan(which=None):
     return sorted(result, key=lambda r: r["kind"] == "remove")
 
 
-def apply(which, confirm, choose):
+def apply(which, confirm, choose, recover=None):
     cfg = config(which)
     changes = render(cfg, which)
     items = plan(which)
     selected = choose(items)
     files = {}
+    skipped = []
     for item in selected:
         key = item["name"]
         if item["kind"] == "file":
             files[HOME / key] = changes[HOME / key]
         elif item["kind"] == "default":
+            if apps.PACKAGES.get(item["value"], item["value"]) in skipped:
+                # Setting a default can silently retry its installer.
+                skipped.append(f"default {key}")
+                continue
             confirm(f"Set {key} to {item['value']}")
             run("omarchy", "default", key, item["value"], interactive=True)
         elif item["kind"] == "plugin":
             confirm(f"Install plugin {key}? Plugins run unsandboxed.")
             run("omarchy", "plugin", "add", key, "--enable", interactive=True)
         else:
-            apps.apply(item["app"], item["kind"], confirm)
+            while True:
+                try:
+                    apps.apply(item["app"], item["kind"], confirm)
+                    break
+                except apps.InstallError as e:
+                    if not recover:
+                        raise
+                    action = recover(key, str(e))
+                    if action == "retry":
+                        continue
+                    if action == "ignore":
+                        remember(key, "ignore", "local")
+                    elif action != "skip":
+                        raise
+                    skipped.append(key)
+                    break
     if files:
         # An installer can edit the live bar or keybindings itself.
         newest = render(cfg, which)
@@ -407,7 +427,10 @@ def apply(which, confirm, choose):
         apply_files(files)
     if which and which != profile():
         update(LOCAL, "machine", {"profile": which})
-    return {"profile": profile(), "applied": len(selected)}
+    result = {"profile": profile(), "applied": len(selected) - len(skipped)}
+    if skipped:
+        result["skipped"] = skipped
+    return result
 
 
 def baseline():
