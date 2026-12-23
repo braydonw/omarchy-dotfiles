@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "bw.dotfiles",
   "name": "Dotfiles",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "braydonw",
   "description": "Manage your home Git repository, machine profiles and Omarchy apps.",
   "kinds": ["bar-widget"],

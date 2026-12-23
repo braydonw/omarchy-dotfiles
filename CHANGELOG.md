@@ -5,6 +5,21 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+### Changed
+
+- All six tabs now use compact action icons. Hover over an icon or highlight
+  it with Tab and the arrow keys to see the same action name.
+- Tooltips explain Git counts, file status, filters and app preferences.
+  Hover over a shortened name to read it in full.
+- Apps now lists Preview changes, Review and apply, then Create launcher.
+
+### Fixed
+
+- Shift + Tab goes directly to the last action from the list. Enter in the
+  checkpoint prompt respects the selected action, including Cancel.
+
 ## [0.2.2] - 2026-12-23
 
 ### Fixed
@@ -51,7 +66,8 @@ and [Semantic Versioning](https://semver.org/).
   permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.1.0...v0.2.0

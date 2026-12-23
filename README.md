@@ -111,10 +111,12 @@ and `apps.aur` entries keep their requested source.
 
 Click the icon or press **Super + Ctrl + G** after applying the sample binding.
 If another action owns that shortcut, edit `[[keybindings.add]]` first.
+Hover over an action icon to see its name. Press **Tab** to highlight an
+action and see the same name at the bottom of the panel.
 
 | Keys | Action |
 | --- | --- |
-| Left / Right | Change tabs, or cycle actions in a detail view |
+| Left / Right | Change tabs, or cycle actions when an action is highlighted |
 | 1 through 4 or Ctrl + Left / Right | Choose a view in Files or Apps. Press 2 in Apps for Catalog. |
 | Up / Down, Enter | Select and open |
 | Tab / Shift + Tab | Cycle footer actions |
