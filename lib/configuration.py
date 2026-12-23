@@ -6,6 +6,7 @@ import json
 import re
 
 import apps
+import launchers
 from common import (
     BINDINGS,
     CONFIG,
@@ -32,6 +33,7 @@ from common import (
 SCHEMA = {
     "apps": ("install", "remove", "aur", "packages", "ignore"),
     "webapps": ("install", "remove", "ignore"),
+    "launchers": ("web", "tui"),
     "bar": ("enable", "disable"),
     "keybindings": ("add", "replace", "remove"),
     "plugins": ("install",),
@@ -85,6 +87,8 @@ def binding(entry):
 
 
 def identity(section, value):
+    if section == "launchers":
+        return value["name"]
     if isinstance(value, dict):
         return value["key"]
     if section == "apps":
@@ -92,9 +96,10 @@ def identity(section, value):
     return value
 
 
-def merge(layers):
+def merge(layers, local_layer=None):
     cfg = {}
     for source in layers:
+        seen = set()
         require(source.get("version", 1) == 1, "Unsupported configuration version")
         for section, table in source.items():
             if section == "version":
@@ -116,7 +121,14 @@ def merge(layers):
                         isinstance(val, list) and len(val) <= 500, f"Expected a list for {section}.{key}"
                     )
                     for v in val:
-                        if section == "keybindings" and key != "remove":
+                        if section == "launchers":
+                            title = launchers.validate(key, v)
+                            require(title not in seen, f"Duplicate launcher: {title}")
+                            seen.add(title)
+                            if source is local_layer:
+                                v = dict(v, _local=True)
+                            ident = v
+                        elif section == "keybindings" and key != "remove":
                             ident = binding(v)
                         else:
                             require(
@@ -135,6 +147,8 @@ def merge(layers):
                         for group, entries in out.items():
                             out[group] = [x for x in entries if identity(section, x) != resolved]
                         out.setdefault(key, []).append(v)
+    custom = launchers.definitions(cfg)
+    require(len({launchers.slug(t) for t in custom}) == len(custom), "Conflicting launcher icon names")
     return cfg
 
 
@@ -144,8 +158,9 @@ def config(which=None):
     data = [load(SHARED)]
     if which != "shared":
         data.append(load(layer(which)))
-    data.append({k: v for k, v in load(LOCAL).items() if k in SCHEMA})
-    return merge(data)
+    local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA}
+    data.append(local_layer)
+    return merge(data, local_layer)
 
 
 def remember(key, action, scope):
@@ -153,6 +168,20 @@ def remember(key, action, scope):
     file = layer(scope)
     section = "webapps" if key.startswith("launcher:") else "apps"
     item = key[9:] if section == "webapps" else name(key)
+    if section == "webapps" and item not in apps.launchers():
+        if scope == "local":
+            cfg = config()
+        else:
+            # Never promote a machine-only URL or icon when editing a shared preference.
+            layers = [load(SHARED)]
+            if scope != "shared":
+                layers.append(load(file))
+            cfg = merge(layers)
+            require(
+                action == "forget" or item not in launchers.definitions(load(LOCAL)),
+                "Forget the local override before sharing this launcher.",
+            )
+        return launchers.remember(cfg, item, action, scope)
     require(action in SCHEMA[section] + ("forget",), "Unknown preference")
     old = load(file).get(section, {})
     changes = {}
@@ -327,8 +356,14 @@ def plan(which=None):
         diff = "".join(difflib.unified_diff(read(p).splitlines(True), text.splitlines(True), n=1))
         result.append({"kind": "file", "name": str(p.relative_to(HOME)), "diff": diff})
     for r in apps.inventory(cfg):
-        if r["desired"] and (r["desired"] == "install") != r["installed"]:
-            result.append({"kind": r["desired"], "name": r["name"], "app": r})
+        if r["desired"] and (
+            (r["desired"] == "install") != r["installed"]
+            or (r["desired"] == "install" and r.get("change"))
+        ):
+            operation = {"kind": r["desired"], "name": r["name"], "app": r}
+            if r.get("custom"):
+                operation["value"] = " · ".join(filter(None, [r["description"], r["change"]]))
+            result.append(operation)
     for k, v in cfg.get("defaults", {}).items():
         current = run("omarchy", "default", k, check=False)
         resets = any(item["kind"] == "install" and item["app"]["category"] == k for item in result)

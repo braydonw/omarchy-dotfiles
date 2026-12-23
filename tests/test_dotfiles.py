@@ -1,5 +1,6 @@
 """All writes and Git operations stay inside a disposable HOME."""
 
+import base64
 import json
 import os
 import subprocess
@@ -280,6 +281,144 @@ except ValueError as e: print(e)
 else:raise AssertionError("overrode an existing shortcut")
 """)
         self.assertIn("already in use", result)
+
+    def test_custom_web_capture_plan_repair_and_forget(self):
+        self.write(".config/dotfiles/config.toml", "version=1\n# Preserve this comment\n")
+        self.write(".config/dotfiles/profiles/laptop.toml", "[apps]\ninstall=[]\n")
+        self.write(
+            ".local/share/applications/Example.desktop",
+            """[Desktop Entry]
+Name=Example
+Type=Application
+Exec=omarchy-launch-webapp "https://example.org/a%%20b"
+Icon=example
+""",
+        )
+        icon = self.write(".local/share/icons/hicolor/256x256/apps/example.png", "")
+        icon.write_bytes(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+            )
+        )
+        result = self.py("""
+import apps,configuration as c,launchers as l,json
+from pathlib import Path
+apps.defaults=lambda:set()
+apps.catalog=lambda:{}
+apps.launchers=lambda:set()
+apps.run=lambda *a,**kw:""
+calls=[]
+def native(*args,**kw):
+    if args[0]=="update-desktop-database":return
+    calls.append(args[:4])
+    dest=Path(kw['env']['HOME'])/'.local/share/applications/Example.desktop'
+    dest.parent.mkdir(parents=True)
+    dest.write_text('[Desktop Entry]\\nName=Example\\nType=Application\\nIcon=example\\nExec=omarchy-launch-webapp "https://example.org/a%%20b"\\n')
+l.run=native
+key="launcher:Example"
+saved=c.remember(key,"install","shared")
+assert c.plan()==[]
+assert l.definitions(c.config())['Example'][1]['url']=='https://example.org/a%20b'
+c.remember(key,"remove","laptop")
+assert c.plan("laptop")[0]["kind"]=="remove" and not c.plan()
+c.remember(key,"forget","laptop")
+assert not c.plan("laptop")
+file=l.DESKTOP/'Example.desktop'
+file.write_text(file.read_text().replace("example.org","different.example"))
+assert c.plan()[0]["app"]["change"]=="Launch target changed"
+file.unlink()
+(l.ICONS/'example.png').unlink()
+assert c.plan()[0]["name"]==key
+c.apply(None,lambda msg:None,lambda items:items)
+assert not c.plan()
+(l.ICONS/'example.png').write_bytes(b'corrupt')
+assert c.plan()[0]["app"]["change"]
+c.apply(None,lambda msg:None,lambda items:items)
+assert not c.plan()
+c.remember(key,"remove","shared")
+c.apply(None,lambda msg:None,lambda items:items)
+assert not file.exists() and not c.plan()
+c.remember(key,"forget","shared")
+assert key not in [r["name"] for r in apps.inventory(c.config())]
+print(json.dumps([saved["track_icon"],calls]))
+""")
+        path, calls = json.loads(result)
+        self.assertEqual((self.home / path).read_bytes(), icon.read_bytes())
+        self.assertEqual(calls, [["omarchy", "webapp", "install", "Example"]] * 2)
+        self.assertIn("# Preserve", (self.home / ".config/dotfiles/config.toml").read_text())
+
+    def test_create_tui_and_local_favicon(self):
+        self.py("""
+import launchers as l,configuration as c
+from pathlib import Path
+calls=[]
+def native(*args,**kw):
+    if args[0]=="update-desktop-database":return
+    calls.append(args)
+    dest=Path(kw["env"]["HOME"])/".local/share/applications"/(args[3]+".desktop")
+    dest.parent.mkdir(parents=True)
+    dest.write_text("[Desktop Entry]")
+l.run=native
+l.favicon=lambda url: l.PNG+b"1234IHDR"+b"\\x00\\x00\\x00\\x01"*2
+for args in [["web","Docs","https://example.org","","local"],["tui","Monitor","btop","terminal","shared","float"]]:
+    l.create(args,["shared","local"],c.config(),lambda msg:None)
+assert calls[1]==("omarchy","tui","install","Monitor","btop","float","terminal")
+assert l.icon_source(l.definitions(c.config())["Docs"][1])==l.STATE/"icons/docs.png"
+assert "Docs" not in c.SHARED.read_text()
+assert not (c.CONFIG/"icons/docs.png").exists()
+assert l.definitions(c.config())["Monitor"][1]["command"]=="btop"
+""")
+
+    def test_reject_unsafe_launchers(self):
+        for title, url in [
+            ("../Example", "https://example.org"),
+            ("Docs", "file:///etc/passwd"),
+            ("Docs", "https://secret@example.org/"),
+            ("Docs", "https://example.org/\\nExec=bad"),
+        ]:
+            self.cli("apps", "create", "web", title, url, "browser", "--yes", fail=True)
+        self.cli("apps", "create", "tui", "Test", "sh -c whoami", "terminal", "--yes", fail=True)
+        self.assertFalse((self.home / ".config/dotfiles/config.toml").exists())
+        self.write(
+            ".local/share/applications/Test.desktop",
+            "[Desktop Entry]\nName=Test\nType=Application\nIcon=test\nExec=sh -c 'echo test'\n",
+        )
+        self.write(
+            ".config/dotfiles/config.toml", '[[launchers.web]]\nname="Test"\nurl="https://example.org"\n'
+        )
+        self.py("""
+import launchers as l,configuration as c
+assert not l.inspect_entry("Test")
+row=l.metadata("Test",l.definitions(c.config())["Test"],True)
+assert row["protected"] and row["change"]
+""")
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[[launchers.web]]\nname="Test"\nurl="https://example.org"\nicon="../other.png"\n',
+        )
+        self.cli("validate", fail=True)
+
+    def test_favicon_uses_only_origin_and_never_shares_local_override(self):
+        self.write(
+            ".config/dotfiles/local.toml",
+            '[[launchers.web]]\nname="Docs"\nurl="https://private.example/"\n',
+        )
+        self.py("""
+import configuration as c,launchers as l
+from types import SimpleNamespace
+c.apps.launchers=lambda:set()
+calls=[]
+def fetch(args,**kw):
+    calls.append(args[-1])
+    return SimpleNamespace(returncode=0,stdout=b"not an image")
+l.subprocess.run=fetch
+assert l.favicon("https://example.org/path?query=private") is None
+assert len(calls)==3 and all(url.startswith("https://example.org/") and "private" not in url for url in calls)
+try: c.remember("launcher:Docs","install","shared")
+except ValueError: pass
+else: raise AssertionError("shared a local URL")
+assert not c.SHARED.exists()
+""")
 
     def test_no_background_fetch_without_local_consent(self):
         self.write(".config/dotfiles/config.toml", '[sync]\ncheck_interval="15m"')

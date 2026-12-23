@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 
+import launchers as custom
 from common import HOME, OM, STATE, backup, dump, name, read, require, run
 
 LAUNCHERS = HOME / ".local/share/applications"
@@ -308,7 +309,8 @@ def inventory(cfg, view="all"):
     if view != "catalog":
         stock = launchers()
         extra = {p.stem for p in LAUNCHERS.glob("*.desktop")} - stock
-        for title in sorted(stock | extra):
+        definitions = custom.definitions(cfg)
+        for title in sorted(stock | extra | set(definitions)):
             local_entry = LAUNCHERS / (title + ".desktop")
             exists = local_entry.is_file()
             entry = local_entry if exists else OM / "applications" / local_entry.name
@@ -318,6 +320,8 @@ def inventory(cfg, view="all"):
                 continue
             web = cfg.get("webapps", {})
             desired = next((a for a in ("install", "remove") if title in web.get(a, [])), "")
+            meta = custom.metadata(title, definitions.get(title), exists) if title not in stock else {}
+            desired = meta.get("desired", desired)
             if view == "unmanaged" and (desired or title in web.get("ignore", [])):
                 continue
             out.append(
@@ -331,6 +335,7 @@ def inventory(cfg, view="all"):
                     "source": "",
                     "desired": desired,
                     "protected": title not in stock,
+                    **meta,
                 }
             )
 
@@ -369,6 +374,8 @@ def lookup(rows, key):
 
 
 def command(row, action):
+    if row.get("custom"):
+        return custom.command(row, action)
     key = row["name"]
     if key.startswith("launcher:"):
         title = key[9:]
@@ -392,6 +399,8 @@ def command(row, action):
 
 
 def apply(row, action, confirm):
+    if row.get("custom"):
+        return custom.apply(row, action, confirm)
     cmd = command(row, action)
     warning = ""
     if cmd[:3] == ["omarchy", "install", "terminal"]:

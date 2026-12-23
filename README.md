@@ -15,6 +15,7 @@ Share settings across machines while keeping hardware choices local.
 
 - [Use the keyboard](#panel) to inspect diffs, stage files and restore a checkpoint.
 - [Manage apps](#apps) by comparing what's installed with what each machine should keep.
+- [Create web and TUI launchers](#custom-launchers) and restore them on another machine.
 - [Switch profiles](#shared-settings-and-profiles) to use a battery widget on a laptop and a UPS widget on a desktop.
 - [Use the CLI](#cli) to preview changes or export status as JSON.
 
@@ -234,6 +235,56 @@ intent. The resolver uses curated installers first, then repository packages,
 then an interactive AUR build. Check what installers do: Omarchy's terminal
 installer also switches the default. Removals use pacman's transaction prompt.
 Stock launchers can be restored individually.
+
+### Custom launchers
+
+In **Apps**, select **Create launcher** to open the terminal wizard. For an
+existing launcher, open **My apps**, search for `custom` and select **Keep
+installed**. Review the target and choose a scope. The panel offers to stage
+a captured PNG. Track the configuration file too if it's new.
+
+```sh
+dotfiles apps create
+dotfiles apps create web Docs https://docs.python.org/ web-browser shared
+dotfiles apps create tui Monitor btop utilities-terminal shared float
+dotfiles apps remember 'launcher:Docs' remove laptop
+dotfiles apps remember 'launcher:Docs' forget laptop
+dotfiles plan
+```
+
+An equivalent shared configuration looks like this:
+
+```toml
+[[launchers.web]]
+name = "Docs"
+url = "https://docs.python.org/"
+icon = "web-browser"
+
+[[launchers.tui]]
+name = "Monitor"
+command = "btop"
+style = "float"
+icon = "utilities-terminal"
+```
+
+Use a theme icon name or a PNG file in `~/.config/dotfiles/icons/`. During
+creation you can supply a local PNG path. Leave the web icon blank to have
+Dotfiles try common favicon paths on the HTTPS origin, with a browser icon
+as fallback. This lookup only happens during creation, after confirmation
+or with `--yes`. Local preferences store PNGs in `~/.local/state/bw.dotfiles/icons/`.
+Review URLs for private paths, tokens or account details before sharing.
+
+Definitions match by name. A profile or local definition replaces the whole
+entry. **Keep removed** saves `state = "remove"` and **Forget preference**
+clears the entry from the chosen scope. Preview and apply changes to recreate
+missing launchers, repair changed targets or icons, or remove shortcuts.
+Removing a shortcut leaves its icon and the underlying app in place.
+
+Dotfiles uses Omarchy's native installers to generate `.desktop` files.
+It supports simple HTTPS web apps and single executable names for TUIs
+with `tile` or `float` windows. Install the terminal program separately.
+Launchers with extra actions, shell commands or custom arguments require
+manual review. Dotfiles won't overwrite an unrecognized launcher.
 
 ## Updates and privacy
 
