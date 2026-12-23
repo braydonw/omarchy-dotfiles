@@ -50,7 +50,8 @@ def integrate():
 def choice(prompt, options):
     require(options, "No matching options")
     args = ["gum", "filter", "--header", prompt, "--height", "14"]
-    proc = subprocess.run(args, check=False, input="\n".join(options), capture_output=True, text=True)
+    # Gum draws the menu on stderr and returns only the selection on stdout.
+    proc = subprocess.run(args, check=False, input="\n".join(options), stdout=subprocess.PIPE, text=True)
     item = proc.stdout.strip()
     require(proc.returncode == 0 and item in options, "Canceled.")
     return item
