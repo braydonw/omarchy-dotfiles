@@ -52,8 +52,8 @@ Item {
     ]
     if (!searching || !search.text) return entries
     let q = search.text.toLowerCase()
-    return entries.filter(r => [r.name,r.category,r.source,r.rule,r.desired,
-      appType(r),preference(r),r.desired?t("configured"):""].join(" ").toLowerCase().includes(q))
+    return entries.filter(r => [r.name,r.category,r.source,r.rule,r.desired,r.change,
+      appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(q))
   }
   property var info: ({})
   property string request: ""
@@ -65,7 +65,8 @@ Item {
       let a = ["back"]
       if (item.id) return a.concat(["compare","restore"])
       if (tab===2) {
-        if (!item.protected && (!item.installed || item.package || item.default)) a.push(item.installed?"remove":"install")
+        if (!item.protected && item.custom && item.change) a.push("repair")
+        else if (!item.protected && (!item.installed || item.package || item.default || item.custom)) a.push(item.installed?"remove":"install")
         if (!item.protected) a.push("keep","exclude")
         if (item.desired) a.push("forget")
         return a
@@ -84,7 +85,7 @@ Item {
       if (selected.length) return sub===0 ? ["stage","unstage"] : sub===1?["untrack"]:sub===2?["add","ignore"]:["unignore"]
       return folder ? ["back"] : ["commit","staged"]
     }
-    if (tab===2) return ["plan","apply"]
+    if (tab===2) return ["create","plan","apply"]
     if (tab===3) return info.split ? ["plan","apply","capture"] : ["plan","apply","migrate"]
     if (tab===4) return ["commit","staged"]
     return ["apply"]
@@ -127,6 +128,11 @@ Item {
     try {
       const data=JSON.parse(raw)
       if (data && data.failure) {problem=data.failure;return}
+      if (request==="done" && data?.track_icon) {
+        item=null;actionFocus=0
+        pending={args:["add","--",data.track_icon],description:t("stageIcon").arg(data.track_icon)}
+        return
+      }
       if (request==="info") info=data
       else if (request==="list") entries=data
       else if (request==="show") {
@@ -147,7 +153,7 @@ Item {
     host.close()
   }
   function back() {
-    if (modal) {pending=null;composing=false}
+    if (modal) {pending=null;composing=false;refresh()}
     else if (detail || problem) {detail="";problem=""}
     else if (item) item=null
     else if (searching) {searching=false;search.text=""}
@@ -188,7 +194,8 @@ Item {
     if (["sync","push","pull","setup","apply","migrate"].includes(a)) {terminal([a]);return}
     if (a==="capture") {terminal(["capture",item?item.name:"shared"]);return}
     if (a==="use") {terminal(["profile","use",item.name]);return}
-    if (a==="install" || a==="remove") {terminal(["apps",a,item.name]);return}
+    if (a==="create") {terminal(["apps","create"]);return}
+    if (a==="install" || a==="remove" || a==="repair") {terminal(["apps",a==="repair"?"install":a,item.name]);return}
     if (a==="restore") {terminal(["restore",item.id]);return}
     if (a==="compare") {ask("show",["compare",item.id]);return}
     if (a==="browse") {folder=item.name; item=null;actionFocus=-1;selected=[];entries=[];refresh();return}
@@ -200,7 +207,7 @@ Item {
       args=["apps","remember",item.name,a==="keep"?"install":a==="exclude"?"remove":"forget",scope]
     if (item && item.key==="checks") args=["settings","checks",a]
     if (["stage","unstage","add"].includes(a)) {ask("done",args);return}
-    pending={args:["--yes"].concat(args),description:args.join(" ")};actionFocus=0
+    pending={args:["--yes"].concat(args),description:args.join(" ")+(item?.custom ? "\n\n"+item.description : "")};actionFocus=0
   }
   Keys.onPressed: function(event) {
     const k=Util.readingKey(event)
@@ -481,7 +488,7 @@ Item {
                 id: installedLabel
                 visible: cell.r.installed===true
                 anchors.centerIn: parent
-                text: "󰄬  "+page.t("installed")
+                text: cell.r.change ? page.t("changed") : "󰄬  "+page.t("installed")
                 color: page.accent
                 font.pixelSize: Style.font.bodySmall
               }
@@ -590,10 +597,10 @@ Item {
           if (r.key==="checks") return page.t("checks")+": "+page.info.checks
           if (page.tab===2) {
             const status=[page.t(r.installed?"installed":"absent"),r.version,page.appType(r),
-                          r.default?page.t("bundled"):r.source,page.appCategory(r)]
+                          r.default?page.t("bundled"):r.custom?page.t("custom"):r.source,page.appCategory(r)]
             return [status.filter(Boolean).join("  ·  "),
               r.desired?"󰐃  "+page.t("preference").arg(page.preference(r)):"",
-              r.description,r.route.length?"omarchy install "+r.route.join(" "):""].filter(Boolean).join("\n\n")
+              r.description,r.change,r.route.length?"omarchy install "+r.route.join(" "):""].filter(Boolean).join("\n\n")
           }
           return r.rule || r.note || r.code || ""
         }

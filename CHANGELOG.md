@@ -5,6 +5,16 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- Create and capture custom HTTPS web apps and terminal launchers from Apps or the CLI.
+- Save launcher definitions and PNG icons across machines, override them by
+  profile or keep them local. Look up a favicon when creating a web app.
+- Preview missing or changed launchers, restore them with Omarchy and back
+  up replaced files. Unsupported launcher commands stay protected.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
@@ -21,5 +31,6 @@ and [Semantic Versioning](https://semver.org/).
   permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/braydonw/omarchy-dotfiles/tree/v0.1.0
