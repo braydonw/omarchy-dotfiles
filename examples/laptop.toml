@@ -1,0 +1,3 @@
+[bar]
+enable = ["omarchy.power"]
+disable = ["ups"]

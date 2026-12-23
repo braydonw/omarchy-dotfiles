@@ -1,0 +1,27 @@
+version = 1
+
+[apps]
+install = []
+remove = []
+# Use packages or aur to override automatic installer selection.
+packages = []
+aur = []
+
+[webapps]
+remove = []
+
+[plugins]
+install = []
+
+[defaults]
+# browser = "firefox"
+
+[[keybindings.add]]
+key = "SUPER + CTRL + G"
+description = "Dotfiles"
+panel = "bw.dotfiles"
+
+[notifications]
+remote_changes = true
+uncommitted_after = "24h"
+unpushed_after = "4h"
