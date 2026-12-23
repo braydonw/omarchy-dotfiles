@@ -95,6 +95,8 @@ class Dotfiles(unittest.TestCase):
             ".secrets.env",
             ".ssh/id_rsa",
             ".config/gh/hosts.yml",
+            ".config/Bitwarden CLI/data.json",
+            ".config/mise/conf.d/bw-dotfiles-bitwarden.toml",
             ".config/dotfiles/local.toml",
         ):
             self.write(path, "# private")
@@ -156,6 +158,88 @@ class Dotfiles(unittest.TestCase):
         )
         self.assertEqual(result.stderr.strip(), "Connect your dotfiles")
         self.assertEqual(result.stdout.strip(), "GitHub or Git URL")
+
+    def test_github_web_login_and_existing_auth(self):
+        self.py("""
+import setup as s, os
+from unittest.mock import Mock
+for key in ("GH_TOKEN","GITHUB_TOKEN"):
+    os.environ.pop(key,None)
+for ssh in (True,False):
+    s.shutil.which=lambda exe: None
+    s.setup_bitwarden=lambda confirm: True
+    s.choice=lambda title,opts: opts[1] if ssh or title!="Authentication" else opts[0]
+    s.run=Mock(side_effect=["","","","example","example/dots"])
+    url,helper=s.remote_choice(lambda msg:None)
+    commands=[c.args for c in s.run.call_args_list]
+    assert commands[0]==("omarchy","pkg","add","curated","github-cli")
+    assert commands[2]==("gh","auth","login","--hostname","github.com","--web","--git-protocol",
+                         "ssh" if ssh else "https","--skip-ssh-key")
+    assert url==("git@github.com:" if ssh else "https://github.com/")+"example/dots.git"
+    assert helper==("" if ssh else "!gh auth git-credential")
+s.shutil.which=lambda exe:exe
+s.run=Mock(return_value="example")
+assert s.github_login(None,False)=="example" and s.run.call_count==1
+s.choice=lambda title,opts:opts[-1]
+s.input=lambda msg:"git@example.org:owner/repo.git"
+assert s.remote_choice(None)==("git@example.org:owner/repo.git","") and s.run.call_count==1
+""")
+
+    def test_bitwarden_agent_retry_and_fallback(self):
+        output = self.py("""
+import os,socket,setup as s,subprocess
+from unittest.mock import Mock
+sock=s.HOME/".bitwarden-ssh-agent.sock"
+s.shutil.which=lambda exe: exe if exe in ("ssh-add","bitwarden-desktop") else None
+s.subprocess.Popen=Mock()
+s.run=Mock(side_effect=AssertionError("unexpected package transaction"))
+assert "missing" in s.bitwarden_agent()
+s.input=lambda msg:"h"
+assert s.setup_bitwarden(None) is False
+assert s.subprocess.Popen.call_args.args[0]==["bitwarden-desktop"]
+with socket.socket(socket.AF_UNIX) as agent:
+    agent.bind(str(sock))
+    s.subprocess.run=Mock(side_effect=[subprocess.TimeoutExpired("ssh-add",10),
+        subprocess.CompletedProcess([],2),subprocess.CompletedProcess([],1),
+        subprocess.CompletedProcess([],0,stdout="private-comment")])
+    assert "respond" in s.bitwarden_agent()
+    assert "reach" in s.bitwarden_agent()
+    s.input=lambda msg:""
+    assert s.setup_bitwarden(None)
+    assert os.environ["SSH_AUTH_SOCK"]==str(sock)
+    assert s.subprocess.run.call_args.kwargs["stdout"]==subprocess.DEVNULL
+""")
+        self.assertIn("no available keys", output)
+        self.assertNotIn("private-comment", output)
+
+    def test_fine_grained_token_clone_scopes_credentials_to_repo(self):
+        self.write("helpers/git-credential-libsecret", "")
+        self.py("""
+import setup as s
+s.choice=lambda title,opts:opts[2]
+s.input=lambda prompt:"example/dots"
+s.yes=lambda msg:True
+real=s.run
+commands=[]
+def run(*cmd,**kw):
+    commands.append(cmd)
+    if cmd==("git","--exec-path"): return str(s.HOME/"helpers")
+    if cmd[0]=="omarchy":return ""
+    assert cmd[:3]==("git","clone","--bare") and cmd[-2]=="https://github.com/example/dots.git"
+    return real(*cmd[:-2],s.HOME/".dotfiles",cmd[-1],**kw)
+s.run=run
+repo=s.Repo(s.HOME/"other.git")
+s.clone(repo,lambda msg:None)
+assert commands[1]==("omarchy","launch","browser","https://github.com/settings/personal-access-tokens")
+assert repo.git("config","--local","--get-all","credential.https://github.com.helper")=="\\nlibsecret"
+assert repo.git("config","--local","--get","credential.https://github.com.useHttpPath")=="true"
+assert not s.Repo().git("config","--get","credential.https://github.com.helper",check=False)
+for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
+    s.input=lambda prompt:invalid
+    try:s.token_remote()
+    except ValueError:pass
+    else:raise AssertionError("accepted invalid repository")
+""")
 
     def test_checkout_and_backup(self):
         clone = self.home / ".test"
@@ -250,6 +334,73 @@ print(json.dumps(commands))
                 ["yay", "-Sa", "--", "brave-origin-bin"],
             ],
         )
+
+    def test_node_conflict_uses_standalone_bitwarden(self):
+        self.write(".config/dotfiles/config.toml", '[apps]\ninstall=["bitwarden-cli"]')
+        self.py("""
+import apps,configuration as c
+from types import SimpleNamespace
+apps.shutil=SimpleNamespace(which=lambda name:name)
+apps.catalog=lambda:{}
+apps.defaults=lambda:set()
+apps.launchers=lambda:set()
+provider="nodejs"
+installed=False
+calls=[]
+def run(*args,**kw):
+    global installed
+    if args[:2]==("pacman","-Si"):return "Depends On      : nodejs-lts-jod  argon2  semver\\nOptional Deps : None"
+    if args[:2]==("pacman","-Qq"):return provider
+    if args[0]=="pacman":return ""
+    if args[:2]==("mise","which"):return "bitwarden" if installed else ""
+    assert args==("mise","use","--path",str(apps.BW_MISE),"bitwarden@latest")
+    calls.append(args)
+    installed=True
+apps.run=run
+row=c.plan()[0]["app"]
+for provider in ("nodejs-lts-jod",""):
+    assert apps.command(row,"install")==["omarchy","pkg","add","bitwarden-cli"]
+provider="nodejs"
+assert not apps.node_conflict("Depends On : nodejs\\nOptional Deps : nodejs-lts-jod")
+try: apps.command(dict(row,manual=True),"install")
+except apps.InstallError:pass
+else:raise AssertionError("overrode explicit package source")
+assert apps.command(dict(row,aur=True),"install")[0]=="yay"
+confirmed=[]
+assert c.apply(None,confirmed.append,lambda items:items)["applied"]==1
+assert len(calls)==1 and "standalone" in confirmed[0]
+assert not c.plan()
+assert apps.inventory(c.config())[0]["source"]=="mise"
+assert not c.LOCAL.exists()
+""")
+
+    def test_install_failure_recovery(self):
+        self.write(".config/dotfiles/config.toml", '[apps]\ninstall=["one","two"]')
+        self.py("""
+import apps,configuration as c
+apps.catalog=lambda:{}
+apps.defaults=lambda:set()
+apps.launchers=lambda:set()
+attempts=[]
+def run(*args,**kw):
+    if args[0]=="pacman":return "package" if args[1]=="-Si" else ""
+    attempts.append(args[-1])
+    if args[-1]=="one":raise ValueError("omarchy exited with 1")
+apps.run=run
+choose=lambda items:items
+try:c.apply(None,lambda msg:None,choose)
+except apps.InstallError:pass
+else:raise AssertionError("ignored failure without consent")
+assert attempts==["one"]
+steps=iter(["retry","skip"])
+result=c.apply(None,lambda msg:None,choose,lambda key,e:next(steps))
+assert result["skipped"]==["one"] and result["applied"]==1
+assert attempts==["one","one","one","two"] and not c.LOCAL.exists()
+c.apply(None,lambda msg:None,choose,lambda key,e:"ignore")
+assert c.config()["apps"]["install"]==["two"]
+assert c.load(c.LOCAL)["apps"]["ignore"]==["one"]
+assert c.load(c.SHARED)["apps"]["install"]==["one","two"]
+""")
 
     def test_launcher_types(self):
         cases = {

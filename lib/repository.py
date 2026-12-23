@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from common import (
+    BW_MISE,
     CONFIG,
     HOME,
     LOCAL,
@@ -23,6 +24,9 @@ from common import (
 )
 
 PRIVATE = (
+    str(BW_MISE.relative_to(HOME)),
+    ".config/Bitwarden CLI",
+    ".config/Bitwarden",
     ".ssh",
     ".gnupg",
     ".secrets.env",
@@ -38,6 +42,7 @@ PRIVATE = (
 )
 LEGACY = (".dotfiles/bootstrap", ".dotfiles/setup", ".dotfiles/ups-setup", ".dotfiles/nut/")
 EXCLUDES = (
+    str(BW_MISE.relative_to(HOME)),
     ".config/dotfiles/local.toml",
     ".config/omarchy/plugins/bw.dotfiles/",
     ".local/bin/dotfiles",

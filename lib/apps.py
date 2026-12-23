@@ -7,7 +7,19 @@ import shutil
 import subprocess
 
 import launchers as custom
-from common import HOME, OM, STATE, backup, dump, name, read, require, run
+from common import (
+    BW_MISE,
+    HOME,
+    OM,
+    STATE,
+    backup,
+    dump,
+    load,
+    name,
+    read,
+    require,
+    run,
+)
 
 LAUNCHERS = HOME / ".local/share/applications"
 PACKAGES = {
@@ -205,6 +217,13 @@ def catalog():
     return result
 
 
+def mise_bitwarden():
+    return (
+        bool(shutil.which("mise"))
+        and run("mise", "which", "bw", "--plugin", env={"MISE_OFFLINE": "1"}, check=False) == "bitwarden"
+    )
+
+
 def inventory(cfg, view="all"):
     cat = catalog()
     base = defaults()
@@ -228,6 +247,8 @@ def inventory(cfg, view="all"):
     manual = set(wanted.get("packages", []))
     pinned = aur | manual
     keys = base | explicit | set(cat) | pinned | removals | installs
+    if BW_MISE.is_file():
+        keys.add("bitwarden-cli")
     keys = {
         PACKAGES.get(k, k) if k not in pinned and k not in base and k not in explicit else k
         for k in keys
@@ -244,6 +265,10 @@ def inventory(cfg, view="all"):
         category, route, label = cat.get(key, ("", [], key))
         aliases = {key, label} if route and category not in ("AI CLI", "dev-env", "cli") else {key}
         enabled = key in installed
+        standalone = key == "bitwarden-cli" and not enabled and key not in pinned and mise_bitwarden()
+        if standalone:
+            enabled = True
+            descriptions[key] = "Standalone Bitwarden CLI managed by mise. Use mise to uninstall it."
         if category == "dev-env":
             tools = HOME / ".local/share/mise/installs" / label
             enabled = tools.is_dir() and any(p.is_dir() for p in tools.iterdir())
@@ -292,7 +317,9 @@ def inventory(cfg, view="all"):
                 "category": category,
                 "app_type": package_type(key, category),
                 "route": route,
-                "source": "AUR"
+                "source": "mise"
+                if standalone
+                else "AUR"
                 if from_aur
                 else "Omarchy"
                 if route
@@ -373,6 +400,22 @@ def lookup(rows, key):
     }
 
 
+class InstallError(ValueError):
+    """A package install failed or would require replacing a dependency."""
+
+
+def node_conflict(info):
+    # Arch's Bitwarden CLI sometimes pins a specific Node LTS provider.
+    deps = re.search(r"^Depends On\s*:\s*(.+(?:\n[ \t]+.+)*)", info, re.MULTILINE)
+    required = re.search(r"\bnodejs-lts-[a-z0-9-]+", deps[1]) if deps else None
+    if not required:
+        return
+    current = run("pacman", "-Qq", "--", "nodejs", check=False)
+    if current == "nodejs" or (current.startswith("nodejs-lts-") and current != required[0]):
+        return f"Arch's bitwarden-cli requires {required[0]}, which conflicts with {current}."
+    return None
+
+
 def command(row, action):
     if row.get("custom"):
         return custom.command(row, action)
@@ -392,7 +435,18 @@ def command(row, action):
     require(action == "install", "Unknown app operation")
     if row["route"] and not (row["manual"] or row["aur"]):
         return ["omarchy", "install", *row["route"]]
-    if not row["aur"] and run("pacman", "-Si", "--", key, check=False):
+    if not row["aur"] and (info := run("pacman", "-Si", "--", key, env={"LC_ALL": "C"}, check=False)):
+        if key == "bitwarden-cli" and (conflict := node_conflict(info)):
+            if row["manual"] or not shutil.which("mise"):
+                raise InstallError(
+                    conflict + " Use apps.install with mise available for a standalone build."
+                )
+            require(
+                BW_MISE.parent.resolve() == BW_MISE.parent
+                and load(BW_MISE) in ({}, {"tools": {"bitwarden": "latest"}}),
+                f"Review the existing mise configuration at {BW_MISE}",
+            )
+            return ["mise", "use", "--path", str(BW_MISE), "bitwarden@latest"]
         return ["omarchy", "pkg", "add", key]
     require(not row["manual"], "Package is missing from enabled repositories.")
     return ["yay", "-Sa", "--", key]
@@ -407,6 +461,8 @@ def apply(row, action, confirm):
         warning = " (also changes the default terminal)"
     if cmd[0] == "yay":
         warning = " (AUR: review the package build instructions)"
+    if cmd[0] == "mise":
+        warning = " (Arch's package conflicts with system Node.js. Install Bitwarden's standalone CLI?)"
     confirm(shlex.join(cmd) + warning)
     if cmd[0] == "launcher":
         dest = LAUNCHERS / (cmd[2] + ".desktop")
@@ -419,7 +475,18 @@ def apply(row, action, confirm):
             dest.unlink(missing_ok=True)
         run("update-desktop-database", LAUNCHERS, check=False)
     else:
-        run(*cmd, interactive=True)
+        try:
+            run(*cmd, interactive=True)
+            if cmd[0] == "mise" and not mise_bitwarden():
+                raise ValueError(
+                    "mise could not resolve bw. Check 'mise which bw' for conflicting settings"
+                )
+        except (ValueError, OSError) as e:
+            if action != "install":
+                raise
+            raise InstallError(
+                f"Could not install {row['name']}: {e}. See the installer output above."
+            ) from e
         if cmd[0] == "yay":
             dump(
                 STATE / "aur.json",

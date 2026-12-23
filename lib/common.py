@@ -22,6 +22,7 @@ STATE = HOME / ".local/state/bw.dotfiles"
 SHELL = HOME / ".config/omarchy/shell.json"
 PREFS = HOME / ".config/superwhisper/preferences.json"
 BINDINGS = HOME / ".config/hypr/bindings.lua"
+BW_MISE = HOME / ".config/mise/conf.d/bw-dotfiles-bitwarden.toml"
 NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,100}")
 
 
