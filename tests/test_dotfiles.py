@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -302,10 +303,24 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         view = (ROOT / "Dashboard.qml").read_text()
         self.assertEqual(view.count(": Text {"), view.count("textFormat: Text.PlainText"))
         self.assertNotIn("Text.AutoText", view)
+        self.assertIn("text: page.tipText(message)", view)
+        self.assertIn(
+            'tooltipText: page.tipText(page.t("tip.install").arg(page.displayName(cell.r)))', view
+        )
         plugin = (ROOT / "Dotfiles.qml").read_text()
         self.assertIn('tooltipText: translations.t("status." + root.indicator)', plugin)
         self.assertNotIn("bar.run(", view)
         self.assertNotIn("shell=True", (ROOT / "lib/common.py").read_text())
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helper")
+    def test_tooltip_text(self):
+        view = (ROOT / "Dashboard.qml").read_text()
+        start = view.index("function tipText(")
+        helper = view[start : view.index("\n  }", start) + 4]
+        value = 'Install <img src="https://example.invalid/icon">\x01\n' + "x" * 400
+        result = self.cmd("node", "-e", helper + f"\nprocess.stdout.write(tipText({json.dumps(value)}))")
+        self.assertEqual(len(result), 360)
+        self.assertTrue(result.startswith('Install ‹img src="https://example.invalid/icon"› \n'))
 
     def test_protected_path_never_in_diff(self):
         self.write(".config/gh/hosts.yml", "example-credential")

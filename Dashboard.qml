@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui as Ui
 
 Item {
   id: page
@@ -18,6 +19,18 @@ Item {
                                           : tab === 2 ? ["defaults","catalog","user","all"] : []
   readonly property bool filtersVisible: filters.length>0 && !item && !detail && !problem && !modal
   readonly property var indicators: Object.keys(host.glyphs)
+  readonly property var actionIcons: ({
+    check:"\u{F0957}", pull:"\u{F0B7D}", push:"\u{F0B7E}", sync:"\u{F12D6}",
+    commit:"\u{F0818}", staged:"\u{F18EB}", compare:"\u{F1492}", restore:"\u{F006F}",
+    back:Commons.I18n.rightToLeft ? "\u{F0054}" : "\u{F004D}",
+    edit:"\u{F0CB6}", diff:"\u{F08AA}", history:"\u{F02DA}",
+    browse:"\u{F0DCF}", stage:"\u{F0412}", unstage:"\u{F0410}", discard:"\u{F103C}",
+    add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
+    create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
+    keep:"\u{F0931}", exclude:"\u{F073A}", forget:"\u{F0930}",
+    plan:"\u{F06D0}", apply:"\u{F08A8}", capture:"\u{F0D5D}", migrate:"\u{F00FB}",
+    use:"\u{F04CB}", setup:"\u{F14DF}", cancel:"\u{F0156}", confirm:"\u{F012C}"
+  })
   property int tab: 0
   property int sub: 0
   property var entries: []
@@ -85,12 +98,24 @@ Item {
       if (selected.length) return sub===0 ? ["stage","unstage"] : sub===1?["untrack"]:sub===2?["add","ignore"]:["unignore"]
       return folder ? ["back"] : ["commit","staged"]
     }
-    if (tab===2) return ["create","plan","apply"]
+    if (tab===2) return ["plan","apply","create"]
     if (tab===3) return info.split ? ["plan","apply","capture"] : ["plan","apply","migrate"]
     if (tab===4) return ["commit","staged"]
     return ["apply"]
   }
+  readonly property string focusedAction: actions[actionFocus] || ""
   function t(k) { return strings.t(k) }
+  function fileHint(code) {
+    if (!code || code.length!==2) return ""
+    if (code.includes("U") || code==="AA" || code==="DD") return t("tip.conflict")
+    return code.split("").map((c,i) => {
+      if (!"MADRCT".includes(c)) return ""
+      return t(i ? "tip.unstaged" : "tip.stagedFile").arg(t("file."+c))
+    }).filter(Boolean).join("\n")
+  }
+  function tipText(value) {
+    return String(value || "").replace(/</g,"‹").replace(/>/g,"›").replace(/[\x00-\x09\x0b-\x1f\x7f]/g," ").slice(0,360)
+  }
   function appType(r) { return r.app_type ? t("app."+r.app_type) : "" }
   function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : "" }
   function appCategory(r) { return r.category==="Launcher" ? "" : r.category || "" }
@@ -175,6 +200,7 @@ Item {
   }
   function select(r) {
     if (!r || tab!==1 || r.name.endsWith("/")) return
+    actionFocus=-1
     selected=selected.includes(r.name)?selected.filter(p=>p!==r.name):selected.concat([r.name])
   }
   function action(a) {
@@ -220,10 +246,11 @@ Item {
     else if (filtersVisible && dx && (event.modifiers & Qt.ControlModifier))
       switchTab(tab,(sub+dx+filters.length)%filters.length)
     else if (k===Qt.Key_Tab || k===Qt.Key_Backtab || (dx && (modal || item || actionFocus>=0))) {
-      const d=dx || (k===Qt.Key_Backtab?-1:1)
-      actionFocus=(actionFocus+d+actions.length)%actions.length
+      const d=dx || (k===Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+      if (search.activeFocus) page.forceActiveFocus()
+      actionFocus=focusedAction ? (actionFocus+d+actions.length)%actions.length : d<0 ? actions.length-1 : 0
     } else if (k===Qt.Key_Return || k===Qt.Key_Enter) {
-      if (modal || item || actionFocus>=0 || detail || problem) action(actions[Math.max(actionFocus,0)] || "back")
+      if (modal || item || actionFocus>=0 || detail || problem) action(focusedAction || "back")
       else openRow(rows[list.currentIndex])
     } else if (problem || detail) {
       scroll.contentY=Math.max(0,Math.min(scroll.contentHeight-scroll.height,scroll.contentY+dy*Style.space(42)))
@@ -250,6 +277,13 @@ Item {
       }
     }
   }
+  component Hint: Ui.PanelToolTip {
+    property string message: ""
+    property bool hot: false
+    visible: hot && !!message && page.visible
+    implicitWidth: Math.min(implicitContentWidth + leftPadding + rightPadding, Style.space(320))
+    text: page.tipText(message)
+  }
   component Label: Text {
     textFormat: Text.PlainText
     color: page.ink
@@ -258,13 +292,25 @@ Item {
     elide: Text.ElideRight
     verticalAlignment: Text.AlignVCenter
   }
+  component TipLabel: Label {
+    id: labelText
+    required property string tip
+    HoverHandler { id: labelHover; enabled: !!labelText.tip; blocking: false }
+    Hint { message: labelText.tip; hot: labelText.visible && labelHover.hovered }
+  }
   component Chip: Rectangle {
+    id: chip
     property string label
+    property string icon: ""
+    property string tip: ""
     property string shortcut: ""
     property bool chosen: false
     signal clicked()
     implicitHeight: Style.space(29)
-    implicitWidth: chipText.implicitWidth+Style.space(18)
+    implicitWidth: icon ? Style.space(34) : chipText.implicitWidth+Style.space(18)
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Accessible.onPressAction: clicked()
     color: chosen || area.containsMouse ? page.selectedFill : "transparent"
     radius: Style.cornerRadius
     Row {
@@ -280,7 +326,8 @@ Item {
       }
       Label {
         id: caption
-        text: chipText.parent.label
+        text: chip.icon || chip.label
+        font.pixelSize: chip.icon ? Style.font.icon : Style.font.body
         font.bold: chipText.parent.chosen
         color: chipText.parent.chosen ? page.accent : page.ink
       }
@@ -290,6 +337,7 @@ Item {
       cursorShape: Qt.PointingHandCursor
       onClicked: parent.clicked()
     }
+    Hint { message: chip.tip || (chip.icon ? chip.label : ""); hot: chip.visible && area.containsMouse }
   }
   component Field: TextInput {
     Layout.fillWidth: true
@@ -323,6 +371,8 @@ Item {
         spacing: Style.space(6)
         Label { text: "󰘬"; color: page.accent; font.pixelSize: Style.font.title }
         Label { text: page.s.branch || ""; Layout.maximumWidth: page.width*0.20 }
+        HoverHandler { id: branchHover }
+        Hint { hot: branchHover.hovered; message: page.t("tip.branch").arg(page.s.branch || "").arg(page.s.upstream || page.t("tip.noUpstream")) }
       }
       RowLayout {
         visible: !!page.s.profile
@@ -333,13 +383,30 @@ Item {
           font.pixelSize: Style.font.title
         }
         Label { text: page.s.profile || ""; Layout.maximumWidth: page.width*0.20 }
+        HoverHandler { id: profileHover }
+        Hint { hot: profileHover.hovered; message: page.t("tip.profile").arg(page.s.profile || "") }
       }
       Item { Layout.fillWidth: true }
-      Label {
-        color: page.accent
-        text: page.s.ready ? page.count("changes",page.s.files.length)+"   ↑"+Commons.I18n.formatNumber(page.s.ahead)+" ↓"+Commons.I18n.formatNumber(page.s.behind) : ""
+      RowLayout {
+        visible: !!page.s.ready
+        spacing: Style.space(9)
+        TipLabel {
+          color: page.accent
+          text: page.count("changes",page.s.files.length)
+          tip: page.t("tip.changes")
+        }
+        TipLabel {
+          color: page.accent
+          text: "↑"+Commons.I18n.formatNumber(page.s.ahead || 0)
+          tip: page.count("tip.ahead",page.s.ahead || 0)
+        }
+        TipLabel {
+          color: page.accent
+          text: "↓"+Commons.I18n.formatNumber(page.s.behind || 0)
+          tip: page.count("tip.behind",page.s.behind || 0)
+        }
       }
-      Chip { label: "󰑐"; onClicked: page.refresh() }
+      Chip { icon: "󰑐"; label: page.t("tip.refresh"); onClicked: page.refresh() }
     }
     RowLayout {
       Layout.fillWidth: true
@@ -370,17 +437,19 @@ Item {
           required property int index
           label: page.t(modelData)
           shortcut: Commons.I18n.formatNumber(index+1)
+          tip: page.t("tip."+modelData)
           chosen: index===page.sub
           onClicked: page.switchTab(page.tab,index)
         }
       }
       Item {Layout.fillWidth: true}
-      Chip {label:"󰍉  /"; onClicked:{page.searching=true;search.forceActiveFocus()}}
+      Chip {icon:"󰍉"; label:page.t("tip.search"); onClicked:{page.searching=true;search.forceActiveFocus()}}
     }
     Field {
       id: search
       visible: page.searching && !page.item
       hint: page.t("search")
+      onActiveFocusChanged: if (activeFocus) page.actionFocus=-1
       onTextChanged: list.currentIndex=0
       Keys.onReturnPressed: event => {event.accepted=true;page.forceActiveFocus()}
       Keys.onDownPressed: event => {event.accepted=true;page.forceActiveFocus()}
@@ -425,31 +494,47 @@ Item {
           height: Style.space(cell.app ? 34 : 32)
           radius: Style.cornerRadius
           color: hit.containsMouse || cell.chosen || (list.currentIndex===cell.index && page.actionFocus<0) ? page.selectedFill : "transparent"
+          // Keep the row click target below the labels so their hover handlers receive events.
+          MouseArea {
+            id: hit
+            anchors.fill: parent
+            anchors.rightMargin: cell.canInstall ? appStatus.width+Style.space(5) : 0
+            hoverEnabled:true
+            cursorShape:Qt.PointingHandCursor
+            onClicked: mouse => {
+              list.currentIndex=cell.index
+              if (mouse.modifiers & Qt.ControlModifier) page.select(cell.r)
+              else page.openRow(cell.r)
+            }
+          }
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Style.space(cell.app ? 10 : 5)
             anchors.rightMargin: Style.space(5)
             spacing: Style.space(9)
-            Label {
+            TipLabel {
               visible: !cell.app
               Layout.preferredWidth: Style.space(22)
               color: page.accent
               font.bold: true
               text: cell.chosen ? "✓" : cell.r.id ? "󰜘" : cell.r.code && cell.r.code.length<=2 ? cell.r.code.trim() :
                     cell.r.name?.endsWith("/") ? "▸" : "·"
+              tip: cell.chosen ? page.t("tip.selected") : cell.r.id ? String(cell.r.id).slice(0,10) : page.fileHint(cell.r.code)
             }
-            Label {
+            TipLabel {
               Layout.fillWidth: true
               text: page.displayName(cell.r)
+              tip: truncated ? text : ""
               opacity: cell.r.installed===false ? 0.48 : 1
               elide: page.tab===1 ? Text.ElideMiddle : Text.ElideRight
             }
-            Label {
+            TipLabel {
               visible: !cell.app
               Layout.maximumWidth: list.width*0.4
               font.pixelSize: Style.font.bodySmall
               opacity: 0.72
               text: cell.r.id ? page.date(cell.r.time) : cell.r.note || ""
+              tip: truncated ? text : ""
             }
             Label {
               visible: cell.app && cell.r.source==="AUR"
@@ -460,14 +545,16 @@ Item {
             RowLayout {
               visible: cell.app && !!cell.r.desired
               spacing: Style.space(5)
-              Label {
+              TipLabel {
                 text: "󰐃"
+                tip: page.preference(cell.r)
                 font.pixelSize: Style.font.subtitle
                 color: page.accent
               }
-              Label {
+              TipLabel {
                 Layout.preferredWidth: Style.space(98)
                 text: page.preference(cell.r)
+                tip: cell.r.desired ? page.t(cell.r.desired==="install"?"tip.keep":"tip.exclude") : ""
                 font.pixelSize: Style.font.bodySmall
               }
             }
@@ -482,36 +569,32 @@ Item {
             Item {
               id: appStatus
               visible: cell.app
-              implicitWidth: Math.max(Style.space(90),installButton.implicitWidth,installedLabel.implicitWidth+Style.space(8))
-              implicitHeight: Style.space(24)
-              Label {
+              implicitWidth: Style.space(34)
+              implicitHeight: Style.space(28)
+              TipLabel {
                 id: installedLabel
                 visible: cell.r.installed===true
-                anchors.centerIn: parent
-                text: cell.r.change ? page.t("changed") : "󰄬  "+page.t("installed")
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                text: cell.r.change ? "󰀦" : "󰄬"
+                tip: cell.r.change || [page.t("installed"),cell.r.version,cell.r.source].filter(Boolean).join(" · ")
+                Accessible.name: tip
                 color: page.accent
-                font.pixelSize: Style.font.bodySmall
+                font.pixelSize: Style.font.icon
               }
-              Chip {
+              Ui.PanelActionButton {
                 id: installButton
                 visible: cell.canInstall
                 anchors.fill: parent
-                label: page.t("install")
-                chosen: true
+                iconText: page.actionIcons.install
+                foreground: page.accent
+                outlined: true
+                tooltipText: page.tipText(page.t("tip.install").arg(page.displayName(cell.r)))
+                Accessible.role: Accessible.Button
+                Accessible.name: tooltipText
+                Accessible.onPressAction: clicked()
                 onClicked: page.terminal(["apps","install",cell.r.name])
               }
-            }
-          }
-          MouseArea {
-            id: hit
-            anchors.fill: parent
-            anchors.rightMargin: cell.canInstall ? appStatus.width+Style.space(5) : 0
-            hoverEnabled:true
-            cursorShape:Qt.PointingHandCursor
-            onClicked: mouse => {
-              list.currentIndex=cell.index
-              if (mouse.modifiers & Qt.ControlModifier) page.select(cell.r)
-              else page.openRow(cell.r)
             }
           }
         }
@@ -534,7 +617,7 @@ Item {
       id: message
       visible: page.composing
       hint: page.t("commitHint")
-      Keys.onReturnPressed: event => {event.accepted=true;page.action("confirm")}
+      Keys.onReturnPressed: event => {event.accepted=true;page.action(page.focusedAction || "confirm")}
     }
     RowLayout {
       visible: page.tab===2 && !!page.item && !page.modal && !page.problem && !page.item?.protected
@@ -617,7 +700,8 @@ Item {
           required property string modelData
           required property int index
           label: page.t(modelData)
-          chosen: page.actionFocus===index || (page.actionFocus<0 && modelData==="sync")
+          icon: page.actionIcons[modelData] || ""
+          chosen: page.actionFocus===index
           onClicked: page.action(modelData)
         }
       }
@@ -626,9 +710,14 @@ Item {
       Layout.fillWidth:true
       Label {
         Layout.fillWidth:true; opacity:0.65; font.pixelSize: Style.font.caption
-        text: worker.running ? page.t("loading") : page.filtersVisible ? page.t("filterHint") : page.t("hint")
+        text: page.focusedAction ? page.t(page.focusedAction) :
+          worker.running ? page.t("loading") :
+          page.filtersVisible ? page.t("filterHint") : page.t("hint")
       }
-      Label { opacity:0.65; font.pixelSize:Style.font.caption; text:page.tab===1?page.t("select"):page.t("keys") }
+      Label {
+        opacity:0.65; font.pixelSize:Style.font.caption
+        text: page.focusedAction ? page.t("actionKeys") : page.tab===1 ? page.t("select") : page.t("keys")
+      }
     }
   }
 }
