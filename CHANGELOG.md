@@ -5,6 +5,13 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### Fixed
+
+- The setup wizard now shows its interactive menus in the terminal. Previously,
+  **Connect a repository** could open a blank window while waiting for input.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
@@ -31,6 +38,7 @@ and [Semantic Versioning](https://semver.org/).
   permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/braydonw/omarchy-dotfiles/tree/v0.1.0

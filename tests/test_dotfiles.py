@@ -130,6 +130,33 @@ class Dotfiles(unittest.TestCase):
         self.assertEqual((self.home / ".config/foo").read_text(), "desktop")
         self.assertEqual(self.cli("status")["ahead"], 1)
 
+    def test_setup_menu_visible_and_selection_captured(self):
+        gum = self.write(
+            "bin/gum",
+            '#!/bin/sh\nprintf "%s\\n" "$3" >&2\nIFS= read -r first\nprintf "%s\\n" "$first"\n',
+        )
+        gum.chmod(0o755)
+        self.env["PATH"] = str(gum.parent) + os.pathsep + self.env["PATH"]
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    f"import sys;sys.path.insert(0,{str(ROOT / 'lib')!r});"
+                    "import setup; print(setup.choice('Connect your dotfiles', "
+                    "['GitHub or Git URL', 'Start locally']))"
+                ),
+            ],
+            env=self.env,
+            cwd=self.base,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        self.assertEqual(result.stderr.strip(), "Connect your dotfiles")
+        self.assertEqual(result.stdout.strip(), "GitHub or Git URL")
+
     def test_checkout_and_backup(self):
         clone = self.home / ".test"
         self.cmd("git", "clone", "--bare", self.repo, clone)
