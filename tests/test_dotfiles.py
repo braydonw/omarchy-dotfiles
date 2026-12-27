@@ -66,7 +66,7 @@ class Dotfiles(unittest.TestCase):
         self.write(".config/new", "untracked")
         self.cli("checkpoint", "<img src='bad'>")
         self.assertIn("+two", self.cli("compare", self.initial))
-        self.assertEqual(self.cli("history")[0]["name"].split(" ", 2)[2], "<img src='bad'>")
+        self.assertEqual(self.cli("history")[0]["name"], "<img src='bad'>")
         self.cli("restore", self.initial, "--yes")
         self.assertEqual(f.read_text(), "one\n")
         self.assertEqual(len(self.cli("history")), 3)
@@ -75,6 +75,191 @@ class Dotfiles(unittest.TestCase):
         f.write_text("uncommitted")
         self.cli("restore", self.initial, "--yes", fail=True)
         self.assertEqual(f.read_text(), "uncommitted")
+
+    def test_checkpoint_selection_preserves_index(self):
+        self.write(".config/foo", "updated")
+        self.write("also", "not in this commit")
+        self.cli("add", "also")
+        result = self.cli("checkpoint-files", "--", "", ".config/foo")
+        self.assertEqual(result["name"], "Update .config/foo")
+        self.assertEqual(self.cli("status")["files"], [{"name": "also", "code": "A "}])
+        self.assertNotIn("also", self.cli("compare", self.initial))
+        self.cli("checkpoint-files", "--", "Track the extra file", "also")
+        self.cli("untrack", "also")
+        self.cli("checkpoint-files", "--", "Untrack", "also")
+        self.assertTrue((self.home / "also").exists())
+        self.assertEqual(self.cli("status")["files"], [])
+        self.assertEqual(len(self.cli("tracked")), 1)
+
+    def test_selection_rejects_partial_and_untracked(self):
+        self.write(".config/foo", "version 2")
+        self.cli("stage", ".config/foo")
+        self.write(".config/foo", "version 3")
+        self.write("new", "other")
+        for args in ([".config/foo"], ["new"], []):
+            self.cli("checkpoint-files", "--", "invalid", *args, fail=True)
+        self.assertEqual(self.cli("history")[0]["name"], "First")
+        self.assertEqual(self.cli("status")["files"][0]["code"], "MM")
+
+    def test_rename_and_delete_selection(self):
+        self.write(".config/hypr/input.lua", "input")
+        self.cli("add", ".config/hypr/input.lua")
+        self.assertEqual(self.cli("checkpoint")["name"], "Update Hyprland configuration")
+        (self.home / ".config/foo").rename(self.home / ".config/new")
+        self.cli("stage", ".config/foo", ".config/new")
+        (self.home / ".config/hypr/input.lua").unlink()
+        self.cli("checkpoint-files", "--", "Rename", ".config/new")
+        self.assertEqual(self.cli("status")["files"], [{"name": ".config/hypr/input.lua", "code": " D"}])
+        self.cli("checkpoint-files", "--", "", ".config/hypr/input.lua")
+        self.assertEqual(self.cli("tracked"), [{"name": ".config/new", "code": "tracked"}])
+
+    def test_free_model_isolation_and_response(self):
+        self.py("""
+import json, suggestion as s
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+def run(cmd, **options):
+    assert cmd[cmd.index("--model")+1] == "opencode/deepseek-v4.1-flash-free"
+    assert "--standalone" in cmd and "--archived" in cmd
+    assert options["input"] == b"+test" and "+test" not in cmd
+    assert set(options["env"]) == {"PATH","HOME","LANG"}
+    config = Path(cmd[cmd.index("/tmp/home/.config/opencode/opencode.json")-1])
+    agent = json.loads(config.read_text())["agents"]["subject"]
+    assert agent["permissions"] == [{"action":"*", "resource":"*", "effect":"deny"}]
+    return SimpleNamespace(returncode=0,stdout=json.dumps(event).encode())
+with patch.object(s,"models",return_value={s.MODEL:"Free"}), patch.object(Path,"is_file",return_value=True):
+    s.subprocess.run = run
+    event = {"type":"text","part":{"text":"Use dark theme"}}
+    assert s.generate("+test") == "Use dark theme"
+    event = {"type":"error","error":{"type":"provider.free-limit","status":429,"retryAfterMs":61000}}
+    try: s.generate("+test")
+    except ValueError as e: assert "Retry in 2 min" in str(e)
+    else: raise AssertionError("expected rate limit")
+    for event in [{"type":"error","error":{"status":429}},{"type":"text","part":{"text":"bad"+chr(10)+"reply"}}]:
+        try: s.generate("+test")
+        except ValueError: pass
+        else: raise AssertionError("expected generation failure")
+""")
+
+    def test_model_list_handles_cold_start(self):
+        self.py("""
+import json, suggestion as s
+from types import SimpleNamespace
+from unittest.mock import patch
+from pathlib import Path
+def response(data):
+    return SimpleNamespace(stdout=json.dumps({"data":data}))
+with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep"), \
+     patch.object(s.subprocess,"run",side_effect=[response([]),response(["sample"])]) as run, \
+     patch.object(s,"free_models",return_value={"opencode/sample":"Sample"}) as free:
+    assert s.models()=={"opencode/sample":"Sample"}
+    free.assert_called_once_with(["sample"])
+    assert run.call_count==2
+    assert all(call.args[0][-1]=="/api/model" for call in run.call_args_list)
+""")
+
+    def test_model_picker_requires_zero_cost_and_no_fallback(self):
+        self.py("""
+import suggestion as s
+from common import load
+from unittest.mock import patch
+zero={"input":0,"output":0,"cache":{"read":0,"write":0}}
+model={"id":"sample","modelID":"sample","providerID":"opencode","type":"chat","name":"Sample",
+       "enabled":True,"status":"active","cost":[zero]}
+for change in [{"cost":[]},{"cost":[zero,dict(zero,output=1)]},{"enabled":False},{"type":"image"},
+               {"modelID":"alias"},{"providerID":"another"},{"cost":[{"input":0}]}]:
+    assert not s.free_models([dict(model,**change)])
+options=s.free_models([model])
+assert options=={"opencode/sample":"Sample"}
+with patch.object(s,"models",return_value=options):
+    s.set_model("opencode/sample")
+    assert load(s.LOCAL)["checkpoints"]["model"]=="opencode/sample"
+    try: s.set_model("opencode/paid")
+    except ValueError: pass
+    else: raise AssertionError("accepted paid model")
+with patch.object(s,"models",return_value={s.MODEL:"Free"}),patch.object(s.subprocess,"run") as run:
+    try: s.generate("+example")
+    except ValueError: pass
+    else: raise AssertionError("fell back to another model")
+    run.assert_not_called()
+with patch.object(s,"models",return_value={s.MODEL:"Free"}):
+    s.set_model(s.MODEL)
+    assert "model" not in load(s.LOCAL).get("checkpoints",{})
+    assert s.chosen_model()==s.MODEL
+with patch.object(s,"models",return_value=options):
+    s.set_model("opencode/sample")
+""")
+        self.assertEqual(self.cli("settings")["model"], "opencode/sample")
+        self.cli("validate")
+
+    def test_suggestion_protects_deleted_secrets_and_private_files(self):
+        self.write(".config/foo", "password = 'example'")
+        self.cli("checkpoint", "sample")
+        self.write(".config/foo", "ok")
+        self.write(".npmrc", "example")
+        self.cli("add", ".npmrc")
+        self.assertIn("preview", self.cli("suggest", "--dry-run", ".config/foo"))
+        self.py("""
+import repository, suggestion
+def unexpected(diff): raise AssertionError("generation should have been blocked")
+suggestion.generate = unexpected
+for path in [".config/foo", ".npmrc"]:
+    try: suggestion.suggest(repository.Repo(), [path])
+    except ValueError as e: assert "sensitive" in str(e).lower()
+    else: raise AssertionError("expected refusal")
+""")
+
+    def test_laptop_setup_and_profile_review(self):
+        self.py("""
+import setup as s
+import configuration as cfg
+from common import LOCAL, HOME, load, profile
+s.choice = lambda prompt,options: "laptop"
+s.yes = lambda prompt: "Install" in prompt
+s.commit_identity = lambda repo: None
+cfg.audit = lambda save: None
+cfg.plan = lambda which: []
+cfg.render = lambda config, which: {}
+calls = []
+run = s.run
+s.run = lambda *a,**kw: calls.append(a) if a[0]=="systemctl" else run(*a,**kw)
+s.wizard(lambda msg:None, lambda items: items)
+assert calls[-1] == ("systemctl","--user","enable","--now","dotfiles.timer")
+assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
+assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
+assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
+assert load(LOCAL) == {"machine":{"profile":"laptop"},"sync":{"check_interval":"off"}}
+assert "Commits, pushes, and pulls always require manual action." in LOCAL.read_text()
+def cancel(items): raise ValueError("Canceled")
+try: cfg.apply("desktop",None,cancel)
+except ValueError as e: assert str(e) == "Canceled"
+assert profile()=="laptop"
+cfg.apply("shared",None,lambda items:items)
+assert profile()=="shared"
+""")
+
+    def test_suggestion_only_uses_selected_changes(self):
+        self.write(".config/foo", "selected")
+        self.write("other", "unrelated")
+        self.cli("add", "other")
+        self.py("""
+import suggestion, repository
+suggestion.generate = lambda diff: diff
+diff = suggestion.suggest(repository.Repo(), [".config/foo"])
+assert "+selected" in diff and "unrelated" not in diff
+""")
+        self.assertEqual(len(self.cli("status")["files"]), 2)
+        self.write(".config/foo", 'password = "example"')
+        self.assertIn("sensitive", self.cli("suggest", ".config/foo", fail=True)["failure"])
+
+    def test_app_categories(self):
+        self.py("""
+import apps
+for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs":"cli",
+                 "bitwarden-cli":"cli","t3code-bin":"native","unknown-package":"unknown"}.items():
+    assert apps.package_type(key,"")==kind
+""")
 
     def test_file_operations(self):
         key = ".config/a [x] & spaces"
@@ -91,13 +276,79 @@ class Dotfiles(unittest.TestCase):
         self.assertTrue(f.exists())
         self.assertEqual(self.cli("status")["files"][0]["code"], "D ")
 
+    def test_flat_views_and_search_across_pages(self):
+        self.write(".gitignore", "/.config/cache/\n")
+        (self.home / ".config/empty").mkdir()
+        self.write(".config/app/nested/file", "example")
+        self.write(".outside/nested/file", "outside the discovery roots")
+        for n in range(253):
+            self.write(f".config/cache/file-{n:03}", "demo")
+        files = [row["name"] for row in self.cli("untracked")]
+        self.assertIn(".config/app/nested/file", files)
+        self.assertFalse(any(p.endswith("/") or p.startswith(".outside/") for p in files))
+        first = self.cli("file-page", "ignored", "0", "--", "")
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["rows"]), 250)
+        last = self.cli("file-page", "ignored", "250", "--", "")
+        self.assertFalse(last["more"])
+        self.assertEqual(len(last["rows"]), 3)
+        self.assertEqual(
+            self.cli("file-page", "ignored", "0", "--", "FILE-252")["rows"], last["rows"][-1:]
+        )
+
+    def test_nested_unignore_keeps_siblings_ignored(self):
+        self.write(".gitignore", "/.config/cache/\n")
+        key = ".config/cache/one/sample [x]"
+        for path in [key, ".config/cache/one/other", ".config/cache/two/file"]:
+            self.write(path, "demo")
+        self.cli("unignore", key)
+        self.assertIn(key, [r["name"] for r in self.cli("untracked")])
+        self.assertEqual(
+            {r["name"] for r in self.cli("ignored")},
+            {".config/cache/one/other", ".config/cache/two/file"},
+        )
+        self.cli("ignore", key)
+        self.assertEqual(len(self.cli("ignored")), 3)
+        self.cli("unignore", ".config/dotfiles/local.toml", fail=True)
+
+    def test_untrack_ignore_and_rollback(self):
+        self.cli("untrack-ignore", ".config/foo", "missing", fail=True)
+        self.assertFalse((self.home / ".gitignore").exists())
+        self.assertEqual(len(self.cli("tracked")), 1)
+        self.cli("untrack-ignore", ".config/foo")
+        self.assertEqual((self.home / ".config/foo").read_text(), "one\n")
+        self.assertEqual(self.cli("tracked"), [])
+        self.assertEqual(self.cli("ignored")[0]["name"], ".config/foo")
+
+    def test_checkpoint_push_and_rejection(self):
+        remote = self.base / "origin"
+        self.cmd("git", "init", "--bare", "-b", "main", remote)
+        self.cmd("git", "--git-dir", self.repo, "remote", "add", "origin", remote)
+        self.cli("push", "--yes")
+        self.write(".config/foo", "change")
+        self.write("other", "unrelated")
+        self.cli("stage", "other")
+        args = ("--yes", "checkpoint-push", "--", "Update sample", ".config/foo")
+        self.cli(*args[1:], fail=True)
+        saved = self.cli(*args)
+        self.assertEqual(self.cmd("git", "--git-dir", remote, "rev-parse", "HEAD").strip(), saved["id"])
+        self.assertEqual(self.cli("status")["files"], [{"name": "other", "code": "A "}])
+        hook = remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.write(".config/foo", "next")
+        rejected = self.cli(*args, fail=True)
+        self.assertIn("push_error", rejected)
+        self.assertEqual(self.cli("history")[0]["id"], rejected["id"])
+        self.assertEqual(self.cli("status")["ahead"], 1)
+
     def test_protected(self):
         for path in (
             ".secrets.env",
             ".ssh/id_rsa",
             ".config/gh/hosts.yml",
             ".config/Bitwarden CLI/data.json",
-            ".config/mise/conf.d/bw-dotfiles-bitwarden.toml",
+            ".config/mise/conf.d/dotfiles-bitwarden.toml",
             ".config/dotfiles/local.toml",
         ):
             self.write(path, "# private")
@@ -122,6 +373,10 @@ class Dotfiles(unittest.TestCase):
         self.cmd("git", "-C", other, "commit", "-am", "laptop")
         self.cmd("git", "-C", other, "push")
         self.assertEqual(self.cli("fetch")["behind"], 1)
+        self.write(".config/foo", "local edit")
+        self.cli("--yes", "checkpoint-push", "--", "blocked", ".config/foo", fail=True)
+        self.assertEqual(self.cli("history")[0]["id"], self.initial)
+        self.write(".config/foo", "one\n")
         self.cli("pull", "--yes")
         self.assertEqual((self.home / ".config/foo").read_text(), "remote")
         f.write_text("again")
@@ -248,7 +503,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         self.write(".config/foo", "keep me")
         self.py("from setup import checkout,Repo; checkout(Repo('~/.test'),lambda message:None)")
         self.assertEqual((self.home / ".config/foo").read_text(), "one\n")
-        backups = list(self.home.glob(".local/state/bw.dotfiles/backups/*/.config/foo"))
+        backups = list(self.home.glob(".local/state/dotfiles/backups/*/.config/foo"))
         self.assertEqual(backups[0].read_text(), "keep me")
 
     def test_profiles(self):
@@ -272,7 +527,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
     def test_templates(self):
         shell = self.write(
             ".config/omarchy/shell.json",
-            '{"bar":{"layout":{"right":[{"id":"ups","type":"qml"},{"id":"bw.dotfiles"}]}}}',
+            '{"bar":{"layout":{"right":[{"id":"ups","type":"qml"},{"id":"dotfiles"}]}}}',
         )
         prefs = self.write(
             ".config/superwhisper/preferences.json",
@@ -300,12 +555,13 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         self.assertEqual(tomllib.loads((ROOT / "examples/config.toml").read_text())["version"], 1)
 
     def test_plain_text(self):
-        view = (ROOT / "Dashboard.qml").read_text()
-        self.assertEqual(view.count(": Text {"), view.count("textFormat: Text.PlainText"))
+        view = "\n".join(p.read_text() for p in ROOT.rglob("*.qml"))
+        self.assertEqual(view.count("Text {"), view.count("textFormat: Text.PlainText"))
         self.assertNotIn("Text.AutoText", view)
-        self.assertIn("text: page.tipText(message)", view)
+        self.assertIn("text: Safe.tipText(message)", view)
         self.assertIn(
-            'tooltipText: page.tipText(page.t("tip.install").arg(page.displayName(cell.r)))', view
+            'tooltipText: Safe.tipText(row.panel.t("tip.install").arg(row.panel.displayName(row.entry)))',
+            view,
         )
         plugin = (ROOT / "Dotfiles.qml").read_text()
         self.assertIn('tooltipText: translations.t("status." + root.indicator)', plugin)
@@ -314,9 +570,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helper")
     def test_tooltip_text(self):
-        view = (ROOT / "Dashboard.qml").read_text()
-        start = view.index("function tipText(")
-        helper = view[start : view.index("\n  }", start) + 4]
+        helper = (ROOT / "components/Safe.js").read_text().removeprefix(".pragma library")
         value = 'Install <img src="https://example.invalid/icon">\x01\n' + "x" * 400
         result = self.cmd("node", "-e", helper + f"\nprocess.stdout.write(tipText({json.dumps(value)}))")
         self.assertEqual(len(result), 360)
@@ -467,7 +721,7 @@ print(json.dumps({r["name"]:[r["app_type"], r["installed"], r["desired"]]
     def test_bindings_and_conflicts(self):
         result = self.py("""
 import configuration as c
-cfg=c.merge([{"keybindings":{"add":[{"key":"SUPER + CTRL + G","panel":"bw.dotfiles"}]}}])
+cfg=c.merge([{"keybindings":{"add":[{"key":"SUPER + CTRL + G","panel":"dotfiles"}]}}])
 c.run=lambda *args: 'SUPER CTRL + G   → Existing'
 try: c.bindings(cfg)
 except ValueError as e: print(e)
@@ -617,8 +871,8 @@ assert not c.SHARED.exists()
         self.write(".config/dotfiles/config.toml", '[sync]\ncheck_interval="15m"')
         self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
         self.cmd(CLI, "tick")
-        self.assertFalse((self.home / ".local/state/bw.dotfiles/network.json").exists())
-        self.assertTrue((self.home / ".local/state/bw.dotfiles/status.json").exists())
+        self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
+        self.assertTrue((self.home / ".local/state/dotfiles/status.json").exists())
 
 
 if __name__ == "__main__":

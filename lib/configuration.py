@@ -49,8 +49,8 @@ DEVICE_KEYS = (
 )
 LIVE = {"shell.json": SHELL, "preferences.json": PREFS}
 BASE = CONFIG / "templates"
-MARKER = "-- BEGIN bw.dotfiles"
-END = "-- END bw.dotfiles"
+MARKER = "-- BEGIN dotfiles"
+END = "-- END dotfiles"
 
 
 def profiles():
@@ -65,7 +65,7 @@ def profiles():
 def seconds(s):
     if s == "off":
         return 0
-    require(isinstance(s, str) and re.fullmatch(r"[1-9]\d{0,4}[mhd]", s), "Use off, 30m, 4h or 1d.")
+    require(isinstance(s, str) and re.fullmatch(r"[1-9]\d{0,4}[mhd]", s), "Use off, 30m, 4h, or 1d.")
     return int(s[:-1]) * {"m": 60, "h": 3600, "d": 86400}[s[-1]]
 
 
@@ -264,7 +264,7 @@ def render(cfg, which=None, templates_only=False):
             for entries in layout.values():
                 entries[:] = [e for e in entries if e["id"] not in bar.get("disable", [])]
             ids = {e["id"] for entries in layout.values() for e in entries}
-            for key in [*bar.get("enable", []), "bw.dotfiles"]:
+            for key in [*bar.get("enable", []), "dotfiles"]:
                 if key not in ids:
                     saved = read_json(BASE / "widgets.json").get(key, {"id": key})
                     layout.setdefault("right", []).append(saved)

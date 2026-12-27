@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -44,7 +43,7 @@ def integrate():
     for p in (ROOT / "systemd").iterdir():
         link(p, HOME / ".config/systemd/user" / p.name)
     run("systemctl", "--user", "daemon-reload")
-    run("systemctl", "--user", "enable", "--now", "bw-dotfiles.timer")
+    run("systemctl", "--user", "enable", "--now", "dotfiles.timer")
 
 
 def choice(prompt, options):
@@ -261,8 +260,8 @@ def checkout(repo, confirm):
             not path.startswith(
                 (
                     ".config/dotfiles/local.toml",
-                    ".config/systemd/user/bw-dotfiles.",
-                    ".config/omarchy/plugins/bw.dotfiles/",
+                    ".config/systemd/user/dotfiles.",
+                    ".config/omarchy/plugins/dotfiles/",
                 )
             ),
             "Protected plugin configuration",
@@ -330,17 +329,25 @@ def wizard(confirm, choose, recover=None):
     which = choice(
         "Machine profile", sorted(cfg.profiles(), key=lambda p: p != ("laptop" if laptop else "desktop"))
     )
-    update(LOCAL, "repository", {"path": str(repo.path)})
-    update(LOCAL, "machine", {"name": socket.gethostname(), "profile": which})
+    if repo.path != HOME / ".dotfiles":
+        update(LOCAL, "repository", {"path": str(repo.path)})
+    update(LOCAL, "machine", {"profile": which})
     if "sync" not in load(LOCAL):
+        atomic(
+            LOCAL,
+            read(LOCAL).rstrip() + "\n\n[sync]\n"
+            "# How often to check the remote repository for updates.\n"
+            "# Local changes are checked every two minutes while the timer is enabled.\n"
+            "# Commits, pushes, and pulls always require manual action.\n",
+        )
         update(LOCAL, "sync", {"check_interval": "off"})
-    if yes("Install the CLI, agent skill and two-minute local status timer?"):
+    if yes("Install the CLI, agent skill, and two-minute local status timer?"):
         integrate()
     if not (HOME / ".secrets.env").exists() and yes("Create an empty private ~/.secrets.env?"):
         atomic(HOME / ".secrets.env", "# Machine-local secrets\n", 0o600)
     if yes("Install interactive df shortcuts in Bash?"):
         rc = HOME / ".bashrc"
-        line = '[ -r "$HOME/.config/omarchy/plugins/bw.dotfiles/shell.bash" ] && source "$HOME/.config/omarchy/plugins/bw.dotfiles/shell.bash"'
+        line = '[ -r "$HOME/.config/omarchy/plugins/dotfiles/shell.bash" ] && source "$HOME/.config/omarchy/plugins/dotfiles/shell.bash"'
         if line not in read(rc):
             backup([rc])
             atomic(rc, read(rc).rstrip() + "\n\n" + line + "\n")

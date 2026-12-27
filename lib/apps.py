@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from pathlib import Path
 
 import launchers as custom
 from common import (
@@ -22,6 +23,8 @@ from common import (
 )
 
 LAUNCHERS = HOME / ".local/share/applications"
+LOCAL_DB = Path("/var/lib/pacman/local")
+APPLICATIONS = Path("/usr/share/applications")
 PACKAGES = {
     "chrome": "google-chrome",
     "brave": "brave-bin",
@@ -105,6 +108,62 @@ TUI_PACKAGES = {
     "neovim",
     "nvim",
     "pi-coding-agent",
+    "opencode",
+    "codex",
+    "htop",
+    "yazi",
+    "tmux",
+    "vim",
+    "caligula",
+}
+TYPES = {
+    "native": "Desktop",
+    "web": "Web app",
+    "tui": "Terminal",
+    "cli": "CLI",
+    "system": "System",
+    "unknown": "Other",
+}
+CLI_PACKAGES = {
+    "git",
+    "github-cli",
+    "bitwarden-cli",
+    "nodejs",
+    "npm",
+    "python",
+    "bash",
+    "mise",
+    "curl",
+    "wget",
+    "jq",
+    "ripgrep",
+    "coreutils",
+    "pacman",
+    "yay",
+    "chezmoi",
+    "clang",
+    "llvm",
+    "freerdp",
+    "openbsd-netcat",
+    "sudo",
+    "efibootmgr",
+    "mkinitcpio",
+    "uv",
+}
+SYSTEM_PACKAGES = {
+    "base",
+    "nut",
+    "tailscale",
+    "systemd",
+    "glibc",
+    "omarchy",
+    "omarchy-keyring",
+    "omarchy-settings",
+    "hyprland",
+    "quickshell",
+    "limine",
+    "pipewire",
+    "linux",
 }
 
 
@@ -168,12 +227,40 @@ def launcher_type(path):
     return "native"
 
 
-def package_type(key, category):
+def package_type(key, category, version=""):
     if key == "xbox-cloud":
         return "web"
     if key in TUI_PACKAGES or category == "AI CLI":
         return "tui"
-    return "native"
+    if key in CLI_PACKAGES or key.endswith("-cli") or category in ("cli", "dev-env"):
+        return "cli"
+    if (
+        key in SYSTEM_PACKAGES
+        or category in ("service", "docker")
+        or key.startswith(("linux-", "nvidia-", "pipewire-"))
+        or key.endswith(("-dkms", "-ucode"))
+    ):
+        return "system"
+    if (
+        key in DESKTOP
+        or key in {"steam", "t3code-bin", "openai-codex-desktop", "claude-desktop"}
+        or category in ("browser", "terminal")
+    ):
+        return "native"
+    # Use the local package manifest. Do not execute a program to classify it.
+    if version and "/" not in key + version:
+        files = read(LOCAL_DB / f"{key}-{version}" / "files")
+        for entry in re.findall(r"^usr/share/applications/([^/\n]+\.desktop)$", files, re.MULTILINE):
+            kind = launcher_type(APPLICATIONS / entry)
+            if kind != "unknown":
+                return kind
+        if re.search(
+            r"^usr/lib/(systemd/(system|user)/.+\.service|modules/|udev/)", files, re.MULTILINE
+        ):
+            return "system"
+        if re.search(r"^usr/bin/[^/\n]+$", files, re.MULTILINE):
+            return "cli"
+    return "unknown"
 
 
 def catalog():
@@ -315,7 +402,7 @@ def inventory(cfg, view="all"):
                 "installed": enabled,
                 "default": key in base,
                 "category": category,
-                "app_type": package_type(key, category),
+                "app_type": package_type(key, category, versions.get(key, "")),
                 "route": route,
                 "source": "mise"
                 if standalone

@@ -19,7 +19,7 @@ install = []
 [[keybindings.add]]
 key = "SUPER + CTRL + G"
 description = "Dotfiles"
-panel = "bw.dotfiles"
+panel = "dotfiles"
 
 [notifications]
 remote_changes = true

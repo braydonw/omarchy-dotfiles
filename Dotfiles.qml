@@ -7,8 +7,8 @@ import qs.Ui
 
 Panel {
   id: root
-  moduleName: "bw.dotfiles"
-  ipcTarget: "bw.dotfiles"
+  moduleName: "dotfiles"
+  ipcTarget: "dotfiles"
   implicitWidth: icon.implicitWidth
   implicitHeight: icon.implicitHeight
   readonly property string executable: decodeURIComponent(String(Qt.resolvedUrl("bin/dotfiles")).replace(/^file:\/\//, ""))
@@ -55,7 +55,7 @@ Panel {
     stdout: StdioCollector { onStreamFinished: root.accept(text) }
   }
   FileView {
-    path: Quickshell.env("HOME") + "/.local/state/bw.dotfiles/status.json"
+    path: Quickshell.env("HOME") + "/.local/state/dotfiles/status.json"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()

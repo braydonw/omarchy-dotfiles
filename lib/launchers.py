@@ -66,7 +66,7 @@ def validate(kind, entry):
             and len(url) <= 2048
             and not re.search(r'[\s"\\`$]', url)
             and (parts.port is None or parts.port > 0),
-            "Use an HTTPS URL without credentials, whitespace or shell quoting.",
+            "Use an HTTPS URL without credentials, whitespace, or shell quoting.",
         )
     else:
         name(entry["command"])
@@ -302,14 +302,14 @@ def remember(cfg, title, action, scope, new=None, icon_data=None):
     path = safe_file(layer(scope))
     current = definitions(cfg).get(title)
     actual = inspect_entry(title)
-    require(action in ("install", "remove", "forget"), "Choose install, remove or forget")
+    require(action in ("install", "remove", "forget"), "Choose install, remove, or forget")
     if action == "forget":
         require(title in definitions(load(path)), "Choose the scope containing this preference.")
         text = rewrite(path, title, "", None)
         backup([path])
         atomic(path, text)
         return {"name": title, "scope": scope, "preference": action}
-    require(new or current or actual, "Only simple Omarchy web and TUI launchers can be captured.")
+    require(new or current or actual, "Only simple Omarchy web and terminal launchers can be captured.")
     kind, original = new or current or actual
     require(
         all(slug(title) != slug(t) or t == title for t in definitions(cfg)),
@@ -353,7 +353,9 @@ def create(args, scopes, cfg, confirm):
         kind, title, target = args[:3]
         icon, scope, style = (args[3:] + ["", "", ""])[:3]
     else:
-        kind = input("Launcher type [web/tui]: ").strip() or "web"
+        kind = input("Launcher type [web/terminal]: ").strip() or "web"
+        if kind == "terminal":
+            kind = "tui"
         title = input("Name: ").strip()
         target = input("HTTPS URL: " if kind == "web" else "Executable name: ").strip()
         style = input("Window style [tile/float]: ").strip() if kind == "tui" else ""

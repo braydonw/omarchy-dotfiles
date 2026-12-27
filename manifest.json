@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "id": "bw.dotfiles",
+  "id": "dotfiles",
   "name": "Dotfiles",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "author": "braydonw",
-  "description": "Manage your home Git repository, machine profiles and Omarchy apps.",
+  "description": "Manage your home Git repository, machine profiles, and Omarchy apps.",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "Dotfiles.qml" },
   "barWidget": {
     "displayName": "Dotfiles",
-    "description": "Local changes, sync, checkpoints and machine setup",
+    "description": "Local changes, checkpoints, sync, and machine setup",
     "category": "Tools",
     "defaultSection": "right",
     "allowMultiple": false

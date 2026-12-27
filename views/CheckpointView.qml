@@ -1,0 +1,138 @@
+import QtQuick
+import QtQuick.Layouts
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import "../components"
+
+ColumnLayout {
+  id: review
+  required property var panel
+  property var changes: []
+  property var picked: []
+  property string error: ""
+  property string startText: ""
+  property bool validRequest: false
+  readonly property bool entering: message.activeFocus
+  readonly property bool busy: generator.running || panel.busy
+  readonly property bool canSave: !!picked.length && !busy
+  readonly property string subject: message.text
+  readonly property int currentIndex: list.currentIndex
+  spacing: Style.space(8)
+
+  function begin(files, selected, matches) {
+    changes = files
+    const staged = matches.filter(r => r.code[0] !== " ").map(r => r.name)
+    picked = selected.length ? files.filter(r=>selected.includes(r.name)).map(r=>r.name) :
+             staged.length ? staged : matches.map(r => r.name)
+    message.text = ""; error = ""; validRequest = false
+    list.currentIndex = 0
+    panel.actionFocus = -1
+    panel.forceActiveFocus()
+  }
+  function toggle(r) {
+    if (!r || busy) return
+    picked = picked.includes(r.name) ? picked.filter(p => p !== r.name) : picked.concat(r.name)
+    error = ""
+  }
+  function generate() {
+    if (!canSave) return
+    error = ""
+    startText = message.text
+    validRequest = true
+    generator.command = [panel.host.executable,"--json","suggest","--"].concat(picked)
+    generator.running = true
+  }
+  function handle(k,dy,ctrl) {
+    if (ctrl && k===Qt.Key_G) generate()
+    else if (dy) {
+      panel.forceActiveFocus()
+      panel.actionFocus = -1
+      list.move(dy)
+    } else if (k===Qt.Key_Space && panel.actionFocus < 0) toggle(list.current)
+    else if (k===Qt.Key_M) message.forceActiveFocus()
+  }
+  onVisibleChanged: if (!visible && !panel.helpOpen) {
+    validRequest = false
+    if (generator.running) generator.running = false
+  }
+  Process {
+    id: generator
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (!review.validRequest || message.text !== review.startText) return
+        try {
+          const data = JSON.parse(text)
+          if (typeof data === "string") message.text = data
+          else review.error = data.failure || review.panel.t("failed")
+        } catch(e) { review.error = review.panel.t("failed") }
+      }
+    }
+  }
+  RowLayout {
+    Label { Layout.fillWidth: true; text: review.panel.t("newCheckpoint"); font.bold: true }
+    Label {
+      color: review.panel.accent
+      text: review.panel.t("ofSelected").arg(Commons.I18n.formatNumber(review.picked.length))
+            .arg(Commons.I18n.formatNumber(review.changes.length))
+    }
+  }
+  EntryList {
+    id: list
+    Layout.fillWidth: true
+    Layout.fillHeight: true
+    panel: review.panel
+    model: review.changes
+    emptyText: review.panel.t("clean")
+    delegate: FileRow {
+      checkbox: true
+      chosen: review.picked.includes(entry.name)
+      onActivated: review.toggle(entry)
+    }
+  }
+  Label { text: review.panel.t("message"); font.bold: true }
+  RowLayout {
+    Layout.fillWidth: true
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: Style.space(34)
+      color: "transparent"
+      border.color: message.activeFocus ? review.panel.accent : review.panel.selectedFill
+      radius: Style.cornerRadius
+      Field {
+        id: message
+        anchors.fill: parent
+        anchors.margins: Style.space(6)
+        hint: review.panel.t("commitHint")
+        onActiveFocusChanged: if (activeFocus) review.panel.actionFocus = -1
+        Keys.onPressed: event => {
+          if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
+            event.accepted = true
+            if (!event.isAutoRepeat) review.panel.action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
+          } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_G) {
+            event.accepted = true
+            if (!event.isAutoRepeat) review.generate()
+          } else if ([Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
+            event.accepted = true
+            review.panel.forceActiveFocus()
+            review.panel.actionFocus = event.key === Qt.Key_Backtab ? 0 : 1
+          }
+        }
+      }
+    }
+    ActionButton {
+      icon: "\u{F0674}"
+      label: review.panel.t("generate")
+      enabled: review.canSave
+      onClicked: review.generate()
+    }
+  }
+  TipLabel {
+    Layout.fillWidth: true
+    text: review.error || (generator.running ? review.panel.t("generating") : review.panel.t("generationNote")
+      .arg(review.panel.s.model || review.panel.t("defaultModel")))
+    tip: text
+    opacity: review.error ? 1 : 0.7
+    font.pixelSize: Style.font.bodySmall
+  }
+}

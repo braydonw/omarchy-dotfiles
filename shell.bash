@@ -5,9 +5,9 @@ if [[ ${BASH_ALIASES[dotfiles]-} == 'git --git-dir=$HOME/.dotfiles --work-tree=$
 fi
 df() {
   case "${1-}" in
-    status|diff|files|tracked|untracked|ignored|add|stage|unstage|untrack|ignore|unignore|discard|commit|checkpoint|history|restore|fetch|push|pull|sync|plan|apply|capture|profile|apps|doctor|audit|validate|setup|migrate|settings|help)
+    status|diff|files|tracked|untracked|ignored|add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard|commit|checkpoint|checkpoint-files|checkpoint-push|models|suggest|history|compare|restore|fetch|push|pull|sync|plan|apply|capture|profile|apps|doctor|audit|validate|setup|migrate|settings|help)
       dotfiles "$@" ;;
     *) command df "$@" ;;
   esac
 }
-complete -W 'status diff files untracked ignored add stage unstage untrack ignore unignore commit checkpoint history restore fetch push pull sync plan apply capture profile apps doctor audit validate setup migrate settings help' -o default dotfiles df
+complete -W 'status diff files tracked untracked ignored add stage unstage untrack untrack-ignore ignore unignore discard commit checkpoint checkpoint-files checkpoint-push models suggest history compare restore fetch push pull sync plan apply capture profile apps doctor audit validate setup migrate settings help' -o default dotfiles df

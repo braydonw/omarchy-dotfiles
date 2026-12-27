@@ -4,6 +4,7 @@
 import argparse
 import json
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -31,19 +32,23 @@ from repository import Repo, relative, sensitive
 
 HELP = """Dotfiles · all paths are relative to $HOME, from any directory
   status | files [changed|tracked|ignored|untracked] [folder]
-  diff [file] | add|stage|unstage|untrack|ignore|unignore|discard FILE ...
+  diff [file] | add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard FILE ...
   checkpoint [message] [--staged] | history [file] | compare HASH [file]
+  checkpoint-files -- MESSAGE FILE ... | suggest -- FILE ... (online)
+  checkpoint-push -- MESSAGE FILE ... | models | settings model ID
   restore HASH [file ...] | fetch | pull | push | sync [message]
   setup | doctor | validate | plan [profile] | apply | migrate
   profile [list|use NAME] | capture [shared|local|PROFILE]
   apps [defaults|catalog|user|all|unmanaged]
   apps install|remove NAME | apps remember NAME install|remove|ignore|forget [SCOPE]
   apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
-  settings [checks off|30m|1h] | audit [save] | edit FILE
+  settings [checks off|30m|1h|4h] | audit [save] | edit FILE
 Options: --json, --dry-run, --yes (review before using), --staged"""
 READ = {
     "status",
     "files",
+    "file-page",
+    "models",
     "changed",
     "tracked",
     "untracked",
@@ -58,7 +63,7 @@ READ = {
     "edit",
     "help",
 }
-FILE_ACTIONS = {"add", "stage", "unstage", "untrack", "ignore", "unignore", "discard"}
+FILE_ACTIONS = {"add", "stage", "unstage", "untrack", "untrack-ignore", "ignore", "unignore", "discard"}
 
 
 def checkup(repo):
@@ -151,7 +156,7 @@ def main(o):
         return {
             "preview": [op, *args],
             "status": repo.status(),
-            "note": "No files, packages or remotes changed.",
+            "note": "No files, packages, or remotes changed.",
         }
     if op == "setup":
         return setup.wizard(confirm, choose, recover)
@@ -164,16 +169,28 @@ def main(o):
             cfg.config(p)
         return {"valid": True, "profiles": cfg.profiles()}
     if op == "info" or (op == "settings" and not args):
+        from suggestion import MODEL, chosen_model
+
         return {
             "profile": profile(),
             "profiles": cfg.profiles(),
             "repo": str(repo.path),
-            "machine": load(LOCAL).get("machine", {}).get("name", ""),
+            "machine": socket.gethostname(),
+            "model": chosen_model(),
+            "defaultModel": chosen_model() == MODEL,
             "checks": load(LOCAL).get("sync", {}).get("check_interval", "off"),
             "split": (CONFIG / "templates/shell.json").exists(),
         }
+    if op == "models":
+        from suggestion import models
+
+        return models()
     if op == "settings":
-        require(arg == "checks" and len(args) == 2, "Use settings checks off|30m|1h")
+        if arg == "model" and len(args) == 2:
+            from suggestion import set_model
+
+            return set_model(args[1])
+        require(arg == "checks" and len(args) == 2, "Use settings checks off|30m|1h|4h")
         seconds = cfg.seconds(args[1])
         require(not seconds or seconds >= 900, "Minimum interval: 15m.")
         update(LOCAL, "sync", {"check_interval": args[1]})
@@ -231,6 +248,12 @@ def main(o):
     if op == "status":
         return repo.status()
     require(repo.exists(), "Run dotfiles setup first.")
+    if op == "file-page":
+        require(arg in ("ignored", "untracked") and len(args) == 3, "Expected view, offset, and search.")
+        offset = int(args[1])
+        require(offset >= 0, "Invalid page offset.")
+        rows = repo.files(arg, query=args[2], offset=offset, limit=251)
+        return {"rows": rows[:250], "more": len(rows) > 250}
     if op in ("files", "tracked", "changed", "untracked", "ignored"):
         view = (arg or "tracked") if op == "files" else op
         rest = args[1:] if op == "files" else args
@@ -252,6 +275,16 @@ def main(o):
         return repo.file_action(op, args)
     if op in ("checkpoint", "commit"):
         return repo.commit(" ".join(args), o.staged)
+    if op == "checkpoint-files":
+        return repo.commit_files(args[1:], arg)
+    if op == "checkpoint-push":
+        require(len(args) > 1, "Select at least one file.")
+        confirm("Create a checkpoint and push all outgoing commits to origin?")
+        return repo.checkpoint_push(args[1:], arg)
+    if op == "suggest":
+        from suggestion import suggest
+
+        return suggest(repo, args)
     if op == "fetch":
         return repo.fetch()
     if op in ("sync", "push", "pull"):
@@ -272,7 +305,7 @@ def show(value):
             if not isinstance(x, dict):
                 return str(x)
             if "installed" in x:
-                kind = {"native": "Native", "web": "Web App", "tui": "TUI"}.get(x["app_type"], "Unknown")
+                kind = apps.TYPES.get(x["app_type"], "Other")
                 category = "" if x["category"] == "Launcher" else x["category"]
                 preference = {"install": "Keep installed", "remove": "Keep removed"}.get(
                     x["desired"], ""
@@ -313,6 +346,7 @@ def cli():
     try:
         if (
             o.command in READ
+            or o.command == "suggest"
             or o.dry_run
             or (
                 o.command == "apps"
@@ -332,6 +366,8 @@ def cli():
                 print(json.dumps(value))
             else:
                 print(show(value))
+        if isinstance(value, dict) and "push_error" in value:
+            return 1
         return 0
     except (
         ValueError,

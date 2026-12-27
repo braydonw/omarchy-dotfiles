@@ -4,7 +4,9 @@ import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
-import qs.Ui as Ui
+import "components"
+import "views"
+import "Actions.js" as Actions
 
 Item {
   id: page
@@ -14,137 +16,101 @@ Item {
   readonly property color accent: Commons.Color.accent
   readonly property color selectedFill: Style.selectedFillFor(ink, accent)
   readonly property var s: host.summary
-  readonly property var tabs: ["overview","files","apps","profiles","history","settings"]
-  readonly property var filters: tab === 1 ? ["changed","tracked","untracked","ignored"]
-                                          : tab === 2 ? ["defaults","catalog","user","all"] : []
-  readonly property bool filtersVisible: filters.length>0 && !item && !detail && !problem && !modal
-  readonly property var indicators: Object.keys(host.glyphs)
-  readonly property var actionIcons: ({
-    check:"\u{F0957}", pull:"\u{F0B7D}", push:"\u{F0B7E}", sync:"\u{F12D6}",
-    commit:"\u{F0818}", staged:"\u{F18EB}", compare:"\u{F1492}", restore:"\u{F006F}",
-    back:Commons.I18n.rightToLeft ? "\u{F0054}" : "\u{F004D}",
-    edit:"\u{F0CB6}", diff:"\u{F08AA}", history:"\u{F02DA}",
-    browse:"\u{F0DCF}", stage:"\u{F0412}", unstage:"\u{F0410}", discard:"\u{F103C}",
-    add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
-    create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
-    keep:"\u{F0931}", exclude:"\u{F073A}", forget:"\u{F0930}",
-    plan:"\u{F06D0}", apply:"\u{F08A8}", capture:"\u{F0D5D}", migrate:"\u{F00FB}",
-    use:"\u{F04CB}", setup:"\u{F14DF}", cancel:"\u{F0156}", confirm:"\u{F012C}"
-  })
+  readonly property bool ready: !!s.ready && !!s.configured
+  readonly property var tabs: ["files","apps","history","settings"]
+  readonly property string tabName: tabs[tab]
+  readonly property var actionIcons: Actions.icons(Commons.I18n.rightToLeft)
+  readonly property var filters: tab===0 ? ["changed","tracked","untracked","ignored"] :
+                                 tab===1 ? ["user","defaults","catalog","all"] : []
+  readonly property var list: [files,apps,history,settings][tab]
+  readonly property bool browsing: !item && !detail && !problem && !modal
+  readonly property bool modal: !!pending || composing
+  readonly property bool busy: worker.running
+  readonly property string query: searching ? search.text.toLowerCase() : ""
+  readonly property bool paged: tab===0 && sub>=2
+  readonly property var filtered: paged ? entries : filterRows(entries)
+  readonly property var scopes: s.profile && s.profile !== "shared" ? ["shared",s.profile,"local"] : ["shared","local"]
   property int tab: 0
   property int sub: 0
   property var entries: []
   property var selected: []
+  property var info: ({})
   property var item: null
-  property string folder: ""
+  property var pending: null
+  property string scope: "shared"
+  property int offset: 0
+  property bool more: false
+  property var models: ({})
   property string detail: ""
   property string problem: ""
-  property var pending: null
   property bool composing: false
-  property bool stagedOnly: false
-  property string scope: "shared"
   property bool searching: false
+  property bool helpOpen: false
   property int actionFocus: -1
-  readonly property bool modal: !!pending || composing
-  readonly property var rows: {
-    if (tab === 0) {
-      if (!s.ready || !s.configured) return [{label:"setup", key:"setup", note:t("setupHint")}]
-      let files = s.files || []
-      const drift = s.drift?.length ? [{label:"plan",key:"plan",note:s.drift.join(", ")}] : []
-      return drift.concat(files,entries.slice(0,4))
-    }
-    if (tab === 3) return (info.profiles || []).map(p => ({name:p, note:p===s.profile?t("active"):""}))
-    if (tab === 5) return [
-      {label:"shared",key:"shared",note:"config.toml"},
-      {label:"local",key:"local",note:"local.toml"},
-      {label:"checks",key:"checks",note:info.checks==="off"?t("off"):info.checks},
-      {label:"icons",key:"icons",note:host.glyphs[host.indicator]},
-      {label:"doctor",key:"doctor",note:info.repo},
-      {label:"audit",key:"audit"},{label:"plan",key:"plan"},
-      {label:"openSetup",key:"setup"}
-    ]
-    if (!searching || !search.text) return entries
-    let q = search.text.toLowerCase()
-    return entries.filter(r => [r.name,r.category,r.source,r.rule,r.desired,r.change,
-      appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(q))
-  }
-  property var info: ({})
   property string request: ""
   property var queued: null
   readonly property var actions: {
-    if (modal) return ["cancel","confirm"]
+    if (composing) return ["cancel","confirm","publish"]
+    if (pending) return ["cancel","confirm"]
     if (detail || problem) return ["back"]
-    if (item) {
-      let a = ["back"]
-      if (item.id) return a.concat(["compare","restore"])
-      if (tab===2) {
-        if (!item.protected && item.custom && item.change) a.push("repair")
-        else if (!item.protected && (!item.installed || item.package || item.default || item.custom)) a.push(item.installed?"remove":"install")
-        if (!item.protected) a.push("keep","exclude")
-        if (item.desired) a.push("forget")
-        return a
-      }
-      if (tab===3) return a.concat(["edit","use","capture"])
-      if (item.key==="checks") return a.concat(["off","30m","1h","4h"])
-      if (item.key==="icons") return a
-      if (item.name.endsWith("/")) return item.code==="untracked" ? a.concat(["browse"]) : a
-      if (item.code==="untracked") return a.concat(["edit","add","ignore"])
-      if (item.code==="ignored") return a.concat(["unignore"])
-      if (item.code==="tracked") return a.concat(["edit","history","untrack"])
-      return a.concat(["diff","edit",item.code[0]!==" "?"unstage":"stage","discard"])
-    }
-    if (tab===0) return s.ready && s.configured ? ["check","pull","push","commit","sync"] : ["setup"]
-    if (tab===1) {
-      if (selected.length) return sub===0 ? ["stage","unstage"] : sub===1?["untrack"]:sub===2?["add","ignore"]:["unignore"]
-      return folder ? ["back"] : ["commit","staged"]
-    }
-    if (tab===2) return ["plan","apply","create"]
-    if (tab===3) return info.split ? ["plan","apply","capture"] : ["plan","apply","migrate"]
-    if (tab===4) return ["commit","staged"]
-    return ["apply"]
+    if (!item) return list.actions
+    if (item.id) return ["back","compare","restore"]
+    return ["back"].concat(tab===1 ? apps.appActions(item) : files.fileActions(item))
   }
   readonly property string focusedAction: actions[actionFocus] || ""
+  function actionLabel(key) {
+    if (key === "confirm" && composing) return t("newCheckpoint")
+    if (key === "confirm" && pending?.terminal) return t("apply")
+    return t(key)
+  }
+
   function t(k) { return strings.t(k) }
-  function fileHint(code) {
-    if (!code || code.length!==2) return ""
-    if (code.includes("U") || code==="AA" || code==="DD") return t("tip.conflict")
-    return code.split("").map((c,i) => {
-      if (!"MADRCT".includes(c)) return ""
-      return t(i ? "tip.unstaged" : "tip.stagedFile").arg(t("file."+c))
-    }).filter(Boolean).join("\n")
-  }
-  function tipText(value) {
-    return String(value || "").replace(/</g,"‹").replace(/>/g,"›").replace(/[\x00-\x09\x0b-\x1f\x7f]/g," ").slice(0,360)
-  }
+  function count(k,n) { return strings.tn(k,n).arg(Commons.I18n.formatNumber(n)) }
+  function date(sec) { return new Date(sec*1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale),"MMM d  HH:mm") }
+  function displayName(r) { return r.label ? t(r.label) : String(r.name || "").replace(/^launcher:/,"") }
   function appType(r) { return r.app_type ? t("app."+r.app_type) : "" }
   function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : "" }
-  function appCategory(r) { return r.category==="Launcher" ? "" : r.category || "" }
-  function displayName(r) { return r.label ? t(r.label) : String(r.name || "").replace(/^launcher:/,"") }
-  function count(k,n) {return strings.tn(k,n).arg(Commons.I18n.formatNumber(n))}
-  function date(sec) {return new Date(sec*1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale),"MMM d  HH:mm")}
+  function filterRows(rows) {
+    return !query ? rows : rows.filter(r => [r.name,r.category,r.source,r.rule,r.desired,r.change,
+      appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(query))
+  }
   function resetPanel() { switchTab(0) }
-  function switchTab(n, filter) {
-    tab = (n + tabs.length) % tabs.length
-    sub = filter || 0
-    folder = ""; detail = ""; problem = ""; item = null; pending = null
-    selected = []; searching = false; composing = false; actionFocus = -1
-    search.text = ""; entries = []
-    page.forceActiveFocus()
+  function switchTab(n, filter=0) {
+    helpOpen=false; item=null; pending=null; composing=false
+    offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
+    settings.group=""; search.text=""; entries=[]; sub=filter
+    tab=(n+tabs.length)%tabs.length
+    searchDelay.stop()
+    forceActiveFocus()
     refresh()
   }
+  function showProfiles() { switchTab(3); settings.show("profiles") }
+  function toggleHelp() { helpOpen=!helpOpen; forceActiveFocus() }
   function refresh() {
     host.refresh()
-    if (tab===1) ask("list",["files",filters[sub]].concat(folder?[folder]:[]))
-    else if (tab===2) ask("list",["apps",filters[sub]])
-    else if (tab===3 || tab===5) ask("info",["info"])
-    else if (s.ready) ask("list",["history"])
+    if (tab===0 && (sub===0 || !ready)) {
+      if (busy) queued=["ignore",[]]
+    } else if (paged) loadPage(offset)
+    else if (tab===0) ask("list",["files",filters[sub]])
+    else if (tab===1) ask("list",["apps",filters[sub]])
+    else if (tab===2) ask("list",["history"])
+    else ask("info",["info"])
     list.currentIndex=0
   }
+  function loadPage(start) {
+    offset=start; more=false; entries=[]; actionFocus=-1
+    ask("page",["file-page",filters[sub],String(offset),"--",query])
+  }
+  Timer {
+    id: searchDelay
+    interval: 180
+    onTriggered: if (page.paged) page.loadPage(0)
+  }
   function ask(kind,args) {
-    if (worker.running) { queued=[kind,args]; return }
-    request=kind
-    problem=""
-    host.fetching = args[0]==="fetch"
+    if (busy) { queued=[kind,args]; return }
+    if (kind==="ignore") return
+    request=kind; problem=""
+    host.fetching=args[0]==="fetch" || args[1]==="checkpoint-push"
     worker.command=[host.executable,"--json"].concat(args)
     worker.running=true
   }
@@ -152,119 +118,162 @@ Item {
     if (queued) return
     try {
       const data=JSON.parse(raw)
-      if (data && data.failure) {problem=data.failure;return}
-      if (request==="done" && data?.track_icon) {
-        item=null;actionFocus=0
-        pending={args:["add","--",data.track_icon],description:t("stageIcon").arg(data.track_icon)}
+      if (data?.failure) {
+        if (composing) review.error=data.failure
+        else { problem=data.failure; actionFocus=0 }
         return
       }
-      if (request==="info") info=data
+      if (request==="page") {
+        if (searchDelay.running) return
+        if (!data.rows.length && offset && !data.more) { loadPage(0); return }
+        more=data.more; entries=data.rows; list.currentIndex=0; list.positionViewAtBeginning()
+      } else if (request==="models") {
+        models=data; settings.show("models")
+      } else if (request==="info") {
+        info=data
+        if (settings.group==="profiles") settings.show("profiles")
+      }
       else if (request==="list") entries=data
       else if (request==="show") {
-        if (typeof data==="string") detail = data || t("noDiff")
-        else if (Array.isArray(data)) detail=data.map(r => r.id ? page.date(r.time)+"  "+r.name :
+        actionFocus=0
+        if (typeof data==="string") detail=data || t("noDiff")
+        else if (Array.isArray(data)) detail=data.map(r => r.id ? date(r.time)+"  "+r.name :
           [r.kind,r.name,r.value].filter(Boolean).join("  ")+(r.diff?"\n"+r.diff:"")).join("\n\n") || t("noDiff")
         else if (data.findings) detail=data.findings.join("\n") || t("healthy")
         else detail=JSON.stringify(data,null,2)
+      } else {
+        composing=false; item=null; selected=[]; actionFocus=-1
+        if (data?.push_error) {
+          problem=t("pushFailed").arg(data.id.slice(0,10))+"\n\n"+data.push_error
+          host.refresh()
+        } else if (data?.track_icon) {
+          pending={args:["add","--",data.track_icon],description:t("stageIcon").arg(data.track_icon)}
+          actionFocus=0
+        } else Qt.callLater(page.refresh)
       }
-      else {
-        item=null; selected=[]; actionFocus=-1
-        Qt.callLater(page.refresh)
-      }
-    } catch(e) {problem=t("failed")}
+    } catch(e) {
+      if (composing) review.error=t("failed")
+      else problem=t("failed")
+    }
   }
   function terminal(args) {
     Quickshell.execDetached(["xdg-terminal-exec","-e",host.executable,"--terminal"].concat(args))
     host.close()
   }
   function back() {
-    if (modal) {pending=null;composing=false;refresh()}
-    else if (detail || problem) {detail="";problem=""}
+    if (helpOpen) { toggleHelp(); return }
+    if (composing && busy) return
+    if (modal) { pending=null; composing=false }
+    else if (detail || problem) { detail=""; problem="" }
     else if (item) item=null
-    else if (searching) {searching=false;search.text=""}
+    else if (tab===3 && settings.group) settings.show(["capture","editProfile"].includes(settings.group)?"advanced":"")
+    else if (searching) { searching=false; search.text="" }
     else if (selected.length) selected=[]
-    else if (folder) {folder="";refresh()}
     else host.close()
     actionFocus=-1
-    page.forceActiveFocus()
+    forceActiveFocus()
   }
   function openRow(r) {
-    if (!r || modal) return
-    if (r.key && r.key!=="checks" && r.key!=="icons") {
-      if (r.key==="setup") terminal(["setup"])
-      else if (r.key==="shared" || r.key==="local") ask("done",["edit",r.key])
-      else ask("show",[r.key])
-      return
-    }
-    item=r; scope="shared"; actionFocus=actions.length>1 && actions[1]!=="remove"?1:0; page.forceActiveFocus()
+    if (!r || !browsing) return
+    forceActiveFocus()
+    if (tab===3) { settings.activate(r); return }
+    if (r.key==="setup") { terminal(["setup"]); return }
+    if (r.key==="plan") { ask("show",["plan"]); return }
+    item=r; scope="shared"
+    actionFocus=actions.length>1 && actions[1]!=="remove" ? 1 : 0
   }
   function select(r) {
-    if (!r || tab!==1 || r.name.endsWith("/")) return
+    if (tab!==0 || !r?.name || r.name.endsWith("/")) return
     actionFocus=-1
-    selected=selected.includes(r.name)?selected.filter(p=>p!==r.name):selected.concat([r.name])
+    selected=selected.includes(r.name) ? selected.filter(p=>p!==r.name) : selected.concat(r.name)
   }
   function action(a) {
-    if (a==="cancel" || a==="back") {back();return}
-    if (a==="confirm") {
-      const args=composing ? ["checkpoint"].concat(stagedOnly?["--staged"]:[]).concat(["--",message.text]) : pending.args
-      composing=false;pending=null;actionFocus=-1;page.forceActiveFocus()
-      ask("done",args)
+    if (a==="cancel" || a==="back") { back(); return }
+    if (busy) return
+    if (a==="previous" || a==="next") { loadPage(offset+(a==="next"?250:-250)); return }
+    if (a==="commit") {
+      composing=true
+      const matches = sub===0 && query && !selected.length ? filterRows(s.files) : s.files
+      review.begin(s.files,selected,matches)
       return
     }
-    if (a==="commit" || a==="staged") {
-      stagedOnly=a==="staged"
-      composing=true;message.text="";actionFocus=1;Qt.callLater(()=>message.forceActiveFocus());return
+    if (a==="confirm" || a==="publish") {
+      if (composing) {
+        const command=a==="publish" ? ["--yes","checkpoint-push"] : ["checkpoint-files"]
+        if (review.canSave) ask("done",command.concat(["--",review.subject],review.picked))
+      } else if (pending) {
+        if (pending.terminal) { terminal(pending.args); return }
+        const args=pending.args
+        pending=null; actionFocus=-1
+        ask("done",args)
+      }
+      return
     }
-    if (a==="check") {ask("done",["fetch"]); return}
-    if (a==="plan") {ask("show",["plan"]); return}
-    if (["sync","push","pull","setup","apply","migrate"].includes(a)) {terminal([a]);return}
-    if (a==="capture") {terminal(["capture",item?item.name:"shared"]);return}
-    if (a==="use") {terminal(["profile","use",item.name]);return}
-    if (a==="create") {terminal(["apps","create"]);return}
-    if (a==="install" || a==="remove" || a==="repair") {terminal(["apps",a==="repair"?"install":a,item.name]);return}
-    if (a==="restore") {terminal(["restore",item.id]);return}
-    if (a==="compare") {ask("show",["compare",item.id]);return}
-    if (a==="browse") {folder=item.name; item=null;actionFocus=-1;selected=[];entries=[];refresh();return}
-    if (["diff","history","edit"].includes(a)) {
-      ask(a==="edit"?"done":"show",[a,"--",item.name]);return
-    }
+    if (a==="check") { ask("done",["fetch"]); return }
+    if (a==="plan") { ask("show",["plan"]); return }
+    if (["push","pull","setup","apply"].includes(a)) { terminal([a]); return }
+    if (a==="create") { terminal(["apps","create"]); return }
+    if (["install","remove","repair"].includes(a)) { terminal(["apps",a==="repair"?"install":a,item.name]); return }
+    if (a==="restore") { terminal(["restore",item.id]); return }
+    if (a==="compare") { ask("show",["compare",item.id]); return }
+    if (["diff","history","edit"].includes(a)) { ask(a==="edit"?"done":"show",[a,"--",item.name]); return }
     let args=[a,"--"].concat(item?[item.name]:selected)
     if (["keep","exclude","forget"].includes(a))
       args=["apps","remember",item.name,a==="keep"?"install":a==="exclude"?"remove":"forget",scope]
-    if (item && item.key==="checks") args=["settings","checks",a]
-    if (["stage","unstage","add"].includes(a)) {ask("done",args);return}
-    pending={args:["--yes"].concat(args),description:args.join(" ")+(item?.custom ? "\n\n"+item.description : "")};actionFocus=0
+    if (["stage","unstage","add"].includes(a)) { ask("done",args); return }
+    const description=a==="untrack-ignore" ? t("help.untrack-ignore")+"\n\n"+args.slice(2).join("\n") :
+                      args.join(" ")+(item?.custom ? "\n\n"+item.description : "")
+    pending={args:["--yes"].concat(args),description}
+    actionFocus=0
   }
   Keys.onPressed: function(event) {
     const k=Util.readingKey(event)
     const dx=k===Qt.Key_Left?-1:k===Qt.Key_Right?1:0
     const dy=k===Qt.Key_Up?-1:k===Qt.Key_Down?1:0
+    const ctrl=!!(event.modifiers & Qt.ControlModifier)
     event.accepted=true
-    if (k===Qt.Key_Escape) back()
-    else if (filtersVisible && !search.activeFocus && k>=Qt.Key_1 && k<Qt.Key_1+filters.length)
+    if (k===Qt.Key_Escape) { back(); return }
+    if (k===Qt.Key_Question && !search.activeFocus && !review.entering) { toggleHelp(); return }
+    if (helpOpen) { help.scroll(dy || (k===Qt.Key_PageDown?6:k===Qt.Key_PageUp?-6:0)); return }
+    if (event.isAutoRepeat && !dy && !dx) return
+    if (composing && ctrl && [Qt.Key_Return,Qt.Key_Enter].includes(k)) {
+      action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
+      return
+    }
+    if (browsing && tab===0 && ready && !search.activeFocus && !busy) {
+      if (sub===0 && ((event.modifiers===Qt.NoModifier && k===Qt.Key_C) ||
+                     (event.modifiers===Qt.ControlModifier && k===Qt.Key_G))) {
+        action("commit")
+        if (ctrl) review.generate()
+        return
+      }
+      if (event.modifiers===Qt.NoModifier && k===Qt.Key_P) { action("push"); return }
+    }
+    if (scopeRow.visible && ctrl && dx) {
+      scope=scopes[(scopes.indexOf(scope)+dx+scopes.length)%scopes.length]
+    } else if (filterRow.visible && !search.activeFocus && k>=Qt.Key_1 && k<Qt.Key_1+filters.length)
       switchTab(tab,k-Qt.Key_1)
-    else if (filtersVisible && dx && (event.modifiers & Qt.ControlModifier))
-      switchTab(tab,(sub+dx+filters.length)%filters.length)
+    else if (filterRow.visible && ctrl && dx) switchTab(tab,(sub+dx+filters.length)%filters.length)
     else if (k===Qt.Key_Tab || k===Qt.Key_Backtab || (dx && (modal || item || actionFocus>=0))) {
+      if (!actions.length) return
+      forceActiveFocus()
       const d=dx || (k===Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
-      if (search.activeFocus) page.forceActiveFocus()
       actionFocus=focusedAction ? (actionFocus+d+actions.length)%actions.length : d<0 ? actions.length-1 : 0
     } else if (k===Qt.Key_Return || k===Qt.Key_Enter) {
-      if (modal || item || actionFocus>=0 || detail || problem) action(focusedAction || "back")
-      else openRow(rows[list.currentIndex])
-    } else if (problem || detail) {
-      scroll.contentY=Math.max(0,Math.min(scroll.contentHeight-scroll.height,scroll.contentY+dy*Style.space(42)))
-    } else if (modal || item) return
+      if (focusedAction) action(focusedAction)
+      else if (composing) review.toggle(review.changes[review.currentIndex])
+      else if (!browsing) back()
+      else openRow(list.current)
+    } else if (composing) review.handle(k,dy,ctrl)
+    else if (!browsing) details.move(dy)
     else if (dx) switchTab(tab+dx)
-    else if (dy) {
-      actionFocus=-1
-      list.currentIndex=Math.max(0,Math.min(rows.length-1,list.currentIndex+dy))
-    } else if (k===Qt.Key_R) refresh()
-    else if (k===Qt.Key_Space) select(rows[list.currentIndex])
-    else if (k===Qt.Key_D && rows[list.currentIndex] && tab<2 && !rows[list.currentIndex].id && rows[list.currentIndex].name)
-      ask("show",["diff","--",rows[list.currentIndex].name])
-    else if (k===Qt.Key_Slash && [1,2,4].includes(tab)) {searching=true;search.forceActiveFocus()}
+    else if (dy) { actionFocus=-1; list.move(dy) }
+    else if (k===Qt.Key_R) refresh()
+    else if (k===Qt.Key_Space) select(list.current)
+    else if (k===Qt.Key_D && tab===0 && list.current?.name) ask("show",["diff","--",list.current.name])
+    else if (k===Qt.Key_Slash && tab!==3) beginSearch()
   }
+  function beginSearch() { searching=true; actionFocus=-1; search.forceActiveFocus() }
   Process {
     id: worker
     stdout: StdioCollector { onStreamFinished: page.receive(text) }
@@ -277,146 +286,23 @@ Item {
       }
     }
   }
-  component Hint: Ui.PanelToolTip {
-    property string message: ""
-    property bool hot: false
-    visible: hot && !!message && page.visible
-    implicitWidth: Math.min(implicitContentWidth + leftPadding + rightPadding, Style.space(320))
-    text: page.tipText(message)
-  }
-  component Label: Text {
-    textFormat: Text.PlainText
-    color: page.ink
-    font.family: Style.font.family
-    font.pixelSize: Style.font.body
-    elide: Text.ElideRight
-    verticalAlignment: Text.AlignVCenter
-  }
-  component TipLabel: Label {
-    id: labelText
-    required property string tip
-    HoverHandler { id: labelHover; enabled: !!labelText.tip; blocking: false }
-    Hint { message: labelText.tip; hot: labelText.visible && labelHover.hovered }
-  }
-  component Chip: Rectangle {
-    id: chip
-    property string label
-    property string icon: ""
-    property string tip: ""
-    property string shortcut: ""
-    property bool chosen: false
-    signal clicked()
-    implicitHeight: Style.space(29)
-    implicitWidth: icon ? Style.space(34) : chipText.implicitWidth+Style.space(18)
-    Accessible.role: Accessible.Button
-    Accessible.name: label
-    Accessible.onPressAction: clicked()
-    color: chosen || area.containsMouse ? page.selectedFill : "transparent"
-    radius: Style.cornerRadius
-    Row {
-      id: chipText
-      anchors.centerIn: parent
-      spacing: Style.space(6)
-      Label {
-        visible: !!text
-        text: chipText.parent.shortcut
-        opacity: 0.65
-        font.pixelSize: Style.font.bodySmall
-        anchors.baseline: caption.baseline
-      }
-      Label {
-        id: caption
-        text: chip.icon || chip.label
-        font.pixelSize: chip.icon ? Style.font.icon : Style.font.body
-        font.bold: chipText.parent.chosen
-        color: chipText.parent.chosen ? page.accent : page.ink
-      }
-    }
-    MouseArea {
-      id: area; anchors.fill: parent; hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: parent.clicked()
-    }
-    Hint { message: chip.tip || (chip.icon ? chip.label : ""); hot: chip.visible && area.containsMouse }
-  }
-  component Field: TextInput {
-    Layout.fillWidth: true
-    Layout.preferredHeight: Style.space(32)
-    property string hint
-    color: page.ink
-    font.family: Style.font.family
-    font.pixelSize: Style.font.body
-    verticalAlignment: TextInput.AlignVCenter
-    clip: true
-    maximumLength: 200
-    Label { anchors.verticalCenter: parent.verticalCenter; visible: !parent.text; text: parent.hint; opacity: 0.55 }
-    Keys.onEscapePressed: event => {event.accepted=true;page.back()}
-  }
+  HelpView { id: help; panel: page; anchors.fill: parent; visible: page.helpOpen }
   ColumnLayout {
+    visible: !page.helpOpen
     anchors.fill: parent
     spacing: Style.space(7)
-    RowLayout {
-      Layout.fillWidth: true
-      spacing: Style.space(13)
-      Label { text: page.t("title"); font.pixelSize: Style.font.title; font.bold: true }
-      Rectangle {
-        visible: !!page.s.branch || !!page.s.profile
-        implicitWidth: 1
-        implicitHeight: Style.space(15)
-        color: page.ink
-        opacity: 0.25
-      }
-      RowLayout {
-        visible: !!page.s.branch
-        spacing: Style.space(6)
-        Label { text: "󰘬"; color: page.accent; font.pixelSize: Style.font.title }
-        Label { text: page.s.branch || ""; Layout.maximumWidth: page.width*0.20 }
-        HoverHandler { id: branchHover }
-        Hint { hot: branchHover.hovered; message: page.t("tip.branch").arg(page.s.branch || "").arg(page.s.upstream || page.t("tip.noUpstream")) }
-      }
-      RowLayout {
-        visible: !!page.s.profile
-        spacing: Style.space(6)
-        Label {
-          text: page.s.profile==="desktop" ? "󰍹" : page.s.profile==="laptop" ? "󰌢" : "󰀓"
-          color: page.accent
-          font.pixelSize: Style.font.title
-        }
-        Label { text: page.s.profile || ""; Layout.maximumWidth: page.width*0.20 }
-        HoverHandler { id: profileHover }
-        Hint { hot: profileHover.hovered; message: page.t("tip.profile").arg(page.s.profile || "") }
-      }
-      Item { Layout.fillWidth: true }
-      RowLayout {
-        visible: !!page.s.ready
-        spacing: Style.space(9)
-        TipLabel {
-          color: page.accent
-          text: page.count("changes",page.s.files.length)
-          tip: page.t("tip.changes")
-        }
-        TipLabel {
-          color: page.accent
-          text: "↑"+Commons.I18n.formatNumber(page.s.ahead || 0)
-          tip: page.count("tip.ahead",page.s.ahead || 0)
-        }
-        TipLabel {
-          color: page.accent
-          text: "↓"+Commons.I18n.formatNumber(page.s.behind || 0)
-          tip: page.count("tip.behind",page.s.behind || 0)
-        }
-      }
-      Chip { icon: "󰑐"; label: page.t("tip.refresh"); onClicked: page.refresh() }
-    }
+    StatusHeader { panel: page }
     RowLayout {
       Layout.fillWidth: true
       spacing: 0
+      enabled: !page.modal
       Repeater {
         model: page.tabs
-        Chip {
+        ActionButton {
           required property string modelData
           required property int index
           Layout.fillWidth: true
+          Layout.preferredWidth: 1
           label: page.t(modelData)
           chosen: index===page.tab
           onClicked: page.switchTab(index)
@@ -428,11 +314,12 @@ Item {
       }
     }
     RowLayout {
-      visible: page.filtersVisible
+      id: filterRow
+      visible: page.ready && page.browsing && page.filters.length>0
       Layout.fillWidth: true
       Repeater {
         model: page.filters
-        Chip {
+        ActionButton {
           required property string modelData
           required property int index
           label: page.t(modelData)
@@ -442,266 +329,106 @@ Item {
           onClicked: page.switchTab(page.tab,index)
         }
       }
-      Item {Layout.fillWidth: true}
-      Chip {icon:"󰍉"; label:page.t("tip.search"); onClicked:{page.searching=true;search.forceActiveFocus()}}
+      Item { Layout.fillWidth: true }
+      ActionButton { icon:"󰍉"; label:page.t("tip.search"); onClicked:page.beginSearch() }
     }
     Field {
       id: search
-      visible: page.searching && !page.item
+      visible: page.searching && page.browsing
       hint: page.t("search")
-      onActiveFocusChanged: if (activeFocus) page.actionFocus=-1
-      onTextChanged: list.currentIndex=0
+      onTextChanged: {
+        if (page.list) page.list.currentIndex=0
+        if (page.paged) { page.entries=[]; page.more=false; page.offset=0; searchDelay.restart() }
+      }
       Keys.onReturnPressed: event => {event.accepted=true;page.forceActiveFocus()}
       Keys.onDownPressed: event => {event.accepted=true;page.forceActiveFocus()}
     }
-    Label {
-      Layout.fillWidth:true
-      visible: !!text && !page.item && !page.modal && !page.detail && !page.problem
-      text: page.selected.length ? page.count("selected",page.selected.length) : page.folder ||
-            (page.tab===0 ? page.s.error || (page.s.checked ? page.t("checkTime").arg(page.date(page.s.checked)) : page.t("unknown")) : "")
-      font.pixelSize: Style.font.bodySmall
-      opacity: 0.72
-    }
-    ListView {
-      id: list
-      Layout.fillWidth:true
-      Layout.fillHeight:true
-      visible: !page.item && !page.modal && !page.detail && !page.problem
-      clip: true
-      model: page.rows
-      boundsBehavior: Flickable.StopAtBounds
-      currentIndex: 0
-      highlightMoveDuration: Style.duration(80)
-      onCountChanged: if (count && currentIndex<0) currentIndex=0
-      delegate: Column {
-        id: cell
-        required property int index
-        required property var modelData
-        readonly property var r: modelData
-        readonly property bool chosen: page.selected.includes(r.name)
-        readonly property bool app: page.tab===2
-        readonly property bool canInstall: app && r.installed===false && !r.protected
-        width: list.width
-        Label {
-          visible: page.tab===0 && page.s.ready===true && (cell.index===0 || cell.index===(page.s.files.length+(page.s.drift?.length ? 1:0)))
-          height: Style.space(27)
-          font.bold:true
-          color: page.accent
-          text: cell.r.id ? page.t("recent") : page.t("pending")
-        }
-        Rectangle {
-          width: parent.width
-          height: Style.space(cell.app ? 34 : 32)
-          radius: Style.cornerRadius
-          color: hit.containsMouse || cell.chosen || (list.currentIndex===cell.index && page.actionFocus<0) ? page.selectedFill : "transparent"
-          // Keep the row click target below the labels so their hover handlers receive events.
-          MouseArea {
-            id: hit
-            anchors.fill: parent
-            anchors.rightMargin: cell.canInstall ? appStatus.width+Style.space(5) : 0
-            hoverEnabled:true
-            cursorShape:Qt.PointingHandCursor
-            onClicked: mouse => {
-              list.currentIndex=cell.index
-              if (mouse.modifiers & Qt.ControlModifier) page.select(cell.r)
-              else page.openRow(cell.r)
-            }
-          }
-          RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Style.space(cell.app ? 10 : 5)
-            anchors.rightMargin: Style.space(5)
-            spacing: Style.space(9)
-            TipLabel {
-              visible: !cell.app
-              Layout.preferredWidth: Style.space(22)
-              color: page.accent
-              font.bold: true
-              text: cell.chosen ? "✓" : cell.r.id ? "󰜘" : cell.r.code && cell.r.code.length<=2 ? cell.r.code.trim() :
-                    cell.r.name?.endsWith("/") ? "▸" : "·"
-              tip: cell.chosen ? page.t("tip.selected") : cell.r.id ? String(cell.r.id).slice(0,10) : page.fileHint(cell.r.code)
-            }
-            TipLabel {
-              Layout.fillWidth: true
-              text: page.displayName(cell.r)
-              tip: truncated ? text : ""
-              opacity: cell.r.installed===false ? 0.48 : 1
-              elide: page.tab===1 ? Text.ElideMiddle : Text.ElideRight
-            }
-            TipLabel {
-              visible: !cell.app
-              Layout.maximumWidth: list.width*0.4
-              font.pixelSize: Style.font.bodySmall
-              opacity: 0.72
-              text: cell.r.id ? page.date(cell.r.time) : cell.r.note || ""
-              tip: truncated ? text : ""
-            }
-            Label {
-              visible: cell.app && cell.r.source==="AUR"
-              font.pixelSize: Style.font.bodySmall
-              text: "AUR"
-              color: page.accent
-            }
-            RowLayout {
-              visible: cell.app && !!cell.r.desired
-              spacing: Style.space(5)
-              TipLabel {
-                text: "󰐃"
-                tip: page.preference(cell.r)
-                font.pixelSize: Style.font.subtitle
-                color: page.accent
-              }
-              TipLabel {
-                Layout.preferredWidth: Style.space(98)
-                text: page.preference(cell.r)
-                tip: cell.r.desired ? page.t(cell.r.desired==="install"?"tip.keep":"tip.exclude") : ""
-                font.pixelSize: Style.font.bodySmall
-              }
-            }
-            Label {
-              visible: cell.app
-              Layout.preferredWidth: Style.space(page.sub===1 ? 78 : 61)
-              horizontalAlignment: Text.AlignRight
-              font.pixelSize: Style.font.bodySmall
-              opacity: 0.75
-              text: page.sub===1 && page.appCategory(cell.r) ? page.appCategory(cell.r) : page.appType(cell.r)
-            }
-            Item {
-              id: appStatus
-              visible: cell.app
-              implicitWidth: Style.space(34)
-              implicitHeight: Style.space(28)
-              TipLabel {
-                id: installedLabel
-                visible: cell.r.installed===true
-                anchors.fill: parent
-                horizontalAlignment: Text.AlignHCenter
-                text: cell.r.change ? "󰀦" : "󰄬"
-                tip: cell.r.change || [page.t("installed"),cell.r.version,cell.r.source].filter(Boolean).join(" · ")
-                Accessible.name: tip
-                color: page.accent
-                font.pixelSize: Style.font.icon
-              }
-              Ui.PanelActionButton {
-                id: installButton
-                visible: cell.canInstall
-                anchors.fill: parent
-                iconText: page.actionIcons.install
-                foreground: page.accent
-                outlined: true
-                tooltipText: page.tipText(page.t("tip.install").arg(page.displayName(cell.r)))
-                Accessible.role: Accessible.Button
-                Accessible.name: tooltipText
-                Accessible.onPressAction: clicked()
-                onClicked: page.terminal(["apps","install",cell.r.name])
-              }
-            }
-          }
-        }
-      }
-      Label {
-        anchors.centerIn: parent
-        visible: !list.count
-        opacity: 0.65
-        text: worker.running ? page.t("loading") : page.tab===0 || (page.tab===1 && page.sub===0) ? page.t("clean") : page.t("empty")
-      }
-    }
-    Label {
-      visible: page.modal || !!page.item
+    TipLabel {
+      visible: page.browsing && page.tab===0 && page.ready && !!text
       Layout.fillWidth: true
-      font.bold:true
-      text: page.composing ? page.t(page.stagedOnly?"staged":"commit") : page.pending ? page.t("danger") :
-        page.item ? page.displayName(page.item) || page.t(page.item.key) : ""
+      text: page.selected.length ? page.count("selected",page.selected.length) :
+            page.paged && (page.more || page.offset) ? page.t("pageNumber").arg(Commons.I18n.formatNumber(1+page.offset/250)) :
+            page.s.error || (page.s.checked ? page.t("checkTime").arg(page.date(page.s.checked)) : page.t("unknown"))
+      tip: truncated ? text : ""
+      opacity: 0.72
+      font.pixelSize: Style.font.bodySmall
     }
-    Field {
-      id: message
+    StackLayout {
+      visible: page.browsing
+      Layout.fillWidth: true
+      Layout.fillHeight: true
+      currentIndex: page.tab
+      FilesView { id: files; panel: page }
+      AppsView { id: apps; panel: page }
+      HistoryView { id: history; panel: page }
+      SettingsView { id: settings; panel: page }
+    }
+    CheckpointView {
+      id: review
+      panel: page
       visible: page.composing
-      hint: page.t("commitHint")
-      Keys.onReturnPressed: event => {event.accepted=true;page.action(page.focusedAction || "confirm")}
+      Layout.fillWidth: true
+      Layout.fillHeight: true
+    }
+    Label {
+      visible: !page.composing && (page.modal || !!page.item)
+      Layout.fillWidth: true
+      font.bold: true
+      text: page.pending ? page.t("danger") : page.item ? page.displayName(page.item) || page.t(page.item.key) : ""
     }
     RowLayout {
-      visible: page.tab===2 && !!page.item && !page.modal && !page.problem && !page.item?.protected
+      id: scopeRow
+      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && (!page.item.protected || !!page.item.desired)
       Label { text: page.t("scope") }
       Repeater {
-        model: page.s.profile && page.s.profile!=="shared" ? ["shared",page.s.profile,"local"]:["shared","local"]
-        Chip {
+        model: page.scopes
+        ActionButton {
           required property string modelData
-          label: modelData
+          label: modelData==="local" ? page.t("localScope") : modelData==="shared" ? page.t("sharedScope") : settings.label(modelData)
           chosen: page.scope===modelData
           onClicked: page.scope=modelData
         }
       }
     }
     Flickable {
-      id: scroll
+      id: details
+      visible: !page.browsing && !page.composing
       Layout.fillWidth: true
       Layout.fillHeight: true
-      clip:true
-      visible: !list.visible
-      contentHeight: legend.visible ? legend.implicitHeight : body.implicitHeight
+      clip: true
+      contentHeight: body.implicitHeight
       boundsBehavior: Flickable.StopAtBounds
-      Column {
-        id: legend
-        width: scroll.width
-        visible: page.item?.key==="icons" && !page.problem
-        Repeater {
-          model: legend.visible ? page.indicators : []
-          RowLayout {
-            required property string modelData
-            width: legend.width
-            height: Style.space(32)
-            spacing: Style.space(10)
-            Label {
-              Layout.preferredWidth: Style.space(24)
-              horizontalAlignment: Text.AlignHCenter
-              font.pixelSize: Style.font.title
-              text: page.host.glyphs[parent.modelData]
-              color: page.accent
-            }
-            Label { Layout.fillWidth: true; text: page.t("status."+parent.modelData) }
-            Label { visible: page.host.indicator===parent.modelData; text: page.t("active"); color: page.accent }
-          }
-        }
-      }
+      function move(d) { contentY=Math.max(0,Math.min(contentHeight-height,contentY+d*Style.space(42))) }
       Label {
         id: body
-        visible: !legend.visible
-        width: scroll.width
-        wrapMode:Text.WrapAnywhere
-        elide:Text.ElideNone
+        width: details.width
+        wrapMode: Text.Wrap
+        elide: Text.ElideNone
         text: {
           const r=page.item
-          if (page.problem) return page.problem
-          if (page.detail) return page.detail
+          if (page.problem || page.detail) return page.problem || page.detail
           if (page.pending) return page.pending.description
-          if (page.composing) return page.s.files.filter(f=>!page.stagedOnly||f.code[0]!==" ").map(f=>f.code+"  "+f.name).join("\n")
-          if (!r || r.key==="icons") return ""
+          if (!r) return ""
           if (r.id) return page.date(r.time)+"\n"+r.id
-          if (r.key==="checks") return page.t("checks")+": "+page.info.checks
-          if (page.tab===2) {
-            const status=[page.t(r.installed?"installed":"absent"),r.version,page.appType(r),
-                          r.default?page.t("bundled"):r.custom?page.t("custom"):r.source,page.appCategory(r)]
-            return [status.filter(Boolean).join("  ·  "),
-              r.desired?"󰐃  "+page.t("preference").arg(page.preference(r)):"",
-              r.description,r.change,r.route.length?"omarchy install "+r.route.join(" "):""].filter(Boolean).join("\n\n")
-          }
+          if (page.tab===1) return apps.description(r)
           return r.rule || r.note || r.code || ""
         }
-        onTextChanged: scroll.contentY=0
+        onTextChanged: details.contentY=0
       }
     }
     Rectangle { Layout.fillWidth:true; height:1; color:page.ink; opacity:0.15 }
-    Flow {
-      Layout.fillWidth:true
+    Row {
       spacing: Style.space(3)
+      visible: page.actions.length>0
       Repeater {
         model: page.actions
-        Chip {
+        ActionButton {
           required property string modelData
           required property int index
-          label: page.t(modelData)
+          label: page.actionLabel(modelData)
           icon: page.actionIcons[modelData] || ""
           chosen: page.actionFocus===index
+          enabled: modelData==="back" || (!page.busy && (!page.composing || modelData==="cancel" || review.canSave))
           onClicked: page.action(modelData)
         }
       }
@@ -709,14 +436,13 @@ Item {
     RowLayout {
       Layout.fillWidth:true
       Label {
-        Layout.fillWidth:true; opacity:0.65; font.pixelSize: Style.font.caption
-        text: page.focusedAction ? page.t(page.focusedAction) :
-          worker.running ? page.t("loading") :
-          page.filtersVisible ? page.t("filterHint") : page.t("hint")
+        Layout.fillWidth:true; opacity:0.72; font.pixelSize:Style.font.caption
+        text: page.focusedAction ? page.actionLabel(page.focusedAction) : page.busy ? page.t("loading") :
+              page.composing ? page.t("reviewKeys") : filterRow.visible ? page.t("filterHint") : page.t("hint")
       }
       Label {
-        opacity:0.65; font.pixelSize:Style.font.caption
-        text: page.focusedAction ? page.t("actionKeys") : page.tab===1 ? page.t("select") : page.t("keys")
+        opacity:0.72; font.pixelSize:Style.font.caption
+        text: page.focusedAction ? page.t("actionKeys") : page.composing ? page.t("reviewCancel") : page.t("keys")
       }
     }
   }

@@ -18,11 +18,11 @@ OM = Path(os.getenv("OMARCHY_PATH", "/usr/share/omarchy"))
 CONFIG = HOME / ".config/dotfiles"
 LOCAL = CONFIG / "local.toml"
 SHARED = CONFIG / "config.toml"
-STATE = HOME / ".local/state/bw.dotfiles"
+STATE = HOME / ".local/state/dotfiles"
 SHELL = HOME / ".config/omarchy/shell.json"
 PREFS = HOME / ".config/superwhisper/preferences.json"
 BINDINGS = HOME / ".config/hypr/bindings.lua"
-BW_MISE = HOME / ".config/mise/conf.d/bw-dotfiles-bitwarden.toml"
+BW_MISE = HOME / ".config/mise/conf.d/dotfiles-bitwarden.toml"
 NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,100}")
 
 
@@ -119,7 +119,7 @@ def fmt(value):
 
 
 def update(path, section, changes):
-    """Replace just the managed keys, preserving unrelated comments and tables."""
+    """Replace managed keys, removing overrides set to None. Preserve unrelated tables."""
     src = read(path)
     before = load(path)
     lines = src.splitlines(keepends=True)
@@ -144,9 +144,13 @@ def update(path, section, changes):
                     break
                 except tomllib.TOMLDecodeError:
                     pass
-        lines[pos:stop] = [f"{key} = {fmt(value)}\n"]
+        if value is None:
+            lines[pos:stop] = []
+            before.setdefault(section, {}).pop(key, None)
+        else:
+            lines[pos:stop] = [f"{key} = {fmt(value)}\n"]
+            before.setdefault(section, {})[key] = value
     result = "".join(lines)
-    before.setdefault(section, {}).update(changes)
     require(tomllib.loads(result) == before, f"Edit {path} manually to preserve its formatting.")
     atomic(path, result)
 
