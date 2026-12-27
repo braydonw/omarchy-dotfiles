@@ -240,10 +240,9 @@ Item {
       return
     }
     if (browsing && tab===0 && ready && !search.activeFocus && !busy) {
-      if (sub===0 && ((event.modifiers===Qt.NoModifier && k===Qt.Key_C) ||
-                     (event.modifiers===Qt.ControlModifier && k===Qt.Key_G))) {
+      if (sub===0 && event.modifiers===Qt.NoModifier && (k===Qt.Key_C || k===Qt.Key_G)) {
         action("commit")
-        if (ctrl) review.generate()
+        if (k===Qt.Key_G) review.generate()
         return
       }
       if (event.modifiers===Qt.NoModifier && k===Qt.Key_P) { action("push"); return }

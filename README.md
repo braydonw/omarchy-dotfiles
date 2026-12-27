@@ -123,7 +123,8 @@ action and see the same name at the bottom of the panel.
 | Space or Ctrl + click | Select multiple files |
 | `/`, `D`, `R` | Search, show a diff, or refresh |
 | `C` | Open checkpoint review from Changes |
-| Ctrl + G | Request an online message in Changes or checkpoint review |
+| `A` | Select or deselect all changes during checkpoint review |
+| `G` | Request an online message in Changes or checkpoint review |
 | `M` | Edit the message during review |
 | Ctrl + Enter | Create the reviewed checkpoint locally |
 | Ctrl + Shift + Enter | Create the checkpoint and push all outgoing commits |
@@ -147,7 +148,9 @@ The combined sync command is available as `dotfiles sync` in the CLI.
 Dotfiles uses your explicit selection first. Otherwise it selects staged
 files, or all changed tracked files if nothing is staged. A search limits
 automatic selection to matching files. Click a row or press Space to toggle
-it. Unselected staged files stay staged. Finish partial staging in Git first.
+it. Press `A` to select all changes, or clear the selection if all changes
+are selected. Unselected staged files stay staged. Finish partial staging
+in Git first.
 
 Type a message or leave it blank for a local subject such as
 `Update Hyprland configuration`. Git records the date separately.
@@ -156,8 +159,8 @@ checks `origin` first and stops if there are incoming changes.
 **Create and push** sends the new checkpoint and any earlier outgoing commits.
 If the push fails, the checkpoint stays local. Use **Push** to retry.
 
-The sparkle button or **Ctrl + G** sends the selected diff, including paths
-and deleted lines, to OpenCode for an editable subject. In Changes, **Ctrl + G**
+The sparkle button or **G** sends the selected diff, including paths
+and deleted lines, to OpenCode for an editable subject. In Changes, **G**
 opens review and sends the selection immediately. To check the selection
 before sending it, press `C` first.
 
@@ -214,11 +217,14 @@ adds your whole home directory. `checkpoint-push -- MESSAGE FILE ...`
 combines a reviewed checkpoint with a push after confirmation.
 
 **Tracked** covers the whole Git index. **Untracked** and **Ignored** list
-files under `.config`, `.agents/skills`, and `.local/bin`, plus top-level
-hidden files that aren't symlinks. Each page shows up to 250 paths. Search
-checks every page. Use **Track** to stage new files. **Untrack** keeps a
-local copy. **Untrack and ignore** also updates `~/.gitignore`. **Unignore**
-can add exceptions for nested files while keeping siblings ignored.
+top-level dotfiles and files inside dotfolders in your home directory.
+These views skip Git metadata and Dotfiles' local state directory.
+Add a rule like `/.example-cache/` to `~/.gitignore` to exclude a folder
+from Untracked, or use rules for individual files.
+Each page shows up to 250 paths. Search checks every page. Use **Track**
+to stage new files. **Untrack** keeps a local copy. **Untrack and ignore**
+also updates `~/.gitignore`. **Unignore** can add exceptions for nested
+files while keeping siblings ignored.
 
 Checkpoints are normal commits. Restoring requires a clean tree and creates a
 new commit, keeping later history. Package versions, secrets, other untracked

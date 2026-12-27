@@ -5,6 +5,19 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- **Untracked** and **Ignored** now discover top-level dotfiles and the
+  contents of dotfolders throughout your home directory. Use Git ignore
+  rules to exclude whole folders or individual files from Untracked.
+- Press `A` in checkpoint review to select or deselect all changes.
+
+### Changed
+
+- Press `G` instead of Ctrl + G to request a commit message from OpenCode.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
@@ -120,7 +133,8 @@ and [Semantic Versioning](https://semver.org/).
   permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.3.0...v0.3.1

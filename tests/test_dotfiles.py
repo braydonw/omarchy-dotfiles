@@ -278,23 +278,39 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         self.assertEqual(self.cli("status")["files"][0]["code"], "D ")
 
     def test_flat_views_and_search_across_pages(self):
-        self.write(".gitignore", "/.config/cache/\n")
+        self.write(".gitignore", "/.outside/cache/\n/.outside/private.txt\n")
         (self.home / ".config/empty").mkdir()
         self.write(".config/app/nested/file", "example")
-        self.write(".outside/nested/file", "outside the discovery roots")
-        for n in range(253):
-            self.write(f".config/cache/file-{n:03}", "demo")
+        self.write(".outside/nested/file", "inside a hidden folder")
+        self.write(".local/share/example", "inside a previously unscanned folder")
+        self.write(".sample [config]/file", "literal folder name")
+        self.write(".outside/private.txt", "ignored file")
+        self.write("Documents/file", "outside the discovery roots")
+        (self.home / ".shortcut").symlink_to("Documents", target_is_directory=True)
+        for n in range(252):
+            self.write(f".outside/cache/file-{n:03}", "demo")
         files = [row["name"] for row in self.cli("untracked")]
-        self.assertIn(".config/app/nested/file", files)
-        self.assertFalse(any(p.endswith("/") or p.startswith(".outside/") for p in files))
+        self.assertEqual(
+            set(files),
+            {
+                ".config/app/nested/file",
+                ".gitignore",
+                ".local/share/example",
+                ".outside/nested/file",
+                ".sample [config]/file",
+                ".shortcut",
+            },
+        )
         first = self.cli("file-page", "ignored", "0", "--", "")
         self.assertTrue(first["more"])
         self.assertEqual(len(first["rows"]), 250)
         last = self.cli("file-page", "ignored", "250", "--", "")
         self.assertFalse(last["more"])
         self.assertEqual(len(last["rows"]), 3)
+        self.assertEqual(last["rows"][-1]["name"], ".outside/private.txt")
         self.assertEqual(
-            self.cli("file-page", "ignored", "0", "--", "FILE-252")["rows"], last["rows"][-1:]
+            [row["name"] for row in self.cli("file-page", "ignored", "0", "--", "FILE-251")["rows"]],
+            [".outside/cache/file-251"],
         )
 
     def test_nested_unignore_keeps_siblings_ignored(self):

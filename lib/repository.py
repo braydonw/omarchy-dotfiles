@@ -152,27 +152,31 @@ class Repo:
         if view == "tracked":
             return [{"name": p, "code": "tracked"} for p in zlist(self.git("ls-files", "-z"))]
         require(view in ("ignored", "untracked"), "Unknown file view")
-        roots = [relative(folder)] if folder else [".config", ".agents/skills", ".local/bin"]
-        paths = [
-            s for s in roots if not s.startswith((".dotfiles", ".local/state")) and not sensitive(s)
-        ]
-        require(paths, "Choose a configuration folder")
-        if not folder:
-            paths.extend(
-                p.name
-                for p in HOME.iterdir()
-                if p.name.startswith(".") and p.is_file() and not p.is_symlink()
-            )
+        if folder:
+            root = relative(folder)
+            require(not sensitive(root), "Choose a configuration folder")
+            roots = [root]
+        else:
+            roots = [entry.name for entry in HOME.iterdir() if entry.name.startswith(".")]
+        if not roots:
+            return []
+        internal = {".git", ".dotfiles", STATE.relative_to(HOME).as_posix()}
+        for git_dir in (self.path, self.path.resolve()):
+            if git_dir.is_relative_to(HOME):
+                internal.add(git_dir.relative_to(HOME).as_posix())
+        paths = [":(literal)" + root for root in roots]
+        paths.extend(":(exclude,literal)" + path for path in sorted(internal))
         flags = ["--ignored"] if view == "ignored" else []
-        names = zlist(self.git("ls-files", "--others", "--exclude-standard", "-z", *flags, "--", *paths))
+        names = zlist(
+            self.git(
+                "ls-files", "--others", "--exclude-standard", "-z", *flags, "--", *paths, literal=False
+            )
+        )
         query = query.casefold()
-        rows = [
-            {"name": p, "code": view}
-            for p in names
-            if not p.endswith("/") and ".git/" not in p and query in p.casefold()
-        ]
+        names = [p for p in names if not p.endswith("/") and ".git/" not in p and query in p.casefold()]
         if limit is not None:
-            rows = rows[offset : offset + limit]
+            names = names[offset : offset + limit]
+        rows = [{"name": p, "code": view} for p in names]
         if view == "ignored" and rows:
             data = "".join(r["name"] + "\0" for r in rows).encode()
             rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))

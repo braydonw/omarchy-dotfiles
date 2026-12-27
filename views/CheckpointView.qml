@@ -16,6 +16,7 @@ ColumnLayout {
   readonly property bool entering: message.activeFocus
   readonly property bool busy: generator.running || panel.busy
   readonly property bool canSave: !!picked.length && !busy
+  readonly property bool allPicked: !!changes.length && changes.every(r => picked.includes(r.name))
   readonly property string subject: message.text
   readonly property int currentIndex: list.currentIndex
   spacing: Style.space(8)
@@ -35,6 +36,11 @@ ColumnLayout {
     picked = picked.includes(r.name) ? picked.filter(p => p !== r.name) : picked.concat(r.name)
     error = ""
   }
+  function toggleAll() {
+    if (busy || !changes.length) return
+    picked = allPicked ? [] : changes.map(r => r.name)
+    error = ""
+  }
   function generate() {
     if (!canSave) return
     error = ""
@@ -44,12 +50,13 @@ ColumnLayout {
     generator.running = true
   }
   function handle(k,dy,ctrl) {
-    if (ctrl && k===Qt.Key_G) generate()
-    else if (dy) {
+    if (dy) {
       panel.forceActiveFocus()
       panel.actionFocus = -1
       list.move(dy)
     } else if (k===Qt.Key_Space && panel.actionFocus < 0) toggle(list.current)
+    else if (k===Qt.Key_A && !ctrl && panel.actionFocus < 0) toggleAll()
+    else if (k===Qt.Key_G && !ctrl && panel.actionFocus < 0) generate()
     else if (k===Qt.Key_M) message.forceActiveFocus()
   }
   onVisibleChanged: if (!visible && !panel.helpOpen) {
@@ -113,9 +120,6 @@ ColumnLayout {
           if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
             event.accepted = true
             if (!event.isAutoRepeat) review.panel.action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
-          } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_G) {
-            event.accepted = true
-            if (!event.isAutoRepeat) review.generate()
           } else if ([Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
             event.accepted = true
             review.panel.forceActiveFocus()

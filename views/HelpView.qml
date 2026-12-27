@@ -27,7 +27,7 @@ ColumnLayout {
     ]
   })
   readonly property var shortcuts: ({
-    files:["search","filters","select","diff","commit","generate","message","save","publish","push"],
+    files:["search","filters","select","selectAll","diff","commit","generate","message","save","publish","push"],
     apps:["search","filters","scope"],history:["search"],settings:[]
   })
   function meaning(k) {

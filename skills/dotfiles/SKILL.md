@@ -15,6 +15,8 @@ Use `dotfiles status --json`, `dotfiles doctor`, `dotfiles validate`, and `dotfi
 
 ## Day to day
 
+Untracked and Ignored discover top-level dotfiles and the contents of dotfolders in the home directory. Use `~/.gitignore` for folders or files that should stay out of Untracked. In checkpoint review, press `A` to select or deselect all changes and `G` to request an online message.
+
 Track `~/.config/omarchy/shell.json` directly to share a layout. Review bar edits in Files like any other Git change. Profile switches leave the layout alone. Keep microphone preferences local.
 
 Use `dotfiles files changed`, `dotfiles diff FILE`, `dotfiles history`, and `dotfiles compare HASH` for review. All paths are relative to home. Never dump credential files. Use `dotfiles add FILE` for specific new files. The CLI `checkpoint` includes tracked changes unless `--staged` is given. Use `dotfiles checkpoint-files -- "Message" FILE ...` for a reviewed subset. Leave the subject blank for a local summary. Never run `suggest` without an explicit request to send the selected diff to the free OpenCode model. Check `dotfiles models` for free choices. The selection stays local. Use `checkpoint-push` only when authorized to create a checkpoint and push all outgoing commits. If the push fails, check local history before retrying. Confirm destructive changes. For a branch divergence, show both sides and agree on an integration plan. Keep the local settings file and the plugin checkout outside the index.
