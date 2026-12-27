@@ -1,3 +1,1 @@
-[bar]
-enable = ["omarchy.power"]
-disable = ["ups"]
+# Add laptop-only preferences here. Shared settings apply by default.

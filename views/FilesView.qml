@@ -8,10 +8,7 @@ EntryList {
   model: {
     if (panel.tab !== 0) return []
     if (!panel.ready) return [{label:"setup", key:"setup", note:panel.t("setupHint")}]
-    if (!changes) return panel.filtered
-    const drift = panel.s.drift || []
-    return (drift.length ? [{key:"plan",label:"plan",note:drift.join(", ")}] : []).concat(
-      panel.filterRows(panel.s.files))
+    return changes ? panel.filterRows(panel.s.files) : panel.filtered
   }
   emptyText: panel.query ? panel.t("noMatchingFiles") : !changes ?
              panel.t(["","noTracked","noUntracked","noIgnored"][panel.sub] || "empty") :

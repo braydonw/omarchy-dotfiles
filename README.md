@@ -16,7 +16,7 @@ Share settings across machines while keeping hardware choices local.
 - [Use the keyboard](#panel) to inspect diffs, stage files, and restore a checkpoint.
 - [Manage apps](#apps) by comparing what's installed with what each machine should keep.
 - [Create web and terminal launchers](#custom-launchers) and restore them on another machine.
-- [Switch profiles](#shared-settings-and-profiles) to use a battery widget on a laptop and a UPS widget on a desktop.
+- [Switch profiles](#shared-settings-and-profiles) to customize each machine.
 - [Use the CLI](#cli) to preview changes or export status as JSON.
 
 Dotfiles uses a bare Git repository with `$HOME` as its work tree.
@@ -53,35 +53,6 @@ omarchy bar put dotfiles --section right
 Then run the setup wizard above.
 
 </details>
-
-### Upgrading from 0.3.x or earlier
-
-The plugin ID changed from `bw.dotfiles` to `dotfiles` in 0.4.0. The GitHub
-repository still uses `omarchy-dotfiles`. Back up your local settings, shell
-layout, bindings, and state before switching. There is no automatic migration.
-
-1. Record whether `bw-dotfiles.timer` is enabled and active, then disable it
-   with `systemctl --user disable --now bw-dotfiles.timer`. Remove the old
-   user unit links for `bw-dotfiles.timer` and `bw-dotfiles.service`.
-2. Move the old plugin directory or development symlink to
-   `~/.config/omarchy/plugins/dotfiles` and update that checkout to 0.4.0.
-   Move `~/.local/state/bw.dotfiles` to `~/.local/state/dotfiles`, including
-   backups. Stop if a destination already exists and reconcile it first.
-   Rename `bw-dotfiles-bitwarden.toml` to `dotfiles-bitwarden.toml` in
-   `~/.config/mise/conf.d/` if present.
-3. Replace the old ID in your bar layout, templates, TOML, Bash source line,
-   Hyprland binding, and both managed comments. Update `.gitignore` and the
-   repo's `info/exclude` for the renamed paths. Keep `~/.config/dotfiles/`
-   and your bare Git repository where they are.
-4. Repoint the CLI and skill links if needed. Link `systemd/dotfiles.service`
-   and `systemd/dotfiles.timer` from the new checkout into
-   `~/.config/systemd/user/`. Run `systemctl --user daemon-reload` and
-   restore the timer's previous state. For an enabled, running timer, use
-   `systemctl --user enable --now dotfiles.timer`.
-5. Run `omarchy-shell shell reloadPlugins`, `hyprctl reload`, and
-   `hyprctl configerrors`. Check `dotfiles doctor` and `dotfiles plan`
-   before applying any settings. If the panel still shows the old controls
-   after reloading plugins, run `omarchy restart shell`.
 
 ### First setup
 
@@ -181,11 +152,9 @@ it. Unselected staged files stay staged. Finish partial staging in Git first.
 Type a message or leave it blank for a local subject such as
 `Update Hyprland configuration`. Git records the date separately.
 **Create checkpoint** saves the selected files locally. **Create and push**
-checks `origin` first and stops if there are incoming changes or the live
-settings differ from the active templates. Use `dotfiles plan` to review
-those differences before capturing or applying settings. **Create and push**
-sends the new checkpoint and any earlier outgoing commits. If the push fails,
-the checkpoint stays local. Use **Push** to retry.
+checks `origin` first and stops if there are incoming changes.
+**Create and push** sends the new checkpoint and any earlier outgoing commits.
+If the push fails, the checkpoint stays local. Use **Push** to retry.
 
 The sparkle button or **Ctrl + G** sends the selected diff, including paths
 and deleted lines, to OpenCode for an editable subject. In Changes, **Ctrl + G**
@@ -218,7 +187,7 @@ arguments, never interpolated into shell commands. Use `--` before a filename
 starting with a dash. `dotfiles help` lists the commands. Use `--json` for
 scripts, `--dry-run` for a read-only preview, and `--yes` only after review.
 The generic dry run reports the proposed command and current local state.
-`plan`, app installation dry runs, and `migrate --dry-run` give specific details.
+`plan` and app installation dry runs give specific details.
 
 ```sh
 dotfiles status
@@ -266,16 +235,18 @@ matching local and remote branch names.
 
 Select the profile in the header or open **Settings → Machine profile**.
 Desktop and Laptop add their respective overrides. Shared only skips the
-profile layer. Review proposed changes in the terminal before applying them.
-**Advanced** contains capture or migration, profile editing, and setup.
+profile layer. Use **Preview changes** in Settings to review the plan before
+applying it. Under **Maintenance**, you can edit any profile or run setup.
 The hostname comes from the OS. You can omit `[repository].path` in
 `local.toml` when using `~/.dotfiles`.
 
-`~/.config/dotfiles/config.toml` defines the shared setup. Layer
-`profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item
-and the later action wins. A package removed in one profile can be installed
-in another. Keep the local file, plugin checkout, credentials, and caches out
-of Git. The wizard adds repository-local excludes for its integration files.
+`~/.config/dotfiles/config.toml` defines the shared setup. Profiles manage
+apps, defaults, launchers, keybindings, plugins, and setup tasks.
+Layer `profiles/<profile>.toml` and then `local.toml` on
+top. Lists merge by item and the later action wins. A package removed in one
+profile can be installed in another. Keep the local file, plugin checkout,
+credentials, and caches out of Git. The wizard adds repository-local excludes
+for its integration files.
 
 ```toml
 version = 1
@@ -291,10 +262,6 @@ remove = ["Google Maps"]
 
 [defaults]
 browser = "firefox"
-
-[bar]
-enable = ["omarchy.power"]
-disable = ["ups"]
 
 [keybindings]
 remove = ["SUPER + SHIFT + E"]
@@ -323,17 +290,43 @@ dotfiles apply
 dotfiles doctor
 ```
 
-For an existing repo tracking live `shell.json` or Superwhisper preferences,
-review `dotfiles migrate --dry-run` and then `dotfiles migrate` with an empty
-index. This backs up the originals, stages templates and ignore rules, and
-keeps the live files on disk. Microphone selection and device counts stay
-local. Profile and local overrides replace changed top-level JSON keys.
-Widget definitions are stored with the templates so disabling a custom widget
-doesn't erase its configuration. After changing settings in Omarchy, use
-`dotfiles plan` to inspect differences. `dotfiles capture shared`, `dotfiles
-capture laptop`, or `dotfiles capture local` saves the current preferences.
-Track new template files explicitly. `dotfiles apply` writes the configured
-values back. Other files remain normal Git files.
+`dotfiles doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`,
+and `hyprctl`), the upstream branch, Git conflicts, the last network error,
+tracked sensitive paths, and broken symlinks. It validates the active profile
+and its task files without changing files or running any tasks.
+
+To share your bar layout, track `~/.config/omarchy/shell.json` in Files.
+Changes made in Omarchy appear in **Files → Changes**. Switching profiles
+leaves the layout alone. Widgets such as the battery indicator can hide when
+their hardware is absent. Keep Superwhisper preferences local because they
+include microphone choices and device counts.
+
+### Private setup tasks
+
+Profiles can declare machine-specific setup tasks. For example, add this to
+`profiles/desktop.toml`:
+
+```toml
+[setup]
+run = ["example"]
+```
+
+Place an executable `~/.config/dotfiles/setup/example/install` for the task.
+An optional `packages` file beside `install` lists required Arch packages,
+one per line; list them under `apps.install` to install them. Dotfiles checks
+those packages before running the task. An optional `services` file lists
+system services, one `.service` unit per line. An inactive or disabled
+service puts the task back in the plan for review.
+
+Review and trust executable task files before running them. Scripts run as
+your normal user in the task directory and may request `sudo` in the terminal.
+`dotfiles plan` lists pending tasks without executing them. During reviewed
+setup, apply, or profile use, selected tasks run after packages. Review
+pending tasks in a terminal without `--yes`. After a successful run, Dotfiles
+saves a fingerprint under `~/.local/state/dotfiles/`. Changes to task files
+put the task back in the plan. Dotfiles rejects
+symlinks in the task directory. Tasks never run automatically on fetch,
+pull, restore, sync, or status.
 
 ## Apps
 

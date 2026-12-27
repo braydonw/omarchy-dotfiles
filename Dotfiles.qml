@@ -24,7 +24,7 @@ Panel {
     if (s.ahead && s.behind) return "diverged"
     if (s.behind) return "behind"
     if (s.ahead) return "ahead"
-    return s.files.length || s.drift?.length ? "dirty" : "clean"
+    return s.files.length ? "dirty" : "clean"
   }
   readonly property var glyphs: ({
     clean: "󰘬", dirty: "󱓊", ahead: "󰅧", behind: "󰅢",
@@ -81,7 +81,7 @@ Panel {
     open: root.opened
     focusTarget: loadedContent
     contentWidth: fittedContentWidth(Style.space(526))
-    contentHeight: fittedContentHeight(Style.space(462))
+    contentHeight: fittedContentHeight(Style.space(484))
     content: Dashboard {
       host: root
       strings: translations

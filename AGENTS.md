@@ -17,6 +17,13 @@ Load the `dotfiles`, `omarchy`, and `omarchy-make-plugin` skills for desktop wor
   online suggestion. No automatic commits, pushes, or paid model fallback.
   Send selected changes to OpenCode only on explicit request. Keep pulls
   fast-forward only.
+- Review and trust setup task files before running them. `dotfiles plan` lists
+  pending setup entries without executing them. Selected tasks run as the
+  normal user in their directory after packages during reviewed setup,
+  apply, or profile use; scripts may request `sudo` in the terminal. Only
+  successful runs record local fingerprints under `~/.local/state/dotfiles/`,
+  and changes to task files put them back in the plan. Reject symlinks in
+  task directories. Never run tasks on fetch, pull, restore, sync, or status.
 
 ## Code
 
@@ -25,13 +32,15 @@ Load the `dotfiles`, `omarchy`, and `omarchy-make-plugin` skills for desktop wor
   in `components/`, screens in `views/`, and labels in `i18n/en.json`.
   Use PascalCase QML filenames, Omarchy controls, `Style`, and translations.
   Render data as plain text. Pass dynamic tooltip text through `Safe.tipText`.
-- `bin/dotfiles` dispatches CLI and JSON requests. Keep existing CLI names
-  and JSON keys compatible. The Python code in `lib/` uses the standard
-  library. Pass argument arrays, validate paths, and keep Git's directory and
-  work tree explicit. Test partial staging, unrelated changes, and cancellation.
+- `bin/dotfiles` dispatches CLI and JSON requests. Update CLI names, JSON keys,
+  documentation, and tests together. The Python code in `lib/` uses the
+  standard library. Pass argument arrays, validate paths, and keep Git's
+  directory and work tree explicit. Test partial staging, unrelated changes,
+  and cancellation.
 - Configuration merges shared, profile, and local layers in that order.
-  `local.toml` and `~/.local/state/dotfiles/` stay local. Keep setup, example
-  files, exclusions, `shell.bash`, systemd units, and the skill in sync.
+  `local.toml` and `~/.local/state/dotfiles/` stay local. Keep setup, setup
+  task scripts and optional package and service lists, example files, exclusions,
+  `shell.bash`, systemd units, and the skill in sync.
 
 ## Verification
 
@@ -59,8 +68,8 @@ Review `dotfiles audit` after Omarchy updates before saving a new baseline.
 
 Only commit, tag, push, or publish when explicitly authorized. Confirm the
 target branch, remote, and version. Update `manifest.json`, the dated changelog
-and comparison links, README, demo screenshots, and skill. Test an upgrade
-from the previous tag. Review the staged diff including all new files.
+and comparison links, README, demo screenshots, and skill. Review the staged
+diff including all new files.
 
 Use `17246072+braydonw@users.noreply.github.com` for the public commit and
 annotated `vMAJOR.MINOR.PATCH` tag. Set identity per command. Verify the tag

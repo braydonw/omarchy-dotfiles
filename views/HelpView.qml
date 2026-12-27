@@ -22,8 +22,8 @@ ColumnLayout {
     history:[["checkpoints","commit"],["comparison","compare","restore"]],
     settings:[
       ["configuration","shared","machineProfile","local","plan","apply"],
-      ["checkpoints","models"],["synchronization","checks"],["maintenance","doctor","audit"],
-      ["advanced","capture","migrate","editProfile","openSetup"]
+      ["checkpoints","models"],["synchronization","checks"],
+      ["maintenance","doctor","audit","editProfile","openSetup"]
     ]
   })
   readonly property var shortcuts: ({
@@ -55,7 +55,9 @@ ColumnLayout {
       id: column
       width: body.width
       component Title: Label {
-        height: Style.space(31)
+        property bool first: false
+        topPadding: first ? 0 : Style.space(12)
+        height: Style.space(31) + topPadding
         font.bold: true
         color: help.panel.accent
       }
@@ -84,9 +86,13 @@ ColumnLayout {
         model: help.sections[help.panel.tabName] || []
         Column {
           id: section
+          required property int index
           required property var modelData
           width: column.width
-          Title { text: help.panel.t(section.modelData[0]) }
+          Title {
+            first: section.index === 0
+            text: help.panel.t(section.modelData[0])
+          }
           Repeater {
             model: section.modelData.slice(1)
             Definition {

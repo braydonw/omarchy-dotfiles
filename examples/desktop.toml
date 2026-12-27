@@ -1,2 +1,1 @@
-[bar]
-disable = ["omarchy.power"]
+# Add desktop-only preferences here. Shared settings apply by default.

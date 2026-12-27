@@ -1,22 +1,19 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
-import copy
 import difflib
 import json
 import re
 
 import apps
 import launchers
+import tasks
 from common import (
     BINDINGS,
     CONFIG,
     HOME,
     LOCAL,
     OM,
-    PREFS,
     SHARED,
-    SHELL,
-    STATE,
     atomic,
     backup,
     dump,
@@ -34,21 +31,13 @@ SCHEMA = {
     "apps": ("install", "remove", "aur", "packages", "ignore"),
     "webapps": ("install", "remove", "ignore"),
     "launchers": ("web", "tui"),
-    "bar": ("enable", "disable"),
     "keybindings": ("add", "replace", "remove"),
     "plugins": ("install",),
     "defaults": ("browser", "terminal", "editor", "dictation", "agent"),
     "sync": ("check_interval",),
     "notifications": ("remote_changes", "uncommitted_after", "unpushed_after"),
+    "setup": ("run",),
 }
-DEVICE_KEYS = (
-    "deviceSelectionCounts",
-    "priorityInputDevices",
-    "userExcludedInputDevices",
-    "useDefaultInputDevice",
-)
-LIVE = {"shell.json": SHELL, "preferences.json": PREFS}
-BASE = CONFIG / "templates"
 MARKER = "-- BEGIN dotfiles"
 END = "-- END dotfiles"
 
@@ -136,7 +125,7 @@ def merge(layers, local_layer=None):
                                 "Invalid config entry",
                             )
                             ident = v
-                            if section in ("apps", "bar"):
+                            if section in ("apps", "setup"):
                                 name(v)
                             if section == "plugins":
                                 require(
@@ -161,6 +150,11 @@ def config(which=None):
     local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA}
     data.append(local_layer)
     return merge(data, local_layer)
+
+
+def validate(which=None):
+    for task in config(which).get("setup", {}).get("run", []):
+        tasks.snapshot(task)
 
 
 def remember(key, action, scope):
@@ -206,18 +200,18 @@ def normalized(key):
     return "+".join([*sorted(parts[:-1]), parts[-1]])
 
 
-def bindings(cfg, live=True):
-    old = read(BINDINGS)
+def bindings(cfg, old):
+    if "keybindings" not in cfg and MARKER not in old:
+        return old
     require(old.count(MARKER) == old.count(END) <= 1, "Review the managed block in bindings.lua.")
     block = old.partition(MARKER)[2].partition(END)[0]
     raw = re.sub(re.escape(MARKER) + r".*?" + re.escape(END) + r"\n?", "", old, flags=re.DOTALL)
     settings = cfg.get("keybindings", {})
     occupied = set()
-    if live:
-        for line in run("omarchy", "menu", "keybindings", "--print").splitlines():
-            parts = line.split("→")[0].strip().replace(" + ", " ").split()
-            if parts:
-                occupied.add(normalized("+".join(parts)))
+    for line in run("omarchy", "menu", "keybindings", "--print").splitlines():
+        parts = line.split("→")[0].strip().replace(" + ", " ").split()
+        if parts:
+            occupied.add(normalized("+".join(parts)))
     rows = []
     q = lambda s: json.dumps(s, ensure_ascii=False)
     for key in settings.get("remove", []):
@@ -242,119 +236,34 @@ def read_json(p):
     return json.loads(read(p, "{}"))
 
 
-def render(cfg, which=None, templates_only=False):
-    which = which or profile()
-    changes = {}
-    if not templates_only and ("keybindings" in cfg or MARKER in read(BINDINGS)):
-        text = bindings(cfg)
-        if text != read(BINDINGS):
-            changes[BINDINGS] = text
-    for filename, dest in LIVE.items():
-        src = BASE / filename
-        if not src.exists() and (templates_only or dest != SHELL or "bar" not in cfg):
-            continue
-        current = read_json(dest)
-        obj = read_json(src) if src.exists() else copy.deepcopy(current)
-        for root in (BASE / which, STATE / "overrides"):
-            if (root / filename).exists():
-                obj.update(read_json(root / filename))
-        if dest == SHELL:
-            layout = obj.setdefault("bar", {}).setdefault("layout", {})
-            bar = cfg.get("bar", {})
-            for entries in layout.values():
-                entries[:] = [e for e in entries if e["id"] not in bar.get("disable", [])]
-            ids = {e["id"] for entries in layout.values() for e in entries}
-            for key in [*bar.get("enable", []), "dotfiles"]:
-                if key not in ids:
-                    saved = read_json(BASE / "widgets.json").get(key, {"id": key})
-                    layout.setdefault("right", []).append(saved)
-                    ids.add(key)
+def apply_bindings(text):
+    dest = backup([BINDINGS])
+    atomic(BINDINGS, text)
+    try:
+        run("hyprctl", "reload")
+        errors = run("hyprctl", "configerrors")
+        require(not errors.strip(), errors)
+    except Exception:
+        old = dest / BINDINGS.relative_to(HOME)
+        if old.exists():
+            atomic(BINDINGS, read(old))
         else:
-            for k in DEVICE_KEYS:
-                if k in current:
-                    obj[k] = current[k]
-        if obj != current:
-            changes[dest] = json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
-    return changes
-
-
-def capture(scope):
-    require(scope in profiles() + ["local"], "Unknown scope")
-    folder = BASE if scope == "shared" else STATE / "overrides" if scope == "local" else BASE / scope
-    paths = []
-    for file, src in LIVE.items():
-        if not src.is_file():
-            continue
-        data = read_json(src)
-        target = folder / file
-        extra = []
-        if src == PREFS:
-            for k in DEVICE_KEYS:
-                data.pop(k, None)
-        if src == SHELL:
-            widgets = read_json(BASE / "widgets.json")
-            for entries in data["bar"]["layout"].values():
-                for item in entries:
-                    if item.get("type") == "qml" or item["id"] in ("omarchy.mv7plus", "omarchy.power"):
-                        widgets[item["id"]] = item
-            if scope == "shared":
-                extra = [BASE / "widgets.json"]
-                backup(extra)
-                dump(extra[0], widgets)
-        if scope != "shared":
-            shared = read_json(BASE / file)
-            data = {k: v for k, v in data.items() if shared.get(k) != v}
-        backup([target])
-        dump(target, data)
-        paths.extend([target, *extra])
-    return paths
-
-
-def migrate(repo, confirm):
-    require(not BASE.exists(), "Templates already exist. Use capture to update them.")
-    tracked = {r["name"] for r in repo.files("tracked")}
-    sources = [p for p in LIVE.values() if p.is_file() and str(p.relative_to(HOME)) in tracked]
-    require(sources, "No tracked machine files to split.")
-    require(not repo.git("diff", "--cached", "--name-only"), "Finish staged work before migrating.")
-    confirm(
-        "Back up and replace these tracked files with shared templates; keep live copies locally: "
-        + ", ".join(map(str, sources))
-    )
-    dest = backup([*sources, HOME / ".gitignore"])
-    paths = capture("shared")
-    repo.file_action("untrack", sources)
-    repo.file_action("ignore", sources)
-    repo.file_action("add", [*paths, HOME / ".gitignore"])
-    return {"backup": str(dest), "templates": list(map(str, paths))}
-
-
-def apply_files(changes):
-    if not changes:
-        return
-    dest = backup(changes)
-    for path, text in changes.items():
-        atomic(path, text)
-    if BINDINGS in changes:
-        try:
-            run("hyprctl", "reload")
-            errors = run("hyprctl", "configerrors")
-            require(not errors.strip(), errors)
-        except Exception:
-            old = dest / BINDINGS.relative_to(HOME)
-            if old.exists():
-                atomic(BINDINGS, read(old))
-            else:
-                BINDINGS.unlink(missing_ok=True)
-            run("hyprctl", "reload", check=False)
-            raise
+            BINDINGS.unlink(missing_ok=True)
+        run("hyprctl", "reload", check=False)
+        raise
 
 
 def plan(which=None):
     cfg = config(which)
+    current = read(BINDINGS)
+    return operations(cfg, current, bindings(cfg, current))
+
+
+def operations(cfg, current, text):
     result = []
-    for p, text in render(cfg, which).items():
-        diff = "".join(difflib.unified_diff(read(p).splitlines(True), text.splitlines(True), n=1))
-        result.append({"kind": "file", "name": str(p.relative_to(HOME)), "diff": diff})
+    if text != current:
+        diff = "".join(difflib.unified_diff(current.splitlines(True), text.splitlines(True), n=1))
+        result.append({"kind": "file", "name": str(BINDINGS.relative_to(HOME)), "diff": diff})
     for r in apps.inventory(cfg):
         if r["desired"] and (
             (r["desired"] == "install") != r["installed"]
@@ -364,6 +273,8 @@ def plan(which=None):
             if r.get("custom"):
                 operation["value"] = " · ".join(filter(None, [r["description"], r["change"]]))
             result.append(operation)
+    installing = {item["name"] for item in result if item["kind"] == "install"}
+    result.extend(tasks.plan(cfg.get("setup", {}).get("run", []), installing))
     for k, v in cfg.get("defaults", {}).items():
         current = run("omarchy", "default", k, check=False)
         resets = any(item["kind"] == "install" and item["app"]["category"] == k for item in result)
@@ -380,15 +291,24 @@ def plan(which=None):
 
 def apply(which, confirm, choose, recover=None):
     cfg = config(which)
-    changes = render(cfg, which)
-    items = plan(which)
-    selected = choose(items)
-    files = {}
-    skipped = []
+    current = read(BINDINGS)
+    text = bindings(cfg, current)
+    selected = choose(operations(cfg, current, text))
     for item in selected:
+        if item.get("kind") == "setup":
+            tasks.verify(item)
+    # Package installs run first, then setup tasks, then removals.
+    ordered = sorted(
+        selected, key=lambda item: {"install": 0, "setup": 1, "remove": 3}.get(item["kind"], 2)
+    )
+    write_bindings = False
+    skipped = []
+    for item in ordered:
         key = item["name"]
         if item["kind"] == "file":
-            files[HOME / key] = changes[HOME / key]
+            write_bindings = True
+        elif item["kind"] == "setup":
+            tasks.execute(item, confirm)
         elif item["kind"] == "default":
             if apps.PACKAGES.get(item["value"], item["value"]) in skipped:
                 # Setting a default can silently retry its installer.
@@ -416,15 +336,14 @@ def apply(which, confirm, choose, recover=None):
                         raise
                     skipped.append(key)
                     break
-    if files:
-        # An installer can edit the live bar or keybindings itself.
-        newest = render(cfg, which)
+    if write_bindings:
+        # An installer can edit the live keybindings itself.
+        confirm(f"Write {BINDINGS}")
         require(
-            all(newest.get(path) == text for path, text in files.items()),
-            "Machine settings changed while applying apps. Review the updated plan.",
+            read(BINDINGS) == current and bindings(cfg, current) == text,
+            "Keybindings changed while applying apps. Review the updated plan.",
         )
-        confirm("Write " + ", ".join(map(str, files)))
-        apply_files(files)
+        apply_bindings(text)
     if which and which != profile():
         update(LOCAL, "machine", {"profile": which})
     result = {"profile": profile(), "applied": len(selected) - len(skipped)}

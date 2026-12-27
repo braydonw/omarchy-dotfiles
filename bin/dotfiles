@@ -16,7 +16,6 @@ import configuration as cfg
 import launchers
 import setup
 from common import (
-    CONFIG,
     HOME,
     LOCAL,
     STATE,
@@ -37,8 +36,8 @@ HELP = """Dotfiles · all paths are relative to $HOME, from any directory
   checkpoint-files -- MESSAGE FILE ... | suggest -- FILE ... (online)
   checkpoint-push -- MESSAGE FILE ... | models | settings model ID
   restore HASH [file ...] | fetch | pull | push | sync [message]
-  setup | doctor | validate | plan [profile] | apply | migrate
-  profile [list|use NAME] | capture [shared|local|PROFILE]
+  setup | doctor | validate | plan [profile] | apply
+  profile [list|use NAME]
   apps [defaults|catalog|user|all|unmanaged]
   apps install|remove NAME | apps remember NAME install|remove|ignore|forget [SCOPE]
   apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
@@ -87,11 +86,7 @@ def checkup(repo):
                 findings.append("Review sensitive tracked path: " + key)
             if (HOME / key).is_symlink() and not (HOME / key).exists():
                 findings.append("Broken link: " + key)
-        if not (CONFIG / "templates/shell.json").exists():
-            findings.append(
-                "Live shell settings are shared. Preview dotfiles migrate for independent profiles."
-            )
-    cfg.config()
+    cfg.validate()
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
 
@@ -109,6 +104,8 @@ def main(o):
             )
 
     def choose(items):
+        if o.yes and any(item["kind"] == "setup" for item in items):
+            raise ValueError("Review executable setup tasks in the terminal without --yes.")
         if not items or o.yes:
             return items
         for i, item in enumerate(items, 1):
@@ -146,12 +143,6 @@ def main(o):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
         return apps.command(apps.lookup(apps.inventory(cfg.config()), args[1]), arg)
-    if op == "migrate" and o.dry_run:
-        return {
-            "back_up_and_untrack": [str(f) for f in cfg.LIVE.values() if f.is_file()],
-            "destination": str(cfg.BASE),
-            "local_only": list(cfg.DEVICE_KEYS),
-        }
     if o.dry_run and op not in READ:
         return {
             "preview": [op, *args],
@@ -166,7 +157,7 @@ def main(o):
         return checkup(repo)
     if op == "validate":
         for p in cfg.profiles():
-            cfg.config(p)
+            cfg.validate(p)
         return {"valid": True, "profiles": cfg.profiles()}
     if op == "info" or (op == "settings" and not args):
         from suggestion import MODEL, chosen_model
@@ -179,7 +170,6 @@ def main(o):
             "model": chosen_model(),
             "defaultModel": chosen_model() == MODEL,
             "checks": load(LOCAL).get("sync", {}).get("check_interval", "off"),
-            "split": (CONFIG / "templates/shell.json").exists(),
         }
     if op == "models":
         from suggestion import models
@@ -213,13 +203,6 @@ def main(o):
         return {"active": profile(), "profiles": cfg.profiles()}
     if op == "apply":
         return cfg.apply(arg or None, confirm, choose, recover)
-    if op == "migrate":
-        return cfg.migrate(repo, confirm)
-    if op == "capture":
-        scope = arg or "shared"
-        require((CONFIG / "templates").is_dir(), "Run migrate before capturing machine files.")
-        confirm("Capture current bar and non-device dictation preferences into " + scope + "?")
-        return list(map(str, cfg.capture(scope)))
     if op == "audit":
         if arg == "save":
             confirm("Replace saved Omarchy baseline?")
@@ -328,7 +311,6 @@ def show(value):
             f"{value['branch']} → {value['upstream'] or 'no upstream'}   ↑{value['ahead']} ↓{value['behind']}   {value['profile']}\n"
             + (show(value["files"]) if value["files"] else "No tracked changes.")
             + "\n"
-            + "".join("Review profile settings: " + p + "\n" for p in value.get("drift", []))
             + value["error"]
         ).strip()
     return json.dumps(value, ensure_ascii=False, indent=2)

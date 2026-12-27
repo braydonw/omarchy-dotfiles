@@ -11,7 +11,7 @@ function icons(rtl) {
   add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
   create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
   keep:"\u{F0931}", exclude:"\u{F073A}", forget:"\u{F0930}",
-  plan:"\u{F06D0}", apply:"\u{F08A8}", capture:"\u{F0D5D}", migrate:"\u{F00FB}",
+  plan:"\u{F06D0}", apply:"\u{F08A8}",
   use:"\u{F04CB}", setup:"\u{F14DF}", cancel:"\u{F0156}", confirm:"\u{F012C}"
   }
 }

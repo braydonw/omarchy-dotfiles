@@ -33,14 +33,8 @@ EntryList {
       return Object.keys(panel.models).map(name => ({key:"chooseModel",name,title:panel.models[name],checked:name===currentModel}))
     if (group === "checks")
       return intervals.map(name=>({key:"interval",name,title:panel.t(name),checked:name===panel.info.checks}))
-    if (group === "capture" || group === "editProfile") {
-      const names = group === "capture" ? profiles.concat(["local"]) : profiles.filter(p => p !== "shared")
-      return names.map(name => ({key:group==="capture" ? "save" : "edit", name, title:name==="shared" ?
-        panel.t("sharedScope") : name==="local" ? panel.t("localScope") : label(name)}))
-    }
-    if (group === "advanced") return [
-      {key:panel.info.split ? "capture" : "migrate"}, {key:"editProfile"}, {key:"openSetup"}
-    ]
+    if (group === "editProfile")
+      return profiles.filter(p => p !== "shared").map(name => ({key:"edit",name,title:label(name)}))
     const result = [
       {key:"profiles", label:"machineProfile", section:"configuration", note:label(active)},
       {key:"edit", name:"shared", label:"shared", note:"config.toml"}
@@ -52,8 +46,10 @@ EntryList {
       {key:"models",section:"checkpoints",note:panel.models[currentModel] ||
         (panel.info.defaultModel ? panel.t("defaultModel") : currentModel.replace(/^opencode\//,""))},
       {key:"checks",section:"synchronization",note:intervalLabel()},
-      {key:"doctor",section:"maintenance"}, {key:"audit"}, {key:"advanced"}
+      {key:"doctor",section:"maintenance"}, {key:"audit"}
     )
+    if (profiles.some(p => p !== "shared")) result.push({key:"editProfile"})
+    result.push({key:"openSetup"})
     return result
   }
   header: Column {
@@ -80,8 +76,9 @@ EntryList {
   }
   delegate: EntryRow {
     id: row
-    headingHeight: 21
-    rowHeight: settings.group ? 29 : 26
+    topPadding: heading && index > 0 ? Style.space(8) : 0
+    headingHeight: 19
+    rowHeight: settings.group ? 29 : 24
     heading: entry.section ? panel.t(entry.section) : ""
     onActivated: panel.openRow(entry)
     Label {
@@ -110,16 +107,14 @@ EntryList {
   }
   function activate(r) {
     switch (r.key) {
-    case "profiles": case "advanced": case "editProfile": case "capture": case "checks": show(r.key); break
+    case "profiles": case "editProfile": case "checks": show(r.key); break
     case "edit": panel.ask("done",["edit",r.name]); break
-    case "save": panel.terminal(["capture",r.name]); break
     case "use":
       if (r.name === active) show("")
       else panel.pending = {terminal:true,args:["profile","use",r.name],
         description:panel.t("switchProfile").arg(label(r.name))}
       break
     case "openSetup": panel.terminal(["setup"]); break
-    case "migrate": panel.terminal(["migrate"]); break
     case "models": panel.ask("models",["models"]); break
     case "chooseModel": case "interval":
       if (!r.checked) panel.ask("done",["settings",r.key==="interval"?"checks":"model",r.name])

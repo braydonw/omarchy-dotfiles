@@ -5,14 +5,32 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Profiles can list private setup tasks under `[setup] run`. Review them in
+  the terminal before they run after package installation. Changed task
+  files, missing packages, and inactive or disabled services put tasks
+  back in the plan.
+- Doctor validates the active profile's task files without running them.
+
+### Changed
+
+- Track `~/.config/omarchy/shell.json` directly to share a bar layout.
+  Switching profiles leaves it in place.
+- Files shows Git changes. Differences in local settings no longer block sync.
+- Edit profiles and run setup from **Settings → Maintenance**.
+- Added space above the commit message and between Settings and Help sections.
+- Git metadata under `~/.dotfiles/` is protected. You can still checkpoint
+  staged removals of files previously tracked there.
+
+### Removed
+
+- Configuration templates, `[bar]` rules, `capture`, and `migrate`.
+  Dotfiles no longer writes Superwhisper preferences.
+
 ## [0.4.0] - 2026-12-27
-
-### Upgrade
-
-- The plugin ID changed from `bw.dotfiles` to `dotfiles`. Follow the
-  [upgrade steps](README.md#upgrading-from-03x-or-earlier) to move the plugin and its
-  state, update references, and replace the timer links. The personal
-  repository and `~/.config/dotfiles/` stay in place.
 
 ### Added
 
@@ -102,7 +120,8 @@ and [Semantic Versioning](https://semver.org/).
   permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.2.1...v0.3.0

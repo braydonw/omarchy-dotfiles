@@ -219,8 +219,8 @@ s.choice = lambda prompt,options: "laptop"
 s.yes = lambda prompt: "Install" in prompt
 s.commit_identity = lambda repo: None
 cfg.audit = lambda save: None
-cfg.plan = lambda which: []
-cfg.render = lambda config, which: {}
+cfg.apps.inventory = lambda config: []
+cfg.run = lambda *args: ""
 calls = []
 run = s.run
 s.run = lambda *a,**kw: calls.append(a) if a[0]=="systemctl" else run(*a,**kw)
@@ -228,6 +228,7 @@ s.wizard(lambda msg:None, lambda items: items)
 assert calls[-1] == ("systemctl","--user","enable","--now","dotfiles.timer")
 assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
 assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
+assert "dotfiles" in cfg.BINDINGS.read_text()
 assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
 assert load(LOCAL) == {"machine":{"profile":"laptop"},"sync":{"check_interval":"off"}}
 assert "Commits, pushes, and pulls always require manual action." in LOCAL.read_text()
@@ -235,7 +236,7 @@ def cancel(items): raise ValueError("Canceled")
 try: cfg.apply("desktop",None,cancel)
 except ValueError as e: assert str(e) == "Canceled"
 assert profile()=="laptop"
-cfg.apply("shared",None,lambda items:items)
+cfg.apply("shared",lambda msg:None,lambda items:items)
 assert profile()=="shared"
 """)
 
@@ -353,8 +354,11 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         ):
             self.write(path, "# private")
             self.cli("add", path, fail=True)
-        for path in ("../outside", ".config", ".dotfiles/config", "/etc/passwd", "."):
+        for path in ("../outside", ".config", "/etc/passwd", "."):
             self.cli("add", path, fail=True)
+        for path in (".dotfiles", ".dotfiles/config", ".dotfiles/subfolder/example"):
+            failure = self.cli("add", path, fail=True)["failure"]
+            self.assertIn("Git metadata", failure)
         (self.home / "outside").symlink_to(self.base)
         self.cli("add", "outside/test", fail=True)
         self.write("oops", "-----BEGIN OPENSSH PRIVATE KEY-----")
@@ -498,11 +502,18 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
 """)
 
     def test_checkout_and_backup(self):
+        # A tracked path inside Git's directory must never be restored there.
+        git = ["git", "--git-dir", self.repo, "--work-tree", self.home]
+        self.write(".dotfiles/example", "keep local")
+        self.cmd(*git, "add", ".dotfiles/example")
+        self.cmd(*git, "commit", "-m", "Fixture with protected path")
+        self.write(".dotfiles/example", "unchanged")
         clone = self.home / ".test"
         self.cmd("git", "clone", "--bare", self.repo, clone)
         self.write(".config/foo", "keep me")
         self.py("from setup import checkout,Repo; checkout(Repo('~/.test'),lambda message:None)")
         self.assertEqual((self.home / ".config/foo").read_text(), "one\n")
+        self.assertEqual((self.home / ".dotfiles/example").read_text(), "unchanged")
         backups = list(self.home.glob(".local/state/dotfiles/backups/*/.config/foo"))
         self.assertEqual(backups[0].read_text(), "keep me")
 
@@ -524,29 +535,75 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         config.write_text('[apps]\ninstall=["--danger"]')
         self.cli("validate", fail=True)
 
-    def test_templates(self):
-        shell = self.write(
-            ".config/omarchy/shell.json",
-            '{"bar":{"layout":{"right":[{"id":"ups","type":"qml"},{"id":"dotfiles"}]}}}',
+    def test_examples_keep_profiles_without_bar(self):
+        examples = {p.name: p.read_text() for p in (ROOT / "examples").glob("*.toml")}
+        self.assertEqual(set(examples), {"config.toml", "desktop.toml", "laptop.toml"})
+        for filename, text in examples.items():
+            self.assertNotIn("bar", tomllib.loads(text), filename)
+        for filename in ("desktop.toml", "laptop.toml"):
+            self.write(f".config/dotfiles/profiles/{filename}", examples[filename])
+        profiles = self.cli("profile", "list")["profiles"]
+        self.assertIn("desktop", profiles)
+        self.assertIn("laptop", profiles)
+        for layer in (".config/dotfiles/config.toml", ".config/dotfiles/profiles/laptop.toml"):
+            self.write(layer, '[bar]\nenable = ["omarchy.power"]\n')
+            failure = self.cli("validate", fail=True)["failure"]
+            self.assertIn("bar", failure)
+            (self.home / layer).unlink()
+
+    def test_profile_switch_preserves_layout_and_local_preferences(self):
+        shell_text = '{"version":1,"bar":{"layout":{"right":[{"id":"example","type":"qml"}]}}}'
+        prefs_text = '{"useDefaultInputDevice":false}'
+        shell = self.write(".config/omarchy/shell.json", shell_text)
+        prefs = self.write(".config/superwhisper/preferences.json", prefs_text)
+        self.cli("add", str(shell))
+        self.cli("checkpoint", "Track layout")
+        self.assertNotIn("migrate", " ".join(self.cli("doctor")["findings"]))
+        for name in ("desktop.toml", "laptop.toml"):
+            self.write(
+                f".config/dotfiles/profiles/{name}",
+                "[notifications]\nremote_changes = false\n",
+            )
+        self.assertNotIn("drift", self.cli("status"))
+        self.py("""
+import configuration as c
+c.apps.inventory = lambda config: []
+for which in ("laptop", "desktop"):
+    assert c.apply(which, lambda msg: None, lambda items: items)["profile"] == which
+assert c.profile() == "desktop"
+""")
+        self.assertEqual(shell.read_text(), shell_text)
+        self.assertEqual(prefs.read_text(), prefs_text)
+        self.assertNotIn("split", self.cli("info"))
+        shell.write_text(shell_text.replace("example", "omarchy.power"))
+        changed = self.cli("status")["files"]
+        self.assertEqual([row["name"] for row in changed], [".config/omarchy/shell.json"])
+        self.assertIn("omarchy.power", self.cli("diff", ".config/omarchy/shell.json"))
+
+    def test_local_settings_do_not_block_sync_or_checkpoint_push(self):
+        remote = self.base / "origin"
+        self.cmd("git", "init", "--bare", "-b", "main", remote)
+        self.cmd("git", "--git-dir", self.repo, "remote", "add", "origin", remote)
+        shell = self.write(".config/omarchy/shell.json", '{"version":1}')
+        self.cli("add", str(shell))
+        self.cli("checkpoint", "Track layout")
+        self.cli("push", "--yes")
+        self.write(".config/dotfiles/templates/shell.json", "invalid, must never be loaded")
+        self.write(".config/superwhisper/preferences.json", '{"useDefaultInputDevice":true}')
+        shell.write_text('{"version":1,"bar":{"layout":{}}}')
+        self.write(".config/foo", "selected change")
+        saved = self.cli("--yes", "checkpoint-push", "--", "Selected change", ".config/foo")
+        self.assertEqual(self.cmd("git", "--git-dir", remote, "rev-parse", "HEAD").strip(), saved["id"])
+        self.assertEqual(
+            [r["name"] for r in self.cli("status")["files"]], [".config/omarchy/shell.json"]
         )
-        prefs = self.write(
-            ".config/superwhisper/preferences.json",
-            '{"useDefaultInputDevice":false,"priorityInputDevices":{"device":"secret"},"p2t":true}',
+        self.cli("sync", "--yes")
+        self.assertEqual(self.cli("status")["files"], [])
+        self.assertEqual(self.cli("status")["ahead"], 0)
+        self.assertEqual(
+            self.cmd("git", "--git-dir", remote, "rev-parse", "HEAD").strip(),
+            self.cmd("git", "--git-dir", self.repo, "rev-parse", "HEAD").strip(),
         )
-        self.cli("add", str(shell), str(prefs))
-        self.cli("commit")
-        self.write(
-            ".config/dotfiles/profiles/laptop.toml", '[bar]\nenable=["omarchy.power"]\ndisable=["ups"]'
-        )
-        self.cli("migrate", "--yes")
-        self.assertTrue(shell.exists() and prefs.exists())
-        self.assertNotIn(
-            "secret", (self.home / ".config/dotfiles/templates/preferences.json").read_text()
-        )
-        self.py('import configuration as c; c.apply_files(c.render(c.config("laptop"),"laptop"))')
-        self.assertIn("omarchy.power", shell.read_text())
-        self.assertNotIn("ups", shell.read_text())
-        self.assertIn("secret", prefs.read_text())
 
     def test_dry_run(self):
         self.cli("discard", ".config/foo", "--dry-run")
@@ -723,11 +780,26 @@ print(json.dumps({r["name"]:[r["app_type"], r["installed"], r["desired"]]
 import configuration as c
 cfg=c.merge([{"keybindings":{"add":[{"key":"SUPER + CTRL + G","panel":"dotfiles"}]}}])
 c.run=lambda *args: 'SUPER CTRL + G   → Existing'
-try: c.bindings(cfg)
+try: c.bindings(cfg, "")
 except ValueError as e: print(e)
 else:raise AssertionError("overrode an existing shortcut")
 """)
         self.assertIn("already in use", result)
+
+    def test_bindings_preserve_concurrent_edits_and_roll_back_errors(self):
+        self.write(".config/dotfiles/config.toml", '[keybindings]\nremove = ["SUPER + E"]\n')
+        self.py("""
+import configuration as c
+c.apps.inventory = lambda config: []
+c.run = lambda *a, **kw: "invalid" if a[1]=="configerrors" else ""
+c.BINDINGS.parent.mkdir(parents=True)
+def edit(message): c.BINDINGS.write_text("-- edited")
+for confirm, error in [(edit,"changed"), (lambda msg:None,"invalid")]:
+    try: c.apply(None,confirm,lambda items:items)
+    except ValueError as e: assert error in str(e)
+    else: raise AssertionError("unexpected binding write")
+    assert c.BINDINGS.read_text()=="-- edited"
+""")
 
     def test_custom_web_capture_plan_repair_and_forget(self):
         self.write(".config/dotfiles/config.toml", "version=1\n# Preserve this comment\n")
@@ -873,6 +945,334 @@ assert not c.SHARED.exists()
         self.cmd(CLI, "tick")
         self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
         self.assertTrue((self.home / ".local/state/dotfiles/status.json").exists())
+
+    def test_setup_tasks_merge_profiles_and_local(self):
+        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["shared-task"]\n')
+        self.write(".config/dotfiles/profiles/laptop.toml", '[setup]\nrun = ["laptop-task"]\n')
+        self.write(".config/dotfiles/profiles/desktop.toml", '[setup]\nrun = ["desktop-task"]\n')
+        self.write(
+            ".config/dotfiles/local.toml",
+            '[machine]\nprofile = "laptop"\n\n[setup]\nrun = ["local-task"]\n',
+        )
+        for task in ("shared-task", "laptop-task", "desktop-task", "local-task"):
+            install = self.write(
+                f".config/dotfiles/setup/{task}/install",
+                f'#!/bin/sh\necho {task} >> "$HOME/marker"\n',
+            )
+            install.chmod(0o755)
+        self.py("""
+import configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+assert c.config("laptop")["setup"]["run"] == ["shared-task", "laptop-task", "local-task"]
+assert c.config("desktop")["setup"]["run"] == ["shared-task", "desktop-task", "local-task"]
+for which, expected in [("laptop", ["shared-task", "laptop-task", "local-task"]),
+                        ("desktop", ["shared-task", "desktop-task", "local-task"])]:
+    rows = c.plan(which)
+    assert sorted(row["name"] for row in rows if row["kind"] == "setup") == sorted(expected)
+assert not (HOME / "marker").exists()
+c.apply("laptop", lambda message: None, lambda items: items)
+assert sorted((HOME / "marker").read_text().splitlines()) == [
+    "laptop-task", "local-task", "shared-task"]
+assert [row["name"] for row in c.plan("desktop")] == ["desktop-task"]
+c.apply("desktop", lambda message: None, lambda items: items)
+assert sorted((HOME / "marker").read_text().splitlines()) == [
+    "desktop-task", "laptop-task", "local-task", "shared-task"]
+assert c.profile() == "desktop" and not c.plan()
+""")
+
+    def test_setup_task_plan_execution_cancel_and_receipt(self):
+        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        install = self.write(
+            ".config/dotfiles/setup/example/install",
+            '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\n',
+        )
+        install.chmod(0o755)
+        asset = self.write(".config/dotfiles/setup/example/files/asset.txt", "one\n")
+        self.py(f"""
+import importlib.machinery, importlib.util, configuration as c
+from common import HOME
+from pathlib import Path
+from types import SimpleNamespace
+c.apps.inventory = lambda config: []
+marker = HOME / "marker"
+def setup_rows(rows):
+    return [(row["kind"], row["name"]) for row in rows if row["kind"] == "setup"]
+assert setup_rows(c.plan()) == [("setup", "example")]
+loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+def run(module, command, args=(), dry=False):
+    return module.main(SimpleNamespace(command=command, args=list(args), dry_run=dry, yes=True))
+for command, args, dry in (("plan", [], False), ("apply", [], True),
+                           ("profile", ["use", "shared"], True)):
+    assert setup_rows(run(cli, command, args, dry)) == [("setup", "example")]
+assert not marker.exists()
+assert run(cli, "status")["profile"] == "shared"
+assert run(cli, "doctor")["profile"] == "shared"
+assert not marker.exists()
+try:
+    run(cli, "apply")
+except ValueError as error:
+    assert "without --yes" in str(error)
+else:
+    raise AssertionError("unattended task execution")
+def canceled(items):
+    raise ValueError("Canceled")
+for choose in (canceled, lambda items: []):
+    try:
+        c.apply(None, lambda message: None, choose)
+    except ValueError:
+        pass
+    assert not marker.exists()
+c.apply(None, lambda message: None, lambda items: items)
+assert marker.read_text().splitlines() == ["run"]
+assert not c.plan()
+c.apply(None, lambda message: None, lambda items: items)
+assert marker.read_text().splitlines() == ["run"]
+Path({str(asset)!r}).write_text("two\\n")
+assert setup_rows(c.plan()) == [("setup", "example")]
+c.apply(None, lambda message: None, lambda items: items)
+assert marker.read_text().splitlines() == ["run", "run"]
+assert not c.plan()
+assert sorted(p.name for p in (HOME / ".config/dotfiles/setup/example").rglob("*")) == [
+    "asset.txt", "files", "install"]
+""")
+        self.py("""
+import configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+assert not c.plan()
+c.apply(None, lambda message: None, lambda items: items)
+assert (HOME / "marker").read_text().splitlines() == ["run", "run"]
+""")
+
+    def test_setup_task_failure_leaves_task_for_retry(self):
+        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        install = self.write(
+            ".config/dotfiles/setup/example/install",
+            '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\ntest -f "$HOME/allow"\n',
+        )
+        install.chmod(0o755)
+        self.py("""
+import configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+def setup_names(rows):
+    return [row["name"] for row in rows if row["kind"] == "setup"]
+failed = False
+try:
+    c.apply(None, lambda message: None, lambda items: items)
+except Exception:
+    failed = True
+assert failed, "failed setup task was reported as successful"
+assert (HOME / "marker").read_text().splitlines() == ["run"]
+assert setup_names(c.plan()) == ["example"]
+(HOME / "allow").write_text("")
+c.apply(None, lambda message: None, lambda items: items)
+assert (HOME / "marker").read_text().splitlines() == ["run", "run"]
+assert not c.plan()
+""")
+
+    def test_setup_task_requires_packages_and_rechecks_choice(self):
+        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        install = self.write(
+            ".config/dotfiles/setup/example/install",
+            '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\n',
+        )
+        install.chmod(0o755)
+        self.write(".config/dotfiles/setup/example/packages", "missing-dependency\n")
+        fakebin = self.base / "fakebin"
+        fakebin.mkdir()
+        pacman = fakebin / "pacman"
+        pacman.write_text("#!/bin/sh\nexit 1\n")
+        pacman.chmod(0o755)
+        self.env["PATH"] = str(fakebin) + os.pathsep + self.env["PATH"]
+        self.py("""
+import configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+try:
+    c.apply(None, lambda message: None, lambda items: items)
+except Exception:
+    pass
+assert not (HOME / "marker").exists(), "executed with a missing package dependency"
+(HOME / ".config/dotfiles/setup/example/packages").unlink()
+c.apply(None, lambda message: None, lambda items: items)
+assert (HOME / "marker").read_text().splitlines() == ["run"]
+assert not c.plan()
+(HOME / "marker").unlink()
+(HOME / ".config/dotfiles/setup/example/asset.txt").write_text("reviewed\\n")
+called = []
+def changed(items):
+    called.append(items)
+    task = HOME / ".config/dotfiles/setup/example"
+    (task / "asset.txt").write_text("changed after choice\\n")
+    return items
+try:
+    c.apply(None, lambda message: None, changed)
+except Exception:
+    pass
+assert called, "changed setup task was not offered for selection"
+assert not (HOME / "marker").exists(), "executed after the task changed since choice"
+c.apply(None, lambda message: None, lambda items: items)
+assert (HOME / "marker").read_text().splitlines() == ["run"]
+""")
+
+    def test_desktop_wizard_installs_packages_before_tasks(self):
+        self.write(".config/dotfiles/config.toml", "")
+        self.write(
+            ".config/dotfiles/profiles/desktop.toml",
+            '[apps]\ninstall = ["example"]\n[setup]\nrun = ["example"]\n',
+        )
+        self.write(".config/dotfiles/setup/example/packages", "example\n")
+        self.write(
+            ".config/dotfiles/setup/example/install",
+            '#!/bin/sh\ntest -f "$HOME/installed" && echo task >> "$HOME/order"\n',
+        ).chmod(0o755)
+        pacman = self.write("bin/pacman", '#!/bin/sh\ntest -f "$HOME/installed" && echo "example 1"\n')
+        pacman.chmod(0o755)
+        self.env["PATH"] = str(pacman.parent) + os.pathsep + self.env["PATH"]
+        self.py("""
+import setup as s, configuration as c
+from common import HOME
+s.choice = lambda prompt, options: "desktop"
+s.yes = lambda prompt: False
+s.commit_identity = lambda repo: None
+c.audit = lambda save: None
+c.apps.inventory = lambda cfg: [dict(name="example", desired="install", installed=(HOME/"installed").exists())]
+def install(app, action, confirm):
+    assert action == "install"
+    (HOME/"installed").touch()
+    with (HOME/"order").open("a") as out: print("package", file=out)
+c.apps.apply = install
+for _ in range(2):
+    s.wizard(lambda message:None, lambda items:items)
+    assert not c.plan()
+    (HOME/"installed").unlink()
+assert (HOME/"order").read_text().splitlines()==["package","task"]*2
+""")
+
+    def test_setup_service_health_is_read_only(self):
+        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        script = self.write(
+            ".config/dotfiles/setup/example/install", '#!/bin/sh\necho run >> "$HOME/ran"\n'
+        )
+        script.chmod(0o755)
+        self.write(".config/dotfiles/setup/example/services", "example.service\n")
+        fake = self.write(
+            "bin/systemctl",
+            '#!/bin/sh\ncase "$1" in\n'
+            '  is-enabled) test -f "$HOME/enabled" && echo enabled;;\n'
+            '  is-active) test -f "$HOME/active" && echo active;;\n'
+            '  *) echo unexpected >> "$HOME/ran"; exit 1;;\nesac\n',
+        )
+        fake.chmod(0o755)
+        self.env["PATH"] = str(fake.parent) + os.pathsep + self.env["PATH"]
+        self.py("""
+import configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+for flag in ("enabled","active"):
+    (HOME / flag).touch()
+c.apply(None, lambda msg:None, lambda items:items)
+assert not c.plan()
+for flag in ("enabled","active"):
+    (HOME / flag).unlink()
+    assert [r["kind"] for r in c.plan()]==["setup"]
+    (HOME / flag).touch()
+assert (HOME / "ran").read_text().splitlines()==["run"]
+""")
+
+    def test_doctor_checks_active_tasks_and_validate_checks_all_profiles(self):
+        self.write(".config/dotfiles/profiles/desktop.toml", '[setup]\nrun = ["example"]\n')
+        self.assertEqual(self.cli("doctor")["profile"], "shared")
+        self.assertIn("example", self.cli("validate", fail=True)["failure"])
+        self.write(".config/dotfiles/local.toml", '[machine]\nprofile = "desktop"\n')
+        self.assertIn("example", self.cli("doctor", fail=True)["failure"])
+        self.write(".config/dotfiles/setup/example/install", "#!/bin/sh\nexit 1\n").chmod(0o755)
+        self.assertTrue(self.cli("validate")["valid"])
+        self.assertEqual(self.cli("doctor")["profile"], "desktop")
+
+    def test_setup_task_rejects_unsafe_paths_and_symlinks(self):
+        self.py("""
+import os, shutil, configuration as c
+from common import HOME
+c.apps.inventory = lambda config: []
+base = HOME / ".config/dotfiles/setup"
+config = HOME / ".config/dotfiles/config.toml"
+config.parent.mkdir(parents=True, exist_ok=True)
+marker = HOME / "marker"
+script = '#!/bin/sh\\nprintf "run\\\\n" >> "$HOME/marker"\\n'
+outside = HOME / "outside-install"
+outside.write_text(script)
+outside.chmod(0o755)
+def reset():
+    if base.is_symlink():
+        base.unlink()
+    elif base.exists():
+        shutil.rmtree(base)
+    base.mkdir(parents=True)
+def task():
+    path = base / "example"
+    path.mkdir(parents=True)
+    install = path / "install"
+    install.write_text(script)
+    install.chmod(0o755)
+    return path
+def rejected(label):
+    try:
+        rows = c.plan()
+        if any(row["kind"] == "setup" for row in rows):
+            c.apply(None, lambda message: None, lambda items: items)
+    except Exception:
+        return
+    raise AssertionError("accepted " + label)
+for name in ("../example", "folder/example", "/tmp/example", "."):
+    config.write_text('[setup]\\nrun = [' + repr(name) + ']\\n')
+    try:
+        c.plan()
+    except Exception:
+        pass
+    else:
+        raise AssertionError("accepted traversal name " + repr(name))
+config.write_text('[setup]\\nrun = ["example"]\\n')
+reset()
+outside_dir = HOME / "outside-task"
+outside_dir.mkdir()
+(outside_dir / "install").write_text(script)
+(outside_dir / "install").chmod(0o755)
+(base / "example").symlink_to(outside_dir, target_is_directory=True)
+rejected("symlinked task directory")
+assert not marker.exists()
+reset(); path = task()
+(path / "install").unlink()
+(path / "install").symlink_to(outside)
+rejected("symlinked install")
+assert not marker.exists()
+reset(); path = task()
+secret = HOME / "outside-asset"
+secret.write_text("example")
+(path / "asset.txt").symlink_to(secret)
+rejected("symlinked asset")
+assert not marker.exists()
+reset(); path = task()
+packages = HOME / "outside-packages"
+packages.write_text("bash\\n")
+(path / "packages").symlink_to(packages)
+rejected("symlinked packages")
+assert not marker.exists()
+reset(); path = task()
+(path / "install").unlink()
+os.mkfifo(path / "install", 0o755)
+rejected("special install file")
+assert not marker.exists()
+reset(); path = task()
+os.mkfifo(path / "data")
+rejected("special asset file")
+assert not marker.exists()
+""")
 
 
 if __name__ == "__main__":

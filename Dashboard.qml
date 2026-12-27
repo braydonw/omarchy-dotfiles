@@ -166,7 +166,7 @@ Item {
     if (modal) { pending=null; composing=false }
     else if (detail || problem) { detail=""; problem="" }
     else if (item) item=null
-    else if (tab===3 && settings.group) settings.show(["capture","editProfile"].includes(settings.group)?"advanced":"")
+    else if (tab===3 && settings.group) settings.show("")
     else if (searching) { searching=false; search.text="" }
     else if (selected.length) selected=[]
     else host.close()
@@ -178,7 +178,6 @@ Item {
     forceActiveFocus()
     if (tab===3) { settings.activate(r); return }
     if (r.key==="setup") { terminal(["setup"]); return }
-    if (r.key==="plan") { ask("show",["plan"]); return }
     item=r; scope="shared"
     actionFocus=actions.length>1 && actions[1]!=="remove" ? 1 : 0
   }

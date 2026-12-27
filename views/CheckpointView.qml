@@ -90,7 +90,11 @@ ColumnLayout {
       onActivated: review.toggle(entry)
     }
   }
-  Label { text: review.panel.t("message"); font.bold: true }
+  Label {
+    Layout.topMargin: Style.space(10)
+    text: review.panel.t("message")
+    font.bold: true
+  }
   RowLayout {
     Layout.fillWidth: true
     Rectangle {

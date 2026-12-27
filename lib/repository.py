@@ -11,7 +11,6 @@ from pathlib import Path
 
 from common import (
     BW_MISE,
-    CONFIG,
     HOME,
     LOCAL,
     STATE,
@@ -26,6 +25,7 @@ from common import (
 )
 
 PRIVATE = (
+    ".dotfiles",
     str(BW_MISE.relative_to(HOME)),
     ".config/Bitwarden CLI",
     ".config/Bitwarden",
@@ -46,7 +46,6 @@ PRIVATE = (
     ".aws",
     ".git-credentials",
 )
-LEGACY = (".dotfiles/bootstrap", ".dotfiles/setup", ".dotfiles/ups-setup", ".dotfiles/nut/")
 EXCLUDES = (
     str(BW_MISE.relative_to(HOME)),
     ".config/dotfiles/local.toml",
@@ -95,10 +94,7 @@ def sensitive(s):
 
 def check_file(s, allow_private=False):
     s = relative(s)
-    require(
-        not s.startswith(".dotfiles/") or s in LEGACY or s.startswith(LEGACY[-1]),
-        "Git metadata is protected.",
-    )
+    require(s != ".dotfiles" and not s.startswith(".dotfiles/"), "Git metadata is protected.")
     require(allow_private or not sensitive(s), f"Protected path: {s}")
     return s
 
@@ -212,11 +208,6 @@ class Repo:
                 _, _, a, b = line.split()
                 result.update(ahead=int(a), behind=-int(b))
         result["files"] = self.files()
-        if (CONFIG / "templates").is_dir():
-            from configuration import config, render
-
-            changes = render(config(), templates_only=True)
-            result["drift"] = [str(p.relative_to(HOME)) for p in changes]
         result["conflict"] = any("U" in r["code"] or r["code"] in ("AA", "DD") for r in result["files"])
         memo = json.loads(read(STATE / "network.json", "{}"))
         result.update(checked=memo.get("checked", 0), error=memo.get("error", ""))
@@ -375,6 +366,17 @@ class Repo:
                 f"Possible credential in {path}; review manually.",
             )
 
+    def staged_deletion(self, path):
+        """Validate a staged deletion without reading or restaging protected metadata."""
+        path = relative(path)
+        if path.startswith(".dotfiles/"):
+            require(
+                not self.git("ls-files", "-z", "--", path),
+                "Git metadata is protected.",
+            )
+            return path
+        return check_file(path)
+
     @contextmanager
     def selection(self, paths):
         """Build just the reviewed changes without touching unrelated Git staging."""
@@ -400,11 +402,13 @@ class Repo:
             row = rows[path]
             x, y = row["code"]
             require(x == " " or y == " ", f"Review partially staged file: {path}")
-            check_file(path)
-            if x != "D":
+            if x == "D":
+                path = self.staged_deletion(path)
+            else:
+                path = check_file(path)
                 self.guard(path)
             if x == "R":
-                staged.append(check_file(row["original"]))
+                staged.append(self.staged_deletion(row["original"]))
             (edits if x == " " else staged).append(path)
         with tempfile.TemporaryDirectory(dir=self.path) as tmp:
             index = Path(tmp) / "index"
@@ -436,7 +440,6 @@ class Repo:
         status = self.fetch()
         branch = self.branch()
         require(not status["conflict"], "Resolve conflicts first.")
-        require(not status.get("drift"), "Review machine settings before pushing.")
         require(status["upstream"] in ("", "origin/" + branch), "Review nonstandard upstream manually.")
         require(
             not status["behind"], "Incoming commits. Review remote changes before creating and pushing."
@@ -511,10 +514,6 @@ class Repo:
     def sync(self, action, confirm, message=""):
         status = self.fetch()
         require(not status["conflict"], "Resolve conflicts first.")
-        require(
-            not status.get("drift"),
-            "Review machine settings first: dotfiles plan, then capture or apply.",
-        )
         branch = self.branch()
         require(status["upstream"] in ("", "origin/" + branch), "Review nonstandard upstream manually.")
         if status["behind"]:
