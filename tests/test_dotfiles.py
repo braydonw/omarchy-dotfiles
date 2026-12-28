@@ -67,12 +67,16 @@ class Dotfiles(unittest.TestCase):
         self.cli("checkpoint", "<img src='bad'>")
         self.assertIn("+two", self.cli("compare", self.initial))
         self.assertEqual(self.cli("history")[0]["name"], "<img src='bad'>")
+        preview = self.cli("restore", self.initial, "--dry-run")
+        self.assertEqual(preview, {"action": "restore", "oid": self.initial, "files": [".config/foo"]})
+        self.assertEqual(f.read_text(), "two")
         self.cli("restore", self.initial, "--yes")
         self.assertEqual(f.read_text(), "one\n")
         self.assertEqual(len(self.cli("history")), 3)
         self.assertEqual(len(self.cli("tracked")), 1)
         self.assertEqual(self.cli("status")["files"], [])
         f.write_text("uncommitted")
+        self.cli("restore", self.initial, "--dry-run", fail=True)
         self.cli("restore", self.initial, "--yes", fail=True)
         self.assertEqual(f.read_text(), "uncommitted")
 
@@ -230,8 +234,11 @@ assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
 assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
 assert "dotfiles" in cfg.BINDINGS.read_text()
 assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
-assert load(LOCAL) == {"machine":{"profile":"laptop"},"sync":{"check_interval":"off"}}
-assert "Commits, pushes, and pulls always require manual action." in LOCAL.read_text()
+assert load(LOCAL) == {"machine":{"profile":"laptop"}}
+assert load(cfg.SHARED)["sync"] == {"check_interval":"30m"}
+assert load(cfg.SHARED)["notifications"] == {
+    "remote_changes": True, "uncommitted_after": "24h", "unpushed_after": "4h",
+}
 def cancel(items): raise ValueError("Canceled")
 try: cfg.apply("desktop",None,cancel)
 except ValueError as e: assert str(e) == "Canceled"
@@ -239,6 +246,22 @@ assert profile()=="laptop"
 cfg.apply("shared",lambda msg:None,lambda items:items)
 assert profile()=="shared"
 """)
+
+    def test_setup_preserves_existing_reminder_preferences(self):
+        original = '[notifications]\nunpushed_after = "2h"\n'
+        shared = self.write(".config/dotfiles/config.toml", original)
+        self.py("""
+import setup as s
+import configuration as cfg
+s.choice = lambda prompt, options: "shared"
+s.yes = lambda prompt: False
+s.commit_identity = lambda repo: None
+cfg.audit = lambda save: None
+cfg.apps.inventory = lambda config: []
+s.wizard(lambda msg: None, lambda items: items)
+assert cfg.config()["notifications"] == {"unpushed_after": "2h"}
+""")
+        self.assertEqual(shared.read_text(), original)
 
     def test_suggestion_only_uses_selected_changes(self):
         self.write(".config/foo", "selected")
@@ -301,17 +324,235 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
                 ".shortcut",
             },
         )
-        first = self.cli("file-page", "ignored", "0", "--", "")
+        top = self.cli("file-page", "ignored", "0", "--", "")
+        self.assertFalse(top["more"])
+        self.assertEqual([row["name"] for row in top["rows"]], [".outside/"])
+        self.assertTrue(top["rows"][0]["folder"])
+        self.assertTrue(top["rows"][0]["partial"])
+        outside = self.cli("file-page", "ignored", "0", "--", "", ".outside")
+        self.assertEqual(
+            [row["name"] for row in outside["rows"]],
+            [".outside/cache/", ".outside/private.txt"],
+        )
+        self.assertTrue(outside["rows"][0]["folder"])
+        self.assertFalse(outside["rows"][0]["partial"])
+        self.assertFalse(outside["rows"][1]["folder"])
+        first = self.cli("file-page", "ignored", "0", "--", "", ".outside/cache")
         self.assertTrue(first["more"])
         self.assertEqual(len(first["rows"]), 250)
-        last = self.cli("file-page", "ignored", "250", "--", "")
+        self.assertFalse(first["folder"]["partial"])
+        last = self.cli("file-page", "ignored", "250", "--", "", ".outside/cache")
         self.assertFalse(last["more"])
-        self.assertEqual(len(last["rows"]), 3)
-        self.assertEqual(last["rows"][-1]["name"], ".outside/private.txt")
+        self.assertEqual(len(last["rows"]), 2)
+        self.assertEqual(last["rows"][-1]["name"], ".outside/cache/file-251")
         self.assertEqual(
             [row["name"] for row in self.cli("file-page", "ignored", "0", "--", "FILE-251")["rows"]],
             [".outside/cache/file-251"],
         )
+
+    def test_folders_first_sorting_across_views(self):
+        self.write(".z-root", "root file")
+        self.write(".a-root", "root file")
+        self.write(".config/zeta.conf", "file in config")
+        self.write(".config/Alpha/item.conf", "nested file")
+        self.write(".config/beta/item.conf", "nested file")
+        self.cli("add", ".z-root", ".a-root", ".config/zeta.conf", ".config/Alpha/item.conf")
+        self.assertEqual(
+            [r["name"] for r in self.cli("status")["files"]],
+            [".config/Alpha/item.conf", ".config/zeta.conf", ".a-root", ".z-root"],
+        )
+        self.cli("checkpoint", "Add sample tree")
+        self.assertEqual(
+            [r["name"] for r in self.cli("tracked")],
+            [".config/Alpha/item.conf", ".config/foo", ".config/zeta.conf", ".a-root", ".z-root"],
+        )
+        self.write(".b-untracked", "u")
+        self.write(".alpha/file.conf", "u")
+        self.assertEqual(
+            [r["name"] for r in self.cli("untracked")],
+            [".alpha/file.conf", ".config/beta/item.conf", ".b-untracked"],
+        )
+
+    def test_ignored_drill_down_partial_and_folder_unignore(self):
+        self.write(
+            ".gitignore",
+            "# Global\n*.log\n\n# Dotfiles\n"
+            "/.app/*\n!/.app/data/\n/.app/data/*\n!/.app/data/settings.json\n"
+            "/.config/only-child/state.json\n"
+            "/.config/whole/*\n"
+            "/.ssh/\n",
+        )
+        self.write(".app/cache/blob", "c")
+        self.write(".app/data/logs/run.txt", "l")
+        self.write(".app/data/settings.json", "{}")
+        (self.home / ".app/empty").mkdir(parents=True)
+        self.write(".app/tools/cloud/v1/bin", "b")
+        self.write(".config/only-child/state.json", "{}")
+        self.write(".config/whole/one.conf", "1")
+        self.write(".config/whole/two.conf", "2")
+        self.write(".ssh/id_sample", "key")
+        self.write(".root.log", "log")
+        self.cli("add", ".app/data/settings.json")
+
+        # Empty ignored folder and deeply nested ignored folder both browse cleanly.
+        empty = self.cli("file-page", "ignored", "0", "--", "", ".app/empty")
+        self.assertEqual(empty["rows"], [])
+        self.assertTrue(empty["folder"]["can_unignore"])
+        nested = self.cli("file-page", "ignored", "0", "--", "", ".app/tools/cloud")
+        self.assertEqual([r["name"] for r in nested["rows"]], [".app/tools/cloud/v1/"])
+        self.assertTrue(nested["folder"]["can_unignore"])
+
+        # Tracked and untracked views also support folder drill-down and search.
+        tracked_top = self.cli("file-page", "tracked", "0", "--", "")
+        self.assertEqual([r["name"] for r in tracked_top["rows"]], [".app/", ".config/"])
+        tracked_app = self.cli("file-page", "tracked", "0", "--", "", ".app")
+        self.assertEqual([r["name"] for r in tracked_app["rows"]], [".app/data/"])
+        tracked_search = self.cli("file-page", "tracked", "0", "--", "settings")
+        self.assertEqual([r["name"] for r in tracked_search["rows"]], [".app/data/settings.json"])
+
+        # Ignoring a partial folder keeps tracked files unignored and ignores untracked siblings.
+        self.write(".config/mix/keep.conf", "k")
+        self.write(".config/mix/nested/stay.conf", "s")
+        self.write(".config/mix/drop.conf", "d")
+        self.cli("add", ".config/mix/keep.conf", ".config/mix/nested/stay.conf")
+        untracked_mix = self.cli("file-page", "untracked", "0", "--", "", ".config/mix")
+        self.assertTrue(untracked_mix["folder"]["partial"])
+        self.assertTrue(untracked_mix["folder"]["can_ignore"])
+        self.cli("ignore", ".config/mix")
+        self.assertNotIn(".config/mix/drop.conf", [r["name"] for r in self.cli("untracked")])
+        self.assertIn(".config/mix/drop.conf", [r["name"] for r in self.cli("ignored")])
+        gi = (self.home / ".gitignore").read_text()
+        self.assertIn("/.config/mix/*", gi)
+        self.assertIn("!/.config/mix/keep.conf", gi)
+        self.assertIn("!/.config/mix/nested/stay.conf", gi)
+        # Unignoring the partial folder removes the wildcard and redundant negations.
+        self.cli("unignore", ".config/mix")
+        self.assertIn(".config/mix/drop.conf", [r["name"] for r in self.cli("untracked")])
+        gi = (self.home / ".gitignore").read_text()
+        self.assertNotIn("/.config/mix/*", gi)
+        self.assertNotIn("!/.config/mix/keep.conf", gi)
+
+        top = self.cli("file-page", "ignored", "0", "--", "")
+        self.assertEqual(
+            [r["name"] for r in top["rows"]],
+            [".app/", ".config/", ".ssh/", ".root.log"],
+        )
+        by_name = {r["name"]: r for r in top["rows"]}
+        self.assertTrue(by_name[".app/"]["partial"])
+        self.assertTrue(by_name[".ssh/"]["protected"])
+        self.assertFalse(by_name[".root.log"]["folder"])
+
+        # Drilling into a protected folder is refused.
+        self.cli("file-page", "ignored", "0", "--", "", ".ssh", fail=True)
+
+        # Container folder with only an ignored child file is marked partial so folder unignore isn't offered.
+        only_child = self.cli("file-page", "ignored", "0", "--", "", ".config/only-child")
+        self.assertTrue(only_child["folder"]["partial"])
+        self.assertEqual(only_child["folder"]["rule"], "")
+        self.assertEqual([r["name"] for r in only_child["rows"]], [".config/only-child/state.json"])
+
+        # Fully ignored folder (via /*) can be browsed and unignored as a whole.
+        whole = self.cli("file-page", "ignored", "0", "--", "", ".config/whole")
+        self.assertFalse(whole["folder"]["partial"])
+        self.assertIn("/.config/whole/*", whole["folder"]["rule"])
+        self.assertEqual(
+            [r["name"] for r in whole["rows"]],
+            [".config/whole/one.conf", ".config/whole/two.conf"],
+        )
+        self.cli("unignore", ".config/whole")
+        self.assertIn(".config/whole/one.conf", [r["name"] for r in self.cli("untracked")])
+        self.assertIn(".config/whole/two.conf", [r["name"] for r in self.cli("untracked")])
+
+        # Folder ignore re-excludes the folder cleanly.
+        self.cli("ignore", ".config/whole")
+        self.assertNotIn(".config/whole/one.conf", [r["name"] for r in self.cli("untracked")])
+        self.assertIn("/.config/whole/", (self.home / ".gitignore").read_text())
+
+        # Search prioritizes non-cache folder and file matches ahead of .cache/.
+        self.write(".cache/whole/thumb.png", "img")
+        self.write(".gitignore", (self.home / ".gitignore").read_text() + "/.cache/\n")
+        hits = self.cli("file-page", "ignored", "0", "--", "whole")["rows"]
+        self.assertEqual(hits[0]["name"], ".config/whole/")
+        self.assertTrue(hits[0]["folder"])
+        self.assertEqual(hits[-1]["name"], ".cache/whole/thumb.png")
+
+    def test_gitignore_tree_sorting_and_custom_comments(self):
+        self.write(".config/tool/keep.toml", "k")
+        self.write(".config/tool/skip.toml", "s")
+        self.write(".z-file", "z")
+        self.write(".a-folder/item", "a")
+        self.write(
+            ".gitignore",
+            "*.log\ntmp/\n/Work/\n/Desktop/\n/.z-file\n"
+            "/.agents/skills/superwhisper\n/.agents/skills/omarchy-*\n"
+            "/.agents/skills/omarchy\n/.agents/skills/dotfiles\n"
+            "!/.config/tool/keep.toml\n/.config/tool/*\n/.a-folder/\n",
+        )
+        self.write(".config/demo.conf", "d")
+        self.cli("ignore", ".config/demo.conf")
+        text = (self.home / ".gitignore").read_text()
+        self.assertEqual(
+            text,
+            "# Global\n"
+            "tmp/\n"
+            "*.log\n"
+            "\n"
+            "# Home\n"
+            "/Desktop/\n"
+            "/Work/\n"
+            "\n"
+            "# Dotfiles\n"
+            "/.a-folder/\n"
+            "/.agents/skills/dotfiles\n"
+            "/.agents/skills/omarchy\n"
+            "/.agents/skills/omarchy-*\n"
+            "/.agents/skills/superwhisper\n"
+            "/.config/tool/*\n"
+            "!/.config/tool/keep.toml\n"
+            "/.config/demo.conf\n"
+            "/.z-file\n",
+        )
+        # Negation still wins after sorting.
+        self.assertIn(".config/tool/keep.toml", [r["name"] for r in self.cli("untracked")])
+        self.assertIn(".config/tool/skip.toml", [r["name"] for r in self.cli("ignored")])
+
+        # Intent-to-add files can be checkpointed directly via checkpoint-files.
+        self.write(".config/intent.conf", "intent\n")
+        self.cmd(
+            "git",
+            "--git-dir=" + str(self.repo),
+            "--work-tree=" + str(self.home),
+            "add",
+            "-N",
+            "--",
+            ".config/intent.conf",
+        )
+        self.assertEqual(self.cli("status")["files"][0], {"name": ".config/intent.conf", "code": " A"})
+        self.cli("checkpoint-files", "--", "Add intent file", ".config/intent.conf")
+        self.assertIn(".config/intent.conf", [r["name"] for r in self.cli("tracked")])
+
+        # Custom comments are preserved without rewriting manual sections.
+        custom = "# My custom notes\n/.z-file\n"
+        self.write(".gitignore", custom)
+        self.write(".extra", "e")
+        self.cli("ignore", ".extra")
+        self.assertIn("# My custom notes\n", (self.home / ".gitignore").read_text())
+
+    def test_prepare_cleans_default_exclude_boilerplate(self):
+        exclude = self.repo / "info/exclude"
+        exclude.write_text(
+            "# git ls-files --others --exclude-from=.git/info/exclude\n"
+            "# Lines that start with '#' are comments.\n"
+            "# For a project mostly in C, the following would be a good set of\n"
+            "# *.[oa]\n"
+            "/.custom-local\n"
+        )
+        self.py("import repository; repository.Repo().prepare()")
+        text = exclude.read_text()
+        self.assertNotIn("mostly in C", text)
+        self.assertIn("git ls-files --others --exclude-from=.git/info/exclude", text)
+        self.assertIn("/.custom-local", text)
+        self.assertIn("/.config/dotfiles/local.toml", text)
 
     def test_nested_unignore_keeps_siblings_ignored(self):
         self.write(".gitignore", "/.config/cache/\n")
@@ -407,6 +648,40 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         self.cli("sync", "--yes", fail=True)
         self.assertEqual((self.home / ".config/foo").read_text(), "desktop")
         self.assertEqual(self.cli("status")["ahead"], 1)
+
+    def test_sync_dry_run_previews(self):
+        remote = self.base / "origin"
+        other = self.base / "laptop"
+        self.cmd("git", "init", "--bare", "-b", "main", remote)
+        self.cmd("git", "--git-dir", self.repo, "remote", "add", "origin", remote)
+        new_branch = self.cli("push", "--dry-run")
+        self.assertEqual(new_branch["action"], "push")
+        self.assertEqual(new_branch["branch"], "main")
+        self.assertEqual(new_branch["upstream"], "")
+        self.cli("push", "--yes")
+        self.assertEqual(self.cli("pull", "--dry-run")["action"], "noop")
+        self.assertEqual(self.cli("push", "--dry-run")["ahead"], 0)
+        self.write(".config/foo", "local-edit")
+        sync_preview = self.cli("sync", "--dry-run")
+        self.assertEqual(sync_preview["action"], "sync")
+        self.assertEqual(sync_preview["files"], [".config/foo"])
+        self.cli("commit", "local commit")
+        push_preview = self.cli("push", "--dry-run")
+        self.assertEqual(push_preview["action"], "push")
+        self.assertEqual(push_preview["ahead"], 1)
+        self.assertEqual(push_preview["upstream"], "origin/main")
+        self.cli("push", "--yes")
+        self.cmd("git", "clone", remote, other)
+        (other / ".config/foo").write_text("incoming")
+        self.cmd("git", "-C", other, "commit", "-am", "incoming")
+        self.cmd("git", "-C", other, "push")
+        pull_preview = self.cli("pull", "--dry-run")
+        self.assertEqual(pull_preview["action"], "pull")
+        self.assertEqual(pull_preview["files"], [".config/foo"])
+        self.assertEqual((self.home / ".config/foo").read_text(), "local-edit")
+        self.cli("push", "--dry-run", fail=True)
+        self.cli("pull", "--yes")
+        self.assertEqual((self.home / ".config/foo").read_text(), "incoming")
 
     def test_setup_menu_visible_and_selection_captured(self):
         gum = self.write(
@@ -625,6 +900,7 @@ assert c.profile() == "desktop"
         self.cli("discard", ".config/foo", "--dry-run")
         self.cli("settings", "checks", "30m", "--dry-run")
         self.assertFalse((self.home / ".config/dotfiles/local.toml").exists())
+        self.assertFalse((self.home / ".config/dotfiles/config.toml").exists())
         self.assertEqual(tomllib.loads((ROOT / "examples/config.toml").read_text())["version"], 1)
 
     def test_plain_text(self):
@@ -637,7 +913,9 @@ assert c.profile() == "desktop"
             view,
         )
         plugin = (ROOT / "Dotfiles.qml").read_text()
-        self.assertIn('tooltipText: translations.t("status." + root.indicator)', plugin)
+        self.assertIn('return translations.t("status." + root.indicator)', plugin)
+        self.assertIn('translations.t("status.dirtyBehind")', plugin)
+        self.assertIn('translations.t("status.conflict")', plugin)
         self.assertNotIn("bar.run(", view)
         self.assertNotIn("shell=True", (ROOT / "lib/common.py").read_text())
 
@@ -955,12 +1233,279 @@ else: raise AssertionError("shared a local URL")
 assert not c.SHARED.exists()
 """)
 
-    def test_no_background_fetch_without_local_consent(self):
-        self.write(".config/dotfiles/config.toml", '[sync]\ncheck_interval="15m"')
-        self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
+    def test_interval_and_reminders_stay_above_custom_launchers(self):
+        reminders = '# Local reminders\n[notifications]\nuncommitted_after = "2h"\n'
+        for initial in ("", reminders, (ROOT / "examples/config.toml").read_text()):
+            shared = self.write(".config/dotfiles/config.toml", initial)
+            self.py("""
+import launchers as l
+from common import SHARED, atomic
+for kind, entry in [
+    ("web", {"name": "Docs", "url": "https://example.org"}),
+    ("tui", {"name": "Stats", "command": "top"}),
+]:
+    atomic(SHARED, l.rewrite(SHARED, entry["name"], kind, entry))
+""")
+            self.cli("settings", "checks", "1h")
+            self.py("""
+import launchers as l
+from common import SHARED, atomic
+atomic(SHARED, l.rewrite(SHARED, "Docs", "web", {"name": "Docs", "url": "https://example.org/new"}))
+""")
+            self.cli("settings", "checks", "4h")
+            text = shared.read_text()
+            headers = [line for line in text.splitlines() if line.startswith("[")]
+            expected = ["[sync]", "[notifications]"] if initial else ["[sync]"]
+            self.assertEqual(
+                headers[headers.index("[sync]") :], expected + ["[[launchers.tui]]", "[[launchers.web]]"]
+            )
+            self.assertEqual(tomllib.loads(text)["sync"]["check_interval"], "4h")
+            if initial == reminders:
+                self.assertIn(reminders, text)
+
+    def test_shared_interval_and_overrides(self):
+        self.assertEqual(self.cli("info")["checks"], "30m")
+        local = self.write(".config/dotfiles/local.toml", '[machine]\nprofile="laptop"\n')
+        self.write(".config/dotfiles/profiles/laptop.toml", '[sync]\ncheck_interval="1h"')
+        self.assertEqual(self.cli("settings", "checks", "4h"), {"checks": "1h", "sharedChecks": "4h"})
+        shared = self.home / ".config/dotfiles/config.toml"
+        self.assertEqual(tomllib.loads(shared.read_text()), {"sync": {"check_interval": "4h"}})
+        self.assertNotIn("sync", tomllib.loads(local.read_text()))
+        local.write_text(local.read_text() + '[sync]\ncheck_interval="off"')
+        self.assertEqual(self.cli("settings")["checks"], "off")
+        self.assertEqual(self.cli("info")["sharedChecks"], "4h")
         self.cmd(CLI, "tick")
         self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
         self.assertTrue((self.home / ".local/state/dotfiles/status.json").exists())
+        shared.write_text('[sync]\ncheck_interval="1m"')
+        self.cli("validate", fail=True)
+
+    def notification_fixture(self):
+        self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
+        for program in ("omarchy", "omarchy-shell"):
+            stub = self.write(
+                "bin/" + program,
+                """#!/usr/bin/env python3
+import json, pathlib, sys
+with (pathlib.Path.home() / "messages").open("a") as f:
+    print(json.dumps(sys.argv[1:]), file=f)
+""",
+            )
+            stub.chmod(0o755)
+        self.env["PATH"] = str(stub.parent) + os.pathsep + self.env["PATH"]
+        remote = self.base / "origin"
+        self.cmd("git", "init", "--bare", "-b", "main", remote)
+        self.cmd("git", "--git-dir", self.repo, "remote", "add", "origin", remote)
+        self.cli("push", "--yes")
+        self.other = self.base / "other"
+        self.cmd("git", "clone", remote, self.other)
+        self.messages = self.write("messages", "")
+
+    def incoming_commit(self, content, path=".config/foo"):
+        (self.other / path).parent.mkdir(exist_ok=True, parents=True)
+        (self.other / path).write_text(content)
+        self.cmd("git", "-C", self.other, "add", "--", path)
+        self.cmd("git", "-C", self.other, "commit", "-m", "<img src='untrusted'>")
+        self.cmd("git", "-C", self.other, "push")
+
+    def alerts(self):
+        return [json.loads(line) for line in self.messages.read_text().splitlines()]
+
+    def test_pulled_interval_controls_next_tick(self):
+        self.notification_fixture()
+        self.incoming_commit('[sync]\ncheck_interval="off"\n', ".config/dotfiles/config.toml")
+        self.cli("pull", "--yes")
+        self.assertEqual(self.cli("info")["checks"], "off")
+        self.incoming_commit("another change")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.cli("status")["behind"], 0)
+        self.assertEqual(self.alerts(), [])
+        self.cli("settings", "checks", "30m")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.cli("status")["behind"], 1)
+        self.assertEqual(self.alerts()[-1][3], "Dotfiles update needs review")
+        self.assertEqual(
+            self.cli("status")["files"], [{"name": ".config/dotfiles/config.toml", "code": " M"}]
+        )
+
+    def test_local_only_and_unreachable_origin(self):
+        self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
+        self.cmd(CLI, "tick")
+        self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
+        self.notification_fixture()
+        self.incoming_commit("remote")
+        self.cli("fetch")
+        self.cmd("git", "--git-dir", self.repo, "remote", "set-url", "origin", self.base / "missing")
+        self.cmd(CLI, "tick")
+        self.assertTrue(self.cli("status")["error"])
+        self.assertEqual(self.alerts(), [])
+
+    def test_sticky_remote_changes_and_pull_cleanup(self):
+        self.notification_fixture()
+        self.incoming_commit("remote")
+        self.cmd(CLI, "tick")
+        self.cmd(CLI, "tick")
+        self.assertEqual(
+            self.alerts(),
+            [
+                [
+                    "notification",
+                    "send",
+                    "--sticky",
+                    "Dotfiles update available",
+                    "1 incoming commit. Ready to pull.",
+                    "--exec",
+                    "omarchy-shell",
+                    "dotfiles",
+                    "open",
+                ]
+            ],
+        )
+        f = self.write(".config/foo", "edit")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-2], ["notifications", "dismiss", "Dotfiles update available"])
+        self.assertIn("Review uncommitted changes", self.alerts()[-1][4])
+        self.cli("pull", "--yes", fail=True)
+        self.assertEqual(f.read_text(), "edit")
+        self.assertEqual(len(self.alerts()), 3)
+        f.write_text("one\n")
+        self.incoming_commit("next")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.cli("status")["behind"], 1)
+        self.cli("fetch")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-1][4], "2 incoming commits. Ready to pull.")
+        self.cli("pull", "--yes")
+        self.assertEqual(f.read_text(), "next")
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Dotfiles update available"])
+        self.assertNotIn(
+            "remote", json.loads((self.home / ".local/state/dotfiles/tick.json").read_text())
+        )
+
+    def test_divergence_and_unresolved_conflicts(self):
+        self.notification_fixture()
+        self.incoming_commit("remote")
+        f = self.write(".config/foo", "local")
+        self.cli("checkpoint", "local")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-1][4], "1 incoming commit. 1 local commit. Integrate manually.")
+        self.assertEqual(f.read_text(), "local")
+        self.assertFalse(self.cli("status")["conflict"])
+        self.cmd(
+            "git",
+            "--git-dir",
+            self.repo,
+            "--work-tree",
+            self.home,
+            "merge",
+            "--no-commit",
+            "origin/main",
+            fail=True,
+        )
+        self.assertTrue(self.cli("status")["conflict"])
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-1][3], "Dotfiles has unresolved conflicts")
+
+    def test_blocked_pull_and_notification_controls(self):
+        self.notification_fixture()
+        self.incoming_commit("remote", "existing")
+        local = self.write("existing", "local")
+        self.cli("settings", "checks", "off")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.cli("status")["behind"], 0)
+        self.cli("fetch")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts(), [])
+        config = self.write(".config/dotfiles/config.toml", "[notifications]\nremote_changes=false")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts(), [])
+        config.write_text("[notifications]\nremote_changes=true")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-1][3], "Dotfiles pull blocked")
+        self.assertEqual(local.read_text(), "local")
+        self.cli("settings", "checks", "off")
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Dotfiles pull blocked"])
+
+    def test_reminder_timing_and_delivery_retry(self):
+        self.notification_fixture()
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[notifications]\nuncommitted_after="1h"\nunpushed_after="30m"',
+        )
+        self.write(".config/foo", "checkpoint")
+        self.cli("checkpoint", "local")
+        self.write(".config/foo", "edit")
+        self.py("""
+import notifications as n
+from repository import Repo
+from unittest.mock import patch
+repo = Repo()
+with patch.object(n.time, "time", side_effect=[10000,11799,11800,13600,13601]), \
+     patch.object(repo, "fetch") as fetch:
+    for i in range(5):
+        n.tick(repo)
+        assert fetch.call_count == [1,1,2,3,3][i]
+""")
+        self.assertEqual(
+            [a[3] for a in self.alerts()],
+            ["Dotfiles has unpushed commits", "Dotfiles has uncommitted changes"],
+        )
+        for alert in self.alerts():
+            self.assertEqual(alert[:3], ["notification", "send", "--sticky"])
+            self.assertEqual(alert[-4:], ["--exec", "omarchy-shell", "dotfiles", "open"])
+        self.incoming_commit("new")
+        self.cli("fetch")
+        self.py("""
+import notifications as n
+from repository import Repo
+from unittest.mock import patch
+with patch.object(n, "run", side_effect=ValueError("offline")):
+    n.tick(Repo())
+""")
+        self.cmd(CLI, "tick")
+        self.assertEqual(self.alerts()[-1][3], "Dotfiles branches diverged")
+
+    def test_sticky_local_reminders_clear_independently_and_restart(self):
+        self.notification_fixture()
+        shared = self.write(
+            ".config/dotfiles/config.toml",
+            '[sync]\ncheck_interval="off"\n[notifications]\nuncommitted_after="1h"\nunpushed_after="1h"\n',
+        )
+        self.write(".config/foo", "one outgoing checkpoint")
+        self.cli("checkpoint", "local")
+        self.write(".config/foo", "pending edit")
+
+        def tick_at(*times):
+            self.py(f"""
+import notifications as n
+from repository import Repo
+from unittest.mock import patch
+for now in {times!r}:
+    with patch.object(n.time, "time", return_value=now):
+        n.tick(Repo())
+""")
+
+        tick_at(10000, 13599)
+        self.assertEqual(self.alerts(), [])
+        tick_at(13600, 14000)
+        self.assertEqual(len(self.alerts()), 2)
+        changes, commits = [a[3] for a in self.alerts()]
+        self.assertNotEqual(changes, commits)
+        self.cli("checkpoint", "another checkpoint")
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", changes])
+        tick_at(14100)
+        self.assertEqual(len(self.alerts()), 3)
+        self.cli("push", "--yes")
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", commits])
+        self.write(".config/foo", "new edits")
+        tick_at(15000, 18599)
+        self.assertEqual(len(self.alerts()), 4)
+        tick_at(18600)
+        self.assertEqual(self.alerts()[-1], self.alerts()[0])
+        shared.write_text('[sync]\ncheck_interval="off"\n[notifications]\nuncommitted_after="off"\n')
+        tick_at(18700, 18800)
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", changes])
+        self.assertEqual(len(self.alerts()), 6)
 
     def test_setup_tasks_merge_profiles_and_local(self):
         self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["shared-task"]\n')

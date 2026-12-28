@@ -12,7 +12,7 @@ EntryList {
   readonly property var intervals: ["off","30m","1h","4h"]
   readonly property string currentModel: panel.info.model || ""
   function intervalLabel() {
-    const key=panel.info.checks || "off"
+    const key=panel.info.checks || "30m"
     return intervals.includes(key) ? panel.t(key) : key
   }
   function label(name) {
@@ -32,7 +32,7 @@ EntryList {
     if (group === "models")
       return Object.keys(panel.models).map(name => ({key:"chooseModel",name,title:panel.models[name],checked:name===currentModel}))
     if (group === "checks")
-      return intervals.map(name=>({key:"interval",name,title:panel.t(name),checked:name===panel.info.checks}))
+      return intervals.map(name=>({key:"interval",name,title:panel.t(name),checked:name===panel.info.sharedChecks}))
     if (group === "editProfile")
       return profiles.filter(p => p !== "shared").map(name => ({key:"edit",name,title:label(name)}))
     const result = [
@@ -67,7 +67,9 @@ EntryList {
       width: parent.width
       wrapMode: Text.Wrap
       elide: Text.ElideNone
-      text: settings.group==="checks" || settings.group==="models" ? settings.panel.t("help."+settings.group) :
+      text: settings.group==="checks" && settings.panel.info.checks!==settings.panel.info.sharedChecks ?
+            settings.panel.t("help.checksOverride").arg(settings.intervalLabel()) :
+            settings.group==="checks" || settings.group==="models" ? settings.panel.t("help."+settings.group) :
             settings.active === "shared" ? settings.panel.t("sharedLayers") :
             settings.panel.t("layers").arg(settings.label(settings.active))
       opacity: 0.75

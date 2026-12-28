@@ -27,7 +27,8 @@ Item {
   readonly property bool modal: !!pending || composing
   readonly property bool busy: worker.running
   readonly property string query: searching ? search.text.toLowerCase() : ""
-  readonly property bool paged: tab===0 && sub>=2
+  readonly property bool paged: tab===0 && sub>=1
+  readonly property bool browsingFolder: browsing && tab===0 && sub>=1 && !!folder
   readonly property var filtered: paged ? entries : filterRows(entries)
   readonly property var scopes: s.profile && s.profile !== "shared" ? ["shared",s.profile,"local"] : ["shared","local"]
   property int tab: 0
@@ -38,6 +39,9 @@ Item {
   property var item: null
   property var pending: null
   property string scope: "shared"
+  property string folder: ""
+  property var folderInfo: ({})
+  property bool stepUpAfterAction: false
   property int offset: 0
   property bool more: false
   property var models: ({})
@@ -61,13 +65,21 @@ Item {
   function actionLabel(key) {
     if (key === "confirm" && composing) return t("newCheckpoint")
     if (key === "confirm" && pending?.terminal) return t("apply")
+    if (key === "ignore-folder") return t(folderInfo.partial ? "ignoreUntrackedFolder" : "ignoreFolder")
+    if (key === "unignore-folder") return t("unignoreFolder")
     return t(key)
   }
 
   function t(k) { return strings.t(k) }
   function count(k,n) { return strings.tn(k,n).arg(Commons.I18n.formatNumber(n)) }
   function date(sec) { return new Date(sec*1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale),"MMM d  HH:mm") }
-  function displayName(r) { return r.label ? t(r.label) : String(r.name || "").replace(/^launcher:/,"") }
+  function displayName(r) {
+    if (r.label) return t(r.label)
+    const raw = String(r.name || "").replace(/^launcher:/,"")
+    if (browsingFolder && !query && raw.startsWith(folder+"/"))
+      return raw.slice(folder.length+1)
+    return raw
+  }
   function appType(r) { return r.app_type ? t("app."+r.app_type) : "" }
   function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : "" }
   function filterRows(rows) {
@@ -76,8 +88,8 @@ Item {
   }
   function resetPanel() { switchTab(0) }
   function switchTab(n, filter=0) {
-    helpOpen=false; item=null; pending=null; composing=false
-    offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
+    helpOpen=false; item=null; pending=null; composing=false; stepUpAfterAction=false
+    folder=""; folderInfo=({}); offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
     settings.group=""; search.text=""; entries=[]; sub=filter
     tab=(n+tabs.length)%tabs.length
     searchDelay.stop()
@@ -99,7 +111,20 @@ Item {
   }
   function loadPage(start) {
     offset=start; more=false; entries=[]; actionFocus=-1
-    ask("page",["file-page",filters[sub],String(offset),"--",query])
+    const args=["file-page",filters[sub],String(offset),"--",query]
+    if (sub>=1 && folder) args.push(folder)
+    ask("page",args)
+  }
+  function openFolder(path) {
+    folder=String(path || "").replace(/\/+$/,"")
+    searching=false; search.text=""; searchDelay.stop()
+    selected=[]; offset=0; actionFocus=-1
+    loadPage(0)
+  }
+  function parentFolder() {
+    if (!folder) return
+    const idx=folder.lastIndexOf("/")
+    openFolder(idx>=0 ? folder.slice(0,idx) : "")
   }
   Timer {
     id: searchDelay
@@ -110,7 +135,7 @@ Item {
     if (busy) { queued=[kind,args]; return }
     if (kind==="ignore") return
     request=kind; problem=""
-    host.fetching=args[0]==="fetch" || args[1]==="checkpoint-push"
+    host.fetching=["fetch","push","pull"].includes(args[0]) || args[1]==="push" || args[1]==="pull" || args[1]==="checkpoint-push"
     worker.command=[host.executable,"--json"].concat(args)
     worker.running=true
   }
@@ -125,6 +150,7 @@ Item {
       }
       if (request==="page") {
         if (searchDelay.running) return
+        folderInfo=data.folder || ({})
         if (!data.rows.length && offset && !data.more) { loadPage(0); return }
         more=data.more; entries=data.rows; list.currentIndex=0; list.positionViewAtBeginning()
       } else if (request==="models") {
@@ -132,8 +158,31 @@ Item {
       } else if (request==="info") {
         info=data
         if (settings.group==="profiles") settings.show("profiles")
-      }
-      else if (request==="list") entries=data
+      } else if (request==="preview") {
+        if (data.action==="noop") {
+          detail=t("upToDate").arg(data.status?.upstream || "origin")
+          actionFocus=0
+          host.refresh()
+        } else if (data.action==="push") {
+          if (!data.ahead && data.upstream) {
+            detail=t("upToDate").arg(data.upstream)
+            actionFocus=0
+            host.refresh()
+          } else {
+            const description=data.upstream ?
+              strings.tn("confirmPush",data.ahead).arg(Commons.I18n.formatNumber(data.ahead),data.branch,data.upstream) :
+              t("confirmPushNewBranch").arg(data.branch)
+            pending={args:["--yes","push"],description}
+            actionFocus=0
+          }
+        } else if (data.action==="pull") {
+          pending={args:["--yes","pull"],description:t("confirmPull").arg(data.branch,data.files.join("\n"))}
+          actionFocus=0
+        } else if (data.action==="restore") {
+          pending={args:["--yes","restore",data.oid],description:t("confirmRestore").arg(data.oid.slice(0,10),data.files.join("\n"))}
+          actionFocus=0
+        }
+      } else if (request==="list") entries=data
       else if (request==="show") {
         actionFocus=0
         if (typeof data==="string") detail=data || t("noDiff")
@@ -143,12 +192,17 @@ Item {
         else detail=JSON.stringify(data,null,2)
       } else {
         composing=false; item=null; selected=[]; actionFocus=-1
+        const stepUp=stepUpAfterAction
+        stepUpAfterAction=false
         if (data?.push_error) {
           problem=t("pushFailed").arg(data.id.slice(0,10))+"\n\n"+data.push_error
           host.refresh()
         } else if (data?.track_icon) {
           pending={args:["add","--",data.track_icon],description:t("stageIcon").arg(data.track_icon)}
           actionFocus=0
+        } else if (stepUp && folder) {
+          host.refresh()
+          Qt.callLater(page.parentFolder)
         } else Qt.callLater(page.refresh)
       }
     } catch(e) {
@@ -169,6 +223,7 @@ Item {
     else if (tab===3 && settings.group) settings.show("")
     else if (searching) { searching=false; search.text="" }
     else if (selected.length) selected=[]
+    else if (tab===0 && sub>=1 && folder) parentFolder()
     else host.close()
     actionFocus=-1
     forceActiveFocus()
@@ -178,11 +233,17 @@ Item {
     forceActiveFocus()
     if (tab===3) { settings.activate(r); return }
     if (r.key==="setup") { terminal(["setup"]); return }
+    if (tab===0 && sub>=1 && r.folder && !r.protected) { openFolder(r.name); return }
     item=r; scope="shared"
     actionFocus=actions.length>1 && actions[1]!=="remove" ? 1 : 0
   }
   function select(r) {
-    if (tab!==0 || !r?.name || r.name.endsWith("/")) return
+    if (tab!==0 || !r?.name) return
+    if (r.folder) {
+      if (sub===2 && !r.can_ignore) return
+      if (sub===3 && (r.partial || r.protected || !r.rule)) return
+      if (sub!==2 && sub!==3) return
+    }
     actionFocus=-1
     selected=selected.includes(r.name) ? selected.filter(p=>p!==r.name) : selected.concat(r.name)
   }
@@ -203,6 +264,7 @@ Item {
       } else if (pending) {
         if (pending.terminal) { terminal(pending.args); return }
         const args=pending.args
+        stepUpAfterAction=!!pending.stepUp
         pending=null; actionFocus=-1
         ask("done",args)
       }
@@ -210,12 +272,25 @@ Item {
     }
     if (a==="check") { ask("done",["fetch"]); return }
     if (a==="plan") { ask("show",["plan"]); return }
-    if (["push","pull","setup","apply"].includes(a)) { terminal([a]); return }
+    if (["push","pull"].includes(a)) { ask("preview",[a,"--dry-run"]); return }
+    if (["setup","apply"].includes(a)) { terminal([a]); return }
     if (a==="create") { terminal(["apps","create"]); return }
     if (["install","remove","repair"].includes(a)) { terminal(["apps",a==="repair"?"install":a,item.name]); return }
-    if (a==="restore") { terminal(["restore",item.id]); return }
+    if (a==="restore") { ask("preview",["restore",item.id,"--dry-run"]); return }
     if (a==="compare") { ask("show",["compare",item.id]); return }
     if (["diff","history","edit"].includes(a)) { ask(a==="edit"?"done":"show",[a,"--",item.name]); return }
+    if (a==="ignore-folder") {
+      const description=folderInfo.partial ? t("confirmIgnorePartial").arg(folder+"/") : "ignore -- "+folder+"/"
+      pending={args:["--yes","ignore","--",folder],description,stepUp:true}
+      actionFocus=0
+      return
+    }
+    if (a==="unignore-folder") {
+      const description=folderInfo.partial ? t("confirmUnignorePartial").arg(folder+"/") : "unignore -- "+folder+"/"
+      pending={args:["--yes","unignore","--",folder],description,stepUp:true}
+      actionFocus=0
+      return
+    }
     let args=[a,"--"].concat(item?[item.name]:selected)
     if (["keep","exclude","forget"].includes(a))
       args=["apps","remember",item.name,a==="keep"?"install":a==="exclude"?"remove":"forget",scope]
@@ -267,6 +342,7 @@ Item {
     else if (dx) switchTab(tab+dx)
     else if (dy) { actionFocus=-1; list.move(dy) }
     else if (k===Qt.Key_R) refresh()
+    else if (k===Qt.Key_Backspace && browsingFolder && !search.activeFocus) parentFolder()
     else if (k===Qt.Key_Space) select(list.current)
     else if (k===Qt.Key_D && tab===0 && list.current?.name) ask("show",["diff","--",list.current.name])
     else if (k===Qt.Key_Slash && tab!==3) beginSearch()
@@ -340,6 +416,23 @@ Item {
       }
       Keys.onReturnPressed: event => {event.accepted=true;page.forceActiveFocus()}
       Keys.onDownPressed: event => {event.accepted=true;page.forceActiveFocus()}
+    }
+    RowLayout {
+      visible: page.browsingFolder
+      Layout.fillWidth: true
+      spacing: Style.space(6)
+      ActionButton {
+        icon: page.actionIcons.back
+        label: page.t("parentFolder")
+        onClicked: page.parentFolder()
+      }
+      TipLabel {
+        Layout.fillWidth: true
+        text: "~/" + page.folder + "/"
+        elide: Text.ElideMiddle
+        font.bold: true
+        tip: truncated ? text : page.folderInfo.rule || ""
+      }
     }
     TipLabel {
       visible: page.browsing && page.tab===0 && page.ready && !!text

@@ -6,8 +6,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/braydonw/omarchy-dotfiles/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/braydonw/omarchy-dotfiles/actions/workflows/tests.yml)
 [![License](https://img.shields.io/github/license/braydonw/omarchy-dotfiles?style=flat-square&color=64748b)](LICENSE)
 
-Review changes, save Git checkpoints, and manage apps from the Omarchy bar.
-Share settings across machines while keeping hardware choices local.
+Review changes, save Git checkpoints, and manage apps from the Omarchy bar. Share settings across machines while keeping hardware choices local.
 
 <p align="center">
   <img src="docs/screenshots/files.png" width="556" alt="Files showing four changed files and one outgoing commit">
@@ -19,21 +18,17 @@ Share settings across machines while keeping hardware choices local.
 - [Switch profiles](#shared-settings-and-profiles) to customize each machine.
 - [Use the CLI](#cli) to preview changes or export status as JSON.
 
-Dotfiles uses a bare Git repository with `$HOME` as its work tree.
-The plugin lives in a separate checkout. Your files and profiles stay in
-your own repository.
+Dotfiles uses a bare Git repository with `$HOME` as its work tree. The plugin lives in a separate checkout. Your files and profiles stay in your own repository.
 
 ## Install
 
-Tested on Omarchy 4.6.3. You'll need Python 3.11 or newer, Git, gum, and systemd
-user services. GitHub setup uses the `gh` CLI. Review the plugin before enabling it.
+Tested on Omarchy 4.6.3. You'll need Python 3.11 or newer, Git, gum, and systemd user services. GitHub setup uses the `gh` CLI. Review the plugin before enabling it.
 
 ```sh
 omarchy plugin add https://github.com/braydonw/omarchy-dotfiles.git --enable
 ```
 
-Choose a bar position, click the Dotfiles icon, and select **Connect a repository**.
-You can also start the setup wizard from a terminal:
+Choose a bar position, click the Dotfiles icon, and select **Connect a repository**. You can also start the setup wizard from a terminal:
 
 ```sh
 ~/.config/omarchy/plugins/dotfiles/bin/dotfiles setup
@@ -42,8 +37,7 @@ You can also start the setup wizard from a terminal:
 <details>
 <summary>Develop from a local checkout</summary>
 
-If you cloned the plugin into `~/Work/omarchy-dotfiles`, skip `plugin add`
-and link that checkout into the user plugins directory:
+If you cloned the plugin into `~/Work/omarchy-dotfiles`, skip `plugin add` and link that checkout into the user plugins directory:
 
 ```sh
 ln -s "$HOME/Work/omarchy-dotfiles" "$HOME/.config/omarchy/plugins/dotfiles"
@@ -56,63 +50,25 @@ Then run the setup wizard above.
 
 ### First setup
 
-The wizard can adopt `~/.dotfiles`, connect another bare repo, create a
-local one, browse your GitHub repositories, or create a private GitHub repo.
-For **HTTPS · GitHub CLI** and **SSH · Bitwarden**, the repository picker
-uses your existing GitHub CLI session or offers browser sign-in. If `gh` is
-missing, the wizard offers to install it. GitHub CLI manages the credentials.
-If no credential store is available, `gh` can fall back to a plaintext file.
-Check the storage location with `gh auth status`. If your Git name or email
-is missing after checkout, the wizard offers to set it for this repository.
+The wizard can adopt `~/.dotfiles`, connect another bare repo, create a local one, browse your GitHub repositories, or create a private GitHub repo. For **HTTPS · GitHub CLI** and **SSH · Bitwarden**, the repository picker uses your existing GitHub CLI session or offers browser sign-in. If `gh` is missing, the wizard offers to install it. GitHub CLI manages the credentials. If no credential store is available, `gh` can fall back to a plaintext file. Check the storage location with `gh auth status`. If your Git name or email is missing after checkout, the wizard offers to set it for this repository.
 
-For **SSH · Bitwarden**, sign in to Bitwarden Desktop, unlock your vault, and
-turn on **Settings → App settings → Enable SSH agent**. Keep the app running.
-Return to the wizard and press Enter to retry, or press `H` for GitHub CLI
-over HTTPS. The SSH check looks for a key at `~/.bitwarden-ssh-agent.sock`.
-GitHub must also recognize your public key. The SSH agent works without
-the Bitwarden CLI.
+For **SSH · Bitwarden**, sign in to Bitwarden Desktop, unlock your vault, and turn on **Settings → App settings → Enable SSH agent**. Keep the app running. Return to the wizard and press Enter to retry, or press `H` for GitHub CLI over HTTPS. The SSH check looks for a key at `~/.bitwarden-ssh-agent.sock`. GitHub must also recognize your public key. The SSH agent works without the Bitwarden CLI.
 
-For **HTTPS · Fine-grained token**, enter an existing `owner/repo`.
-The wizard can open [GitHub's fine-grained token settings](https://github.com/settings/personal-access-tokens).
-Limit access to that repository and grant **Contents: Read and write** for
-sync. Enter the token only at Git's password prompt. Git uses `libsecret`
-and your desktop keyring, with the repository path included in the lookup.
-This option and **Manual Git URL** skip the picker. Manual URLs use your
-existing Git credentials.
+For **HTTPS · Fine-grained token**, enter an existing `owner/repo`. The wizard can open [GitHub's fine-grained token settings](https://github.com/settings/personal-access-tokens). Limit access to that repository and grant **Contents: Read and write** for sync. Enter the token only at Git's password prompt. Git uses `libsecret` and your desktop keyring, with the repository path included in the lookup. This option and **Manual Git URL** skip the picker. Manual URLs use your existing Git credentials.
 
-Only clone dotfiles you trust. They may include shell startup files, executable
-bar widgets, and bindings. Review the listed paths before restoring. Files that
-would be replaced are copied under `~/.local/state/dotfiles/backups/`.
-Existing repos with an index keep their work tree. The wizard skips nested
-repositories and protected credential paths during a fresh checkout.
+Only clone dotfiles you trust. They may include shell startup files, executable bar widgets, and bindings. Review the listed paths before restoring. Files that would be replaced are copied under `~/.local/state/dotfiles/backups/`. Existing repos with an index keep their work tree. The wizard skips nested repositories and protected credential paths during a fresh checkout.
 
-Choose a machine profile and review the setup plan. You can select individual
-operations and rerun `dotfiles apply` later. New configs are created from
-`examples/`; explicitly track them through Files or `dotfiles add`. The CLI
-and agent skill are symlinked from the plugin checkout. Open a new shell for
-the optional Bash `df` shorthand. `df -h` still invokes the system utility.
+Choose a machine profile and review the setup plan. You can select individual operations and rerun `dotfiles apply` later. New configs are created from `examples/`; explicitly track them through Files or `dotfiles add`. The CLI and agent skill are symlinked from the plugin checkout. Open a new shell for the optional Bash `df` shorthand. `df -h` still invokes the system utility. Installing the user timer enables [background checks](#updates-and-privacy) according to your configuration. The default fetch interval is 30 minutes.
 
 ### Resuming an interrupted install
 
-Once you've selected a profile, `dotfiles apply` reviews what remains.
-If a package installer fails during interactive setup or apply, you can retry,
-skip it once, ignore it on this machine, or stop. `--yes` and `--json` stop on
-failure. Use `dotfiles apps remember NAME forget local` to clear a local override.
+Once you've selected a profile, `dotfiles apply` reviews what remains. If a package installer fails during interactive setup or apply, you can retry, skip it once, ignore it on this machine, or stop. `--yes` and `--json` stop on failure. Use `dotfiles apps remember NAME forget local` to clear a local override.
 
-If `apps.install` includes `bitwarden-cli` and Arch requires a conflicting
-Node.js LTS package, Dotfiles offers Bitwarden's standalone `bw` through
-mise. It leaves system Node.js and your development tools in place. The local
-mise setting lives in `~/.config/mise/conf.d/dotfiles-bitwarden.toml`.
-Check it with `mise which bw` and update it with `mise up bitwarden`.
-Existing Arch installations still count as installed. Explicit `apps.packages`
-and `apps.aur` entries keep their requested source.
+If `apps.install` includes `bitwarden-cli` and Arch requires a conflicting Node.js LTS package, Dotfiles offers Bitwarden's standalone `bw` through mise. It leaves system Node.js and your development tools in place. The local mise setting lives in `~/.config/mise/conf.d/dotfiles-bitwarden.toml`. Check it with `mise which bw` and update it with `mise up bitwarden`. Existing Arch installations still count as installed. Explicit `apps.packages` and `apps.aur` entries keep their requested source.
 
 ## Panel
 
-Click the icon or press **Super + Ctrl + G** after applying the sample binding.
-If another action owns that shortcut, edit `[[keybindings.add]]` first.
-Hover over an action icon to see its name. Press **Tab** to highlight an
-action and see the same name at the bottom of the panel.
+Click the icon or press **Super + Ctrl + G** after applying the sample binding. If another action owns that shortcut, edit `[[keybindings.add]]` first. Hover over an action icon to see its name. Press **Tab** to highlight an action and see the same name at the bottom of the panel.
 
 | Keys | Action |
 | --- | --- |
@@ -122,9 +78,9 @@ action and see the same name at the bottom of the panel.
 | Tab / Shift + Tab | Cycle footer actions |
 | Space or Ctrl + click | Select multiple files |
 | `/`, `D`, `R` | Search, show a diff, or refresh |
-| `C` | Open checkpoint review from Changes |
+| `C` | Open checkpoint review from Changed |
 | `A` | Select or deselect all changes during checkpoint review |
-| `G` | Request an online message in Changes or checkpoint review |
+| `G` | Request an online message in Changed or checkpoint review |
 | `M` | Edit the message during review |
 | Ctrl + Enter | Create the reviewed checkpoint locally |
 | Ctrl + Shift + Enter | Create the checkpoint and push all outgoing commits |
@@ -134,63 +90,31 @@ action and see the same name at the bottom of the panel.
 
 <img src="docs/screenshots/help.png" width="556" alt="Apps help with app types and filter definitions">
 
-Press `?` in Files or Apps for filter definitions at the top of Help.
-Files help also explains the bar icons. **Refresh** checks local status.
-**Fetch** checks the remote without changing local files. Push, Pull, setup,
-restore, and app installs open a terminal for review and authentication.
-The combined sync command is available as `dotfiles sync` in the CLI.
+Press `?` in Files or Apps for filter definitions at the top of Help. Files help also explains the bar icons. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app installs open a terminal for review and authentication. The combined sync command is available as `dotfiles sync` in the CLI.
 
 ### Checkpoints
 
 <img src="docs/screenshots/checkpoint.png" width="556" alt="Reviewing two selected files before creating a checkpoint">
 
-**Files → Changes** opens by default. Press `C` to review changed files.
-Dotfiles uses your explicit selection first. Otherwise it selects staged
-files, or all changed tracked files if nothing is staged. A search limits
-automatic selection to matching files. Click a row or press Space to toggle
-it. Press `A` to select all changes, or clear the selection if all changes
-are selected. Unselected staged files stay staged. Finish partial staging
-in Git first.
+**Files → Changed** opens by default. Press `C` to review changed files. Dotfiles uses your explicit selection first. Otherwise it selects staged files, or all changed tracked files if nothing is staged. A search limits automatic selection to matching files. Click a row or press Space to toggle it. Press `A` to select all changes, or clear the selection if all changes are selected. Unselected staged files stay staged. Finish partial staging in Git first.
 
-Type a message or leave it blank for a local subject such as
-`Update Hyprland configuration`. Git records the date separately.
-**Create checkpoint** saves the selected files locally. **Create and push**
-checks `origin` first and stops if there are incoming changes.
-**Create and push** sends the new checkpoint and any earlier outgoing commits.
-If the push fails, the checkpoint stays local. Use **Push** to retry.
+Type a message or leave it blank for a local subject such as `Update Hyprland configuration`. Git records the date separately. **Create checkpoint** saves the selected files locally. **Create and push** checks `origin` first and stops if there are incoming changes. **Create and push** sends the new checkpoint and any earlier outgoing commits. If the push fails, the checkpoint stays local. Use **Push** to retry.
 
-The sparkle button or **G** sends the selected diff, including paths
-and deleted lines, to OpenCode for an editable subject. In Changes, **G**
-opens review and sends the selection immediately. To check the selection
-before sending it, press `C` first.
+The sparkle button or **G** sends the selected diff, including paths and deleted lines, to OpenCode for an editable subject. In Changed, **G** opens review and sends the selection immediately. To check the selection before sending it, press `C` first.
 
-**Settings → Commit message model** lists free OpenCode chat models.
-The default is `opencode/deepseek-v4.1-flash-free`. Overrides stay in
-`local.toml`. Dotfiles checks prices before each request and never switches
-models automatically. A rate limit shows the retry interval when available.
-You can still type a message or use the local summary.
+**Settings → Commit message model** lists free OpenCode chat models. The default is `opencode/deepseek-v4.1-flash-free`. Overrides stay in `local.toml`. Dotfiles checks prices before each request and never switches models automatically. A rate limit shows the retry interval when available. You can still type a message or use the local summary.
 
-Generation requires OpenCode v2 at `/usr/bin/opencode` and `bubblewrap`.
-The local OpenCode service supplies model metadata. A separate process
-receives the diff with no access to your home, saved credentials, or agent tools.
+Generation requires OpenCode v2 at `/usr/bin/opencode` and `bubblewrap`. The local OpenCode service supplies model metadata. A separate process receives the diff with no access to your home, saved credentials, or agent tools.
 
-Sensitive paths, suspected credentials, binary changes, and large diffs
-block generation. Filters can miss private information. Review your selection
-before sending it and see [OpenCode's model privacy terms](https://opencode.ai/docs/console/models/#privacy).
+Sensitive paths, suspected credentials, binary changes, and large diffs block generation. Filters can miss private information. Review your selection before sending it and see [OpenCode's model privacy terms](https://opencode.ai/docs/console/models/#privacy).
 
 <img src="docs/screenshots/history.png" width="556" alt="History showing checkpoint subjects and dates">
 
-Open a checkpoint in **History** to compare it with the latest commit or
-restore it. Restoring creates a new commit and keeps the existing history.
+Open a checkpoint in **History** to compare it with the latest commit or restore it. Restoring creates a new commit and keeps the existing history.
 
 ## CLI
 
-Paths are home-relative or absolute under `$HOME`. Filenames are passed as
-arguments, never interpolated into shell commands. Use `--` before a filename
-starting with a dash. `dotfiles help` lists the commands. Use `--json` for
-scripts, `--dry-run` for a read-only preview, and `--yes` only after review.
-The generic dry run reports the proposed command and current local state.
-`plan` and app installation dry runs give specific details.
+Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `dotfiles help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview, and `--yes` only after review. The generic dry run reports the proposed command and current local state. `plan` and app installation dry runs give specific details.
 
 ```sh
 dotfiles status
@@ -211,48 +135,19 @@ dotfiles fetch
 dotfiles sync "Laptop changes"
 ```
 
-`checkpoint` commits staged files and edits to tracked files. Use `--staged`
-for the staged set alone. Finish partially staged files manually. No command
-adds your whole home directory. `checkpoint-push -- MESSAGE FILE ...`
-combines a reviewed checkpoint with a push after confirmation.
+`checkpoint` commits staged files and edits to tracked files. Use `--staged` for the staged set alone. Finish partially staged files manually. No command adds your whole home directory. `checkpoint-push -- MESSAGE FILE ...` combines a reviewed checkpoint with a push after confirmation.
 
-**Tracked** covers the whole Git index. **Untracked** and **Ignored** list
-top-level dotfiles and files inside dotfolders in your home directory.
-These views skip Git metadata and Dotfiles' local state directory.
-Add a rule like `/.example-cache/` to `~/.gitignore` to exclude a folder
-from Untracked, or use rules for individual files.
-Each page shows up to 250 paths. Search checks every page. Use **Track**
-to stage new files. **Untrack** keeps a local copy. **Untrack and ignore**
-also updates `~/.gitignore`. **Unignore** can add exceptions for nested
-files while keeping siblings ignored.
+**Tracked** covers the whole Git index. **Untracked** and **Ignored** list top-level dotfiles and files inside dotfolders in your home directory. All four Files views sort folders first, then files, alphabetically. **Tracked**, **Untracked**, and **Ignored** share drill-down folder navigation: press Enter to open a folder, `Esc` or `Backspace` to move up, and use **Ignore folder** or **Unignore folder** on whole or partial folders. These views skip Git metadata and Dotfiles' local state directory. Add a rule like `/.example-cache/` to `~/.gitignore` to exclude a folder from Untracked, or ignore and unignore files and folders directly. When `~/.gitignore` uses only the managed `# Global`, `# Home`, and `# Dotfiles` headers (or no comments), Dotfiles keeps it sorted in folders-first tree order automatically while preserving `!` negations. Each page shows up to 250 entries. Search checks across folders and prioritizes non-cache matches in Ignored. Use **Track** to stage new files. **Untrack** keeps a local copy. **Untrack and ignore** also updates `~/.gitignore`. **Unignore** can add exceptions for nested files while keeping siblings ignored.
 
-Checkpoints are normal commits. Restoring requires a clean tree and creates a
-new commit, keeping later history. Package versions, secrets, other untracked
-files, and OS state are outside Git. Review `dotfiles plan` after a pull or
-restore to reconcile machine settings. Pull only fast-forwards. Diverged
-branches, conflicts, protected files, or incoming changes with local edits
-stop sync. For manual integration use `git --git-dir="$HOME/.dotfiles"
---work-tree="$HOME"` with the intended Git subcommand. Use `origin` and
-matching local and remote branch names.
+Checkpoints are normal commits. Restoring requires a clean tree and creates a new commit, keeping later history. Package versions, secrets, other untracked files, and OS state are outside Git. Review `dotfiles plan` after a pull or restore to reconcile machine settings. Pull only fast-forwards. Diverged branches, conflicts, protected files, or incoming changes with local edits stop sync. For manual integration use `git --git-dir="$HOME/.dotfiles" --work-tree="$HOME"` with the intended Git subcommand. Use `origin` and matching local and remote branch names.
 
 ## Shared settings and profiles
 
 <img src="docs/screenshots/settings.png" width="556" alt="Settings for the desktop profile, configuration files, commit message model, and remote checks">
 
-Select the profile in the header or open **Settings → Machine profile**.
-Desktop and Laptop add their respective overrides. Shared only skips the
-profile layer. Use **Preview changes** in Settings to review the plan before
-applying it. Under **Maintenance**, you can edit any profile or run setup.
-The hostname comes from the OS. You can omit `[repository].path` in
-`local.toml` when using `~/.dotfiles`.
+Select the profile in the header or open **Settings → Machine profile**. Desktop and Laptop add their respective overrides. Shared only skips the profile layer. Use **Preview changes** in Settings to review the plan before applying it. Under **Maintenance**, you can edit any profile or run setup. The hostname comes from the OS. You can omit `[repository].path` in `local.toml` when using `~/.dotfiles`.
 
-`~/.config/dotfiles/config.toml` defines the shared setup. Profiles manage
-apps, defaults, launchers, keybindings, plugins, and setup tasks.
-Layer `profiles/<profile>.toml` and then `local.toml` on
-top. Lists merge by item and the later action wins. A package removed in one
-profile can be installed in another. Keep the local file, plugin checkout,
-credentials, and caches out of Git. The wizard adds repository-local excludes
-for its integration files.
+`~/.config/dotfiles/config.toml` defines the shared setup. Profiles manage apps, defaults, launchers, keybindings, plugins, and setup tasks. Layer `profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item and the later action wins. A package removed in one profile can be installed in another. Keep the local file, plugin checkout, credentials, and caches out of Git. The wizard adds repository-local excludes for its integration files.
 
 ```toml
 version = 1
@@ -283,10 +178,7 @@ description = "Dotfiles"
 panel = "dotfiles"
 ```
 
-Bindings support `panel`, `launch`, `omarchy`, `webapp`, or `command`.
-Review executable config before applying it. Keybindings are written in a
-marked block in `~/.config/hypr/bindings.lua`. The CLI checks Hyprland after
-changes. Plugin URLs in `plugins.install` must be HTTPS GitHub URLs.
+Bindings support `panel`, `launch`, `omarchy`, `webapp`, or `command`. Review executable config before applying it. Keybindings are written in a marked block in `~/.config/hypr/bindings.lua`. The CLI checks Hyprland after changes. Plugin URLs in `plugins.install` must be HTTPS GitHub URLs.
 
 ```sh
 dotfiles validate
@@ -296,65 +188,32 @@ dotfiles apply
 dotfiles doctor
 ```
 
-`dotfiles doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`,
-and `hyprctl`), the upstream branch, Git conflicts, the last network error,
-tracked sensitive paths, and broken symlinks. It validates the active profile
-and its task files without changing files or running any tasks.
+`dotfiles doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, and broken symlinks. It validates the active profile and its task files without changing files or running any tasks.
 
-To share your bar layout, track `~/.config/omarchy/shell.json` in Files.
-Changes made in Omarchy appear in **Files → Changes**. Switching profiles
-leaves the layout alone. Widgets such as the battery indicator can hide when
-their hardware is absent. Keep Superwhisper preferences local because they
-include microphone choices and device counts.
+To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes made in Omarchy appear in **Files → Changed**. Switching profiles leaves the layout alone. Widgets such as the battery indicator can hide when their hardware is absent. Keep Superwhisper preferences local because they include microphone choices and device counts.
 
 ### Private setup tasks
 
-Profiles can declare machine-specific setup tasks. For example, add this to
-`profiles/desktop.toml`:
+Profiles can declare machine-specific setup tasks. For example, add this to `profiles/desktop.toml`:
 
 ```toml
 [setup]
 run = ["example"]
 ```
 
-Place an executable `~/.config/dotfiles/setup/example/install` for the task.
-An optional `packages` file beside `install` lists required Arch packages,
-one per line; list them under `apps.install` to install them. Dotfiles checks
-those packages before running the task. An optional `services` file lists
-system services, one `.service` unit per line. An inactive or disabled
-service puts the task back in the plan for review.
+Place an executable `~/.config/dotfiles/setup/example/install` for the task. An optional `packages` file beside `install` lists required Arch packages, one per line; list them under `apps.install` to install them. Dotfiles checks those packages before running the task. An optional `services` file lists system services, one `.service` unit per line. An inactive or disabled service puts the task back in the plan for review.
 
-Review and trust executable task files before running them. Scripts run as
-your normal user in the task directory and may request `sudo` in the terminal.
-`dotfiles plan` lists pending tasks without executing them. During reviewed
-setup, apply, or profile use, selected tasks run after packages. Review
-pending tasks in a terminal without `--yes`. After a successful run, Dotfiles
-saves a fingerprint under `~/.local/state/dotfiles/`. Changes to task files
-put the task back in the plan. Dotfiles rejects
-symlinks in the task directory. Tasks never run automatically on fetch,
-pull, restore, sync, or status.
+Review and trust executable task files before running them. Scripts run as your normal user in the task directory and may request `sudo` in the terminal. `dotfiles plan` lists pending tasks without executing them. During reviewed setup, apply, or profile use, selected tasks run after packages. Review pending tasks in a terminal without `--yes`. After a successful run, Dotfiles saves a fingerprint under `~/.local/state/dotfiles/`. Changes to task files put the task back in the plan. Dotfiles rejects symlinks in the task directory. Tasks never run automatically on fetch, pull, restore, sync, or status.
 
 ## Apps
 
 <img src="docs/screenshots/apps.png" width="556" alt="My apps showing saved preferences, types, and installation status">
 
-The pin marks a saved **Keep installed** or **Keep removed** preference.
-The last column shows the current installation state. Search for `managed`
-to see saved preferences in the current view. Search by type: Desktop,
-Web app, Terminal, CLI, System, or Other. Dotfiles reads package manifests
-and launcher metadata without executing launchers. AUR identifies the
-source separately. The CLI keeps the `launcher:` prefix for commands.
+The pin marks a saved **Keep installed** or **Keep removed** preference. The last column shows the current installation state. Search for `managed` to see saved preferences in the current view. Search by type: Desktop, Web app, Terminal, CLI, System, or Other. Dotfiles reads package manifests and launcher metadata without executing launchers. AUR identifies the source separately. The CLI keeps the `launcher:` prefix for commands.
 
-The default **My apps** filter corresponds to `dotfiles apps user`.
-**Built-in**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
+The default **My apps** filter corresponds to `dotfiles apps user`. **Built-in**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
 
-`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus
-the current region's launcher list. It also includes system packages. `catalog`
-uses the Omarchy installer routes. `user` covers extra explicitly installed
-packages, launchers, and detected optional tools. `all` combines them.
-Detection for multi-package installers and development environments is
-approximate. Foreign packages only receive an AUR badge with local evidence
-from yay or a recorded installation. No package inventory is sent online.
+`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. It also includes system packages. `catalog` uses the Omarchy installer routes. `user` covers extra explicitly installed packages, launchers, and detected optional tools. `all` combines them. Detection for multi-package installers and development environments is approximate. Foreign packages only receive an AUR badge with local evidence from yay or a recorded installation. No package inventory is sent online.
 
 ```sh
 dotfiles apps unmanaged
@@ -364,19 +223,11 @@ dotfiles apps remember 'launcher:Google Maps' remove shared
 dotfiles apps remember firefox forget desktop
 ```
 
-**Install** and **Uninstall** act on this machine now. **Applies to** selects
-where to save a preference for the next setup or apply. The resolver uses
-curated installers first, then repository packages, and finally an interactive
-AUR build. Check what installers do: Omarchy's terminal
-installer also switches the default. Removals use pacman's transaction prompt.
-Stock launchers can be restored individually.
+**Install** and **Uninstall** act on this machine now. **Applies to** selects where to save a preference for the next setup or apply. The resolver uses curated installers first, then repository packages, and finally an interactive AUR build. Check what installers do: Omarchy's terminal installer also switches the default. Removals use pacman's transaction prompt. Stock launchers can be restored individually.
 
 ### Custom launchers
 
-In **Apps**, select **Create launcher** to open the terminal wizard. For an
-existing launcher, open **My apps**, search for `custom`, and select **Keep
-installed**. Review the target and choose a scope. The panel offers to stage
-a captured PNG. Track the configuration file too if it's new.
+In **Apps**, select **Create launcher** to open the terminal wizard. For an existing launcher, open **My apps**, search for `custom`, and select **Keep installed**. Review the target and choose a scope. The panel offers to stage a captured PNG. Track the configuration file too if it's new.
 
 ```sh
 dotfiles apps create
@@ -402,50 +253,49 @@ style = "float"
 icon = "utilities-terminal"
 ```
 
-Use a theme icon name or a PNG file in `~/.config/dotfiles/icons/`. During
-creation you can supply a local PNG path. Leave the web icon blank to have
-Dotfiles try common favicon paths on the HTTPS origin, with a browser icon
-as fallback. This lookup only happens during creation, after confirmation
-or with `--yes`. Local preferences store PNGs in `~/.local/state/dotfiles/icons/`.
-Review URLs for private paths, tokens, or account details before sharing.
+Use a theme icon name or a PNG file in `~/.config/dotfiles/icons/`. During creation you can supply a local PNG path. Leave the web icon blank to have Dotfiles try common favicon paths on the HTTPS origin, with a browser icon as fallback. This lookup only happens during creation, after confirmation or with `--yes`. Local preferences store PNGs in `~/.local/state/dotfiles/icons/`. Review URLs for private paths, tokens, or account details before sharing.
 
-Definitions match by name. A profile or local definition replaces the whole
-entry. **Keep removed** saves `state = "remove"` and **Clear preference**
-clears the entry from the chosen scope. Preview and apply changes to recreate
-missing launchers, repair changed targets or icons, or remove shortcuts.
-Removing a shortcut leaves its icon and the underlying app in place.
+Definitions match by name. A profile or local definition replaces the whole entry. **Keep removed** saves `state = "remove"` and **Clear preference** clears the entry from the chosen scope. Preview and apply changes to recreate missing launchers, repair changed targets or icons, or remove shortcuts. Removing a shortcut leaves its icon and the underlying app in place.
 
-Dotfiles uses Omarchy's native installers to generate `.desktop` files.
-It supports simple HTTPS web apps and single executable names for terminal apps
-with `tile` or `float` windows. Install the terminal program separately.
-Launchers with extra actions, shell commands, or custom arguments require
-manual review. Dotfiles won't overwrite an unrecognized launcher.
+Keep `[sync]` and `[notifications]` together above the custom launchers. Dotfiles appends new and updated web and terminal launcher entries to the end of the file.
+
+Dotfiles uses Omarchy's native installers to generate `.desktop` files. It supports simple HTTPS web apps and single executable names for terminal apps with `tile` or `float` windows. Install the terminal program separately. Launchers with extra actions, shell commands, or custom arguments require manual review. Dotfiles won't overwrite an unrecognized launcher.
 
 ## Updates and privacy
 
-The optional user timer checks tracked files every two minutes. Set
-**Settings → Check remote for updates** to choose a fetch interval. Background
-network access defaults to off. `dotfiles settings checks 30m` opts this
-machine into periodic Git fetches from `origin`; `dotfiles settings checks off`
-disables them. Fetch never commits or deploys. Configure reminder intervals
-in `[notifications]` as shown in the example. Use `off` to suppress reminders.
-Notifications use fixed text and are sent once per pending state.
+The optional user timer checks local changes every two minutes and fetches `origin` when due. Repositories without `origin` get local checks only. Fetching never commits, pulls, pushes, or runs setup tasks.
 
-`dotfiles audit` compares the installed Omarchy defaults, routes, bindings, and
-shell layout with `omarchy-baseline.json`. Use `dotfiles audit save` after
-reviewing the changes. The bundled `dotfiles` agent skill covers maintenance.
-Update a published install with `omarchy plugin update dotfiles`. For a
-linked checkout, update the checkout itself and reload the shell plugins.
+**Settings → Check remote for updates** and `dotfiles settings checks 30m` edit `[sync].check_interval` in shared `~/.config/dotfiles/config.toml`. Choose `off`, `30m` (default), `1h`, or `4h`. The minimum interval is 15 minutes. Checkpoint and push the file to share the change. After a pull, the next timer tick reads it without Apply or a restart. A profile or local value overrides the shared choice. In `dotfiles settings --json`, `checks` is the effective interval and `sharedChecks` is the shared choice.
 
-Before uninstalling, disable `dotfiles.timer` with `systemctl --user
-disable --now dotfiles.timer`. Remove the integration symlinks and the
-managed binding and Bash source line. Keep the repo, local files, and backups.
+With checks off, manual Fetch, Pull, and Push still contact the remote. To keep fetching without remote alerts, set `remote_changes = false` under `[notifications]`.
+
+Setup copies the [example](examples/config.toml) only when the shared config is missing after checkout. The example sets `uncommitted_after = "24h"` and `unpushed_after = "4h"` under `[notifications]`. Setup preserves an existing file, including omitted keys. Edit **Settings → Shared settings** to change either delay using minutes (`30m`), hours (`4h`), days (`1d`), or `"off"`. A delay missing from all layers disables that reminder.
+
+Local reminders work with remote checks off. Each delay starts when the two-minute timer first observes the pending changes or outgoing commits on that machine. The timer resets the delay when it observes that condition has cleared.
+
+Click any alert to open Dotfiles. All alerts stay until clicked, dismissed, replaced, or cleared. Dismissing a remote alert silences the same pending update. A new remote tip, a change in commit counts, or a different pull state can replace it. A successful pull clears the alert. The timer only uses commit counts and fixed messages, keeping paths and commit text out of notifications.
+
+| Alert | When it appears |
+| --- | --- |
+| Dotfiles update available | A fast-forward is possible and incoming paths pass pull checks. |
+| Dotfiles update needs review | Tracked edits or staged changes block a fast-forward. |
+| Dotfiles branches diverged | Both branches have new commits. Integrate manually. |
+| Dotfiles has unresolved conflicts | Git already reports unresolved conflicts with incoming commits pending. |
+| Dotfiles pull blocked | The upstream is nonstandard or incoming paths fail safety checks. |
+| Dotfiles has uncommitted changes | Tracked changes remain for the configured delay. |
+| Dotfiles has unpushed commits | Local commits remain ahead for the configured delay. |
+
+Each local reminder appears once while its condition remains true. A checkpoint that leaves no tracked changes clears the first reminder. A push that leaves no outgoing commits clears the second. The next timer tick picks up work resolved outside Dotfiles or a reminder disabled in the configuration.
+
+Divergence alone does not establish a merge conflict. Pull checks again before making changes and only fast-forwards.
+
+`dotfiles audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `dotfiles audit save` after reviewing the changes. The bundled `dotfiles` agent skill covers maintenance. Update a published install with `omarchy plugin update dotfiles`. For a linked checkout, update the checkout itself and reload the shell plugins.
+
+Before uninstalling, disable `dotfiles.timer` with `systemctl --user disable --now dotfiles.timer`. Remove the integration symlinks and the managed binding and Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 
-The Python tests use temporary home directories and local Git repositories.
-Run the last two checks on an Omarchy desktop. The screenshots above use
-sample data.
+The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v
@@ -453,5 +303,4 @@ omarchy plugin validate .
 omarchy agent look plugin . --set preview=dirty
 ```
 
-See the [changelog](CHANGELOG.md) for release notes. Dotfiles is available
-under the [MIT license](LICENSE).
+See the [changelog](CHANGELOG.md) for release notes. Dotfiles is available under the [MIT license](LICENSE).

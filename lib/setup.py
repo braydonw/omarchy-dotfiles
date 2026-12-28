@@ -1,11 +1,9 @@
 """Interactive first run and desktop integration. No shell interpolation."""
 
-import json
 import os
 import re
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import configuration as cfg
@@ -15,11 +13,8 @@ from common import (
     LOCAL,
     ROOT,
     SHARED,
-    STATE,
     atomic,
     backup,
-    dump,
-    load,
     name,
     read,
     require,
@@ -332,16 +327,9 @@ def wizard(confirm, choose, recover=None):
     if repo.path != HOME / ".dotfiles":
         update(LOCAL, "repository", {"path": str(repo.path)})
     update(LOCAL, "machine", {"profile": which})
-    if "sync" not in load(LOCAL):
-        atomic(
-            LOCAL,
-            read(LOCAL).rstrip() + "\n\n[sync]\n"
-            "# How often to check the remote repository for updates.\n"
-            "# Local changes are checked every two minutes while the timer is enabled.\n"
-            "# Commits, pushes, and pulls always require manual action.\n",
-        )
-        update(LOCAL, "sync", {"check_interval": "off"})
-    if yes("Install the CLI, agent skill, and two-minute local status timer?"):
+    interval = cfg.check_interval(cfg.config())
+    remote = "remote checks off" if interval == "off" else f"fetch origin every {interval} if configured"
+    if yes(f"Install the CLI, agent skill, and two-minute status timer ({remote})?"):
         integrate()
     if not (HOME / ".secrets.env").exists() and yes("Create an empty private ~/.secrets.env?"):
         atomic(HOME / ".secrets.env", "# Machine-local secrets\n", 0o600)
@@ -357,45 +345,3 @@ def wizard(confirm, choose, recover=None):
         "Track config.toml and profiles through Files > Untracked. Review sensitive paths before syncing."
     )
     return cfg.apply(which, confirm, choose, recover)
-
-
-def tick(repo):
-    if not repo.exists() or not LOCAL.is_file():
-        return
-    path = STATE / "tick.json"
-    memo = json.loads(read(path, "{}"))
-    now = int(time.time())
-    # Background network access always needs machine-local opt-in.
-    interval = cfg.seconds(load(LOCAL).get("sync", {}).get("check_interval", "off"))
-    if interval and now - memo.get("attempt", 0) >= max(900, interval):
-        memo["attempt"] = now
-        try:
-            repo.fetch()
-        except (ValueError, subprocess.TimeoutExpired):
-            pass
-    s = repo.status()
-    settings = cfg.config().get("notifications", {})
-
-    def remind(key, condition, delay, body):
-        if not condition:
-            memo.pop(key, None)
-            return
-        saved = memo.setdefault(key, now)
-        if saved and now - saved >= delay:
-            run("omarchy", "notification", "send", "Dotfiles", body, check=False)
-            memo[key] = 0
-
-    remind(
-        "remote",
-        s["behind"] and interval and settings.get("remote_changes", True),
-        0,
-        "New commits are available. Open Dotfiles to review.",
-    )
-    for key, condition, msg in [
-        ("uncommitted", s["files"], "Local changes are waiting for review."),
-        ("unpushed", s["ahead"], "You have unpublished checkpoints."),
-    ]:
-        delay = cfg.seconds(settings.get(key + "_after", "off"))
-        remind(key, condition and delay, delay, msg)
-    dump(path, memo)
-    dump(STATE / "status.json", s)

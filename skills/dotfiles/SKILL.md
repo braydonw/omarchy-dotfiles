@@ -1,28 +1,86 @@
 ---
 name: dotfiles
-description: Maintain Dotfiles for Omarchy, audit Omarchy updates, review machine profiles, and manage personal dotfiles with the dotfiles CLI.
+description: Manage personal dotfiles, the ~/.dotfiles bare Git repository, machine profiles, Omarchy app preferences, setup tasks, and Omarchy update audits with the dotfiles CLI. Use when tracking, ignoring, diffing, checkpointing, syncing, or restoring home configs, switching profiles, managing apps, or auditing an Omarchy update.
 ---
 
-Use `dotfiles status --json`, `dotfiles doctor`, `dotfiles validate`, and `dotfiles plan --json` to establish the current state. The home directory is the work tree of a bare repo. Work in the separate plugin checkout for code changes. Resolve `~/.config/omarchy/plugins/dotfiles` before editing it. Load the Omarchy and plugin development skills when working on the desktop. Read the plugin's `AGENTS.md`. Preserve the previous timer state and remote check interval. Backups live in `~/.local/state/dotfiles/backups/`.
+# Dotfiles for Omarchy
+
+Dotfiles manages a bare Git repository (`~/.dotfiles` by default) with `$HOME` as its work tree. All file paths passed to `dotfiles` are relative to `$HOME` and work from any directory.
+
+## Orient first
+
+Run these read-only commands before making changes:
+
+```sh
+dotfiles status --json
+dotfiles doctor
+dotfiles validate
+dotfiles plan --json
+```
+
+- Shared configuration lives in `~/.config/dotfiles/`. Machine-local settings live in `~/.config/dotfiles/local.toml`, and local state and backups live in `~/.local/state/dotfiles/` (backups under `~/.local/state/dotfiles/backups/`).
+- Configuration merges shared, profile, and local layers in that order. Local settings win.
+- `dotfiles doctor` checks required commands, upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, and configuration validity without modifying files.
+
+## Safety rules
+
+- Never stage the whole home directory, force-push, or reset the `$HOME` work tree.
+- Never dump credential files, and keep secrets, backups, and machine identifiers out of public repos, screenshots, and reports.
+- Keep `local.toml`, `~/.local/state/dotfiles/`, and the plugin checkout outside the Git index.
+- Preview mutating commands with `--dry-run`. Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`).
+- Never run `dotfiles suggest` unless the user explicitly asks to send the selected diff to the free OpenCode model. Check `dotfiles models` for free choices. Model selection stays local.
+- Pulls are fast-forward only. On branch divergence, show both sides and agree on an integration plan first.
+- Preserve the existing user timer state and remote interval unless asked to change them. With the timer installed, local checks run every two minutes and `origin` is fetched every 30 minutes by default. Fetches never apply changes.
+- `dotfiles settings checks off|30m|1h|4h` writes `[sync].check_interval` in shared `config.toml`. Profile and local overrides win. Compare `checks` (effective) and `sharedChecks` in `dotfiles settings --json`. The timer reads pulled preferences on its next tick.
+- Sticky remote alerts open the panel. They distinguish safe fast-forwards, tracked edits, divergence, existing conflicts, and other pull blockers. Use `remote_changes = false` under `[notifications]` to silence remote alerts while keeping fetches.
+- Keep `[sync]` and `[notifications]` together above appended custom launchers. Setup copies the example only when the shared config is missing. Its sticky local reminders use `uncommitted_after = "24h"` and `unpushed_after = "4h"` under `[notifications]`. Each works independently of remote checks, clears when resolved, and can be disabled with `"off"`.
+- Track `~/.config/omarchy/shell.json` directly to share a bar layout; profile switches leave it untouched. Keep microphone preferences local.
+
+## CLI reference
+
+Common flags: `--json` (structured output), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), and `--yes` (noninteractive confirmation after review).
+
+### Files and history
+
+- `dotfiles files [changed|tracked|ignored|untracked] [folder]` (folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
+- `dotfiles diff [FILE]`
+- `dotfiles history [FILE]` and `dotfiles compare HASH [FILE]`
+- `dotfiles add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard PATH ...` (`ignore` and `unignore` accept whole or partial folders as well as files, and keep `~/.gitignore` tree-sorted under `# Global`, `# Home`, and `# Dotfiles` when no custom comments are present)
+- `dotfiles restore HASH [FILE ...]` (creates a new restore commit, preserving later history)
+
+### Checkpoints and sync
+
+- `dotfiles checkpoint [MESSAGE] [--staged]` (commits all tracked changes unless `--staged` is given)
+- `dotfiles checkpoint-files -- "Message" FILE ...` (commits only the reviewed subset; leave the subject blank for a local summary)
+- `dotfiles checkpoint-push -- "Message" FILE ...` (only when authorized to checkpoint and push all outgoing commits; if push fails, check local history before retrying)
+- `dotfiles fetch`, `dotfiles pull`, `dotfiles push`, and `dotfiles sync [MESSAGE]`
+
+### Profiles, apps, and settings
+
+- `dotfiles profile list`, `dotfiles plan [PROFILE]`, `dotfiles profile use NAME`, and `dotfiles apply`
+- `dotfiles apps [defaults|catalog|user|all|unmanaged]`
+- `dotfiles apps install|remove NAME` (immediate package operation)
+- `dotfiles apps remember NAME install|remove|ignore|forget [SCOPE]` (saved preference for future `setup` or `apply`; check scope before clearing)
+- `dotfiles apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]`
+- `dotfiles settings`, `dotfiles settings checks off|30m|1h|4h`, `dotfiles settings model ID`, and `dotfiles edit FILE`
+
+## Setup tasks
+
+- Profiles declare executable tasks under `[setup] run`, backed by an executable `~/.config/dotfiles/setup/NAME/install` script.
+- Optional `packages` and `services` files in the task directory list required Arch packages and system service units, one per line. Prefer `apps.install` for packages.
+- Review task files in a terminal before approving them. Scripts run as the normal user after package installs and may request `sudo`.
+- Dotfiles rejects symlinks in task directories and refuses `--yes` when setup tasks are pending.
+- Successful runs record a fingerprint under `~/.local/state/dotfiles/`. Changed task files, missing packages, and inactive or disabled services put the task back in the plan.
+- `plan`, `fetch`, `pull`, `restore`, `sync`, and `status` never execute task scripts.
 
 ## After an Omarchy update
 
-1. Run `dotfiles audit` and `omarchy version`. Compare the saved `~/.config/dotfiles/omarchy-baseline.json` with `omarchy pkg defaults`, the regional launcher list, `omarchy commands --json`, the shipped `config/omarchy/shell.json`, and `default/hypr/bindings/*.lua` under `$OMARCHY_PATH`. Check `omarchy menu keybindings --print` for conflicts.
-2. Review the package mapping in `lib/apps.py` against installed installer scripts, especially split packages, CLI agents, renamed commands, web apps, and native equivalents of custom widgets. Run `dotfiles apps unmanaged`. Distinguish bundled defaults, optional installers, dependencies, and changes the user explicitly requested in the shared config or a profile.
-3. Report added and removed defaults, replacements, conflicting overrides, changed setup steps, and cleanup candidates. Explain how each candidate is used before suggesting removal. Do not automatically drop packages, overwrite settings, or run scripts from downloaded config. Keep secrets and machine identifiers out of public code, screenshots, and reports.
-4. Make requested compatibility changes in the plugin. Test with `python -B -m unittest discover -s tests -v`, `omarchy plugin validate .`, and `omarchy agent look plugin .`. Check clean, dirty, offline, outgoing, and incoming states. Test profile plans and a disposable clone. Validate Hyprland changes with `hyprctl reload` and `hyprctl configerrors`.
-5. Only after review, use `dotfiles audit save` to advance the baseline. Ask before publishing, pushing, or running package transactions. Never force push or reset a home work tree.
+1. Run `dotfiles audit` and `omarchy version`. Compare `~/.config/dotfiles/omarchy-baseline.json` against `omarchy pkg defaults`, the regional launcher list, `omarchy commands --json`, the shipped `config/omarchy/shell.json`, and `default/hypr/bindings/*.lua` under `$OMARCHY_PATH`. Check `omarchy menu keybindings --print` for binding conflicts.
+2. Run `dotfiles apps unmanaged`. Separate bundled defaults, optional installers, dependencies, and packages the user explicitly configured in shared or profile settings.
+3. Report added and removed defaults, replacements, conflicting overrides, changed setup steps, and cleanup candidates. Explain how each candidate is used before suggesting removal. Do not automatically drop packages, overwrite settings, or run scripts from downloaded config.
+4. Validate Hyprland binding changes with `hyprctl reload` and `hyprctl configerrors`.
+5. Only after review, run `dotfiles audit save` to advance the baseline.
 
-## Day to day
+## Maintaining the plugin itself
 
-Untracked and Ignored discover top-level dotfiles and the contents of dotfolders in the home directory. Use `~/.gitignore` for folders or files that should stay out of Untracked. In checkpoint review, press `A` to select or deselect all changes and `G` to request an online message.
-
-Track `~/.config/omarchy/shell.json` directly to share a layout. Review bar edits in Files like any other Git change. Profile switches leave the layout alone. Keep microphone preferences local.
-
-Use `dotfiles files changed`, `dotfiles diff FILE`, `dotfiles history`, and `dotfiles compare HASH` for review. All paths are relative to home. Never dump credential files. Use `dotfiles add FILE` for specific new files. The CLI `checkpoint` includes tracked changes unless `--staged` is given. Use `dotfiles checkpoint-files -- "Message" FILE ...` for a reviewed subset. Leave the subject blank for a local summary. Never run `suggest` without an explicit request to send the selected diff to the free OpenCode model. Check `dotfiles models` for free choices. The selection stays local. Use `checkpoint-push` only when authorized to create a checkpoint and push all outgoing commits. If the push fails, check local history before retrying. Confirm destructive changes. For a branch divergence, show both sides and agree on an integration plan. Keep the local settings file and the plugin checkout outside the index.
-
-Files opens on Changes. Use History to compare and restore. In Apps, separate immediate package operations from preferences for the next setup or apply. Check the scope before clearing a preference. Settings → Machine profile controls which overrides follow shared settings. Local settings win. Use `dotfiles plan PROFILE` before switching, `systemctl --user status dotfiles.timer` for the local timer, and `dotfiles settings` for remote checks. Press `?` outside a text field for shortcuts. Files help includes the bar legend.
-
-Setup tasks use `[setup] run` in a profile and an executable `~/.config/dotfiles/setup/NAME/install`. Optional `packages` and `services` files list required Arch packages and system service units, one per line. Use `apps.install` to install the packages. Review the task files in a terminal before approving a task. Scripts run as the normal user after package installs and may request `sudo`. Dotfiles rejects symlinks in task directories and refuses `--yes` when tasks are pending. Successful runs record a fingerprint under `~/.local/state/dotfiles/`. Changed files, missing packages, and inactive or disabled services put the task back in the plan. Plans, fetch, pull, restore, sync, and status never run task scripts.
-
-`dotfiles doctor` checks required commands, upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, and configuration validity without changing files.
+If the task involves modifying the Dotfiles plugin rather than personal dotfiles, resolve `~/.config/omarchy/plugins/dotfiles`, work in the plugin checkout, read its `AGENTS.md`, and load the `omarchy` and `omarchy-make-plugin` skills. During an Omarchy update audit for the plugin, also review package mappings in `lib/apps.py` against installed installer scripts (split packages, CLI agents, renamed commands, web apps, and native equivalents of custom widgets) and run the verification suite in `AGENTS.md`.

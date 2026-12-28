@@ -21,7 +21,15 @@ key = "SUPER + CTRL + G"
 description = "Dotfiles"
 panel = "dotfiles"
 
+[sync]
+# Fetch origin without changing local files. Set to "off" to disable remote checks.
+check_interval = "30m"
+
 [notifications]
 remote_changes = true
+# Sticky local reminders use the status timer even when remote checks are off.
+# Set either delay to "off" to disable it, or use minutes, hours, or days.
 uncommitted_after = "24h"
 unpushed_after = "4h"
+
+# Dotfiles appends [[launchers.web]] and [[launchers.tui]] entries below.

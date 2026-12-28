@@ -10,14 +10,21 @@ EntryList {
     if (!panel.ready) return [{label:"setup", key:"setup", note:panel.t("setupHint")}]
     return changes ? panel.filterRows(panel.s.files) : panel.filtered
   }
-  emptyText: panel.query ? panel.t("noMatchingFiles") : !changes ?
-             panel.t(["","noTracked","noUntracked","noIgnored"][panel.sub] || "empty") :
+  emptyText: panel.query ? panel.t("noMatchingFiles") :
+             panel.folder ? panel.t("emptyFolder") :
+             !changes ? panel.t(["","noTracked","noUntracked","noIgnored"][panel.sub] || "empty") :
              panel.s.ahead || panel.s.behind || panel.s.error ? panel.t("noEdits") : "✓  " + panel.t("clean")
   actions: {
     if (!panel.ready) return ["setup"]
+    const hasSelectedDir = panel.selected.some(p => p.endsWith("/"))
     const result = panel.selected.length ?
-      [["commit","stage","unstage"],["untrack","untrack-ignore"],["add","ignore"],["unignore"]][panel.sub] || [] :
+      (panel.sub === 2 && hasSelectedDir ? ["ignore"] :
+      [["commit","stage","unstage"],["untrack","untrack-ignore"],["add","ignore"],["unignore"]][panel.sub] || []) :
       ["commit","push","pull","check"]
+    if (!panel.selected.length && panel.folder && !panel.query) {
+      if (panel.sub === 2 && panel.folderInfo.can_ignore) result.unshift("ignore-folder")
+      if (panel.sub === 3 && panel.folderInfo.can_unignore) result.unshift("unignore-folder")
+    }
     if (panel.offset) result.push("previous")
     if (panel.more) result.push("next")
     return result
@@ -29,7 +36,7 @@ EntryList {
   }
   function fileActions(r) {
     if (r.code === "untracked") return ["edit","add","ignore"]
-    if (r.code === "ignored") return ["unignore"]
+    if (r.code === "ignored") return r.protected ? [] : ["unignore"]
     if (r.code === "tracked") return ["edit","history","untrack","untrack-ignore"]
     return ["diff","edit",r.code[0] !== " " ? "unstage" : "stage","discard"]
   }

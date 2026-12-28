@@ -58,6 +58,10 @@ def seconds(s):
     return int(s[:-1]) * {"m": 60, "h": 3600, "d": 86400}[s[-1]]
 
 
+def check_interval(settings):
+    return settings.get("sync", {}).get("check_interval", "30m")
+
+
 def binding(entry):
     require(
         isinstance(entry, dict)
@@ -103,7 +107,9 @@ def merge(layers, local_layer=None):
                     require(type(val) is bool, "remote_changes must be true or false")
                     out[key] = val
                 elif section in ("sync", "notifications"):
-                    seconds(val)
+                    delay = seconds(val)
+                    if section == "sync":
+                        require(not delay or delay >= 900, "Minimum interval: 15m.")
                     out[key] = val
                 else:
                     require(

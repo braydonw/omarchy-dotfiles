@@ -9,6 +9,7 @@ function icons(rtl) {
   edit:"\u{F0CB6}", diff:"\u{F08AA}", history:"\u{F02DA}",
   "untrack-ignore":"\u{F06D1}", stage:"\u{F0412}", unstage:"\u{F0410}", discard:"\u{F103C}",
   add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
+  "ignore-folder":"\u{F06D1}", "unignore-folder":"\u{F06D0}",
   create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
   keep:"\u{F0931}", exclude:"\u{F073A}", forget:"\u{F0930}",
   plan:"\u{F06D0}", apply:"\u{F08A8}",

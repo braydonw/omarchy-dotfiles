@@ -67,7 +67,11 @@ Panel {
     bar: root.bar
     text: root.glyphs[root.indicator] || "󰘬"
     active: root.indicator === "error" || root.indicator === "diverged"
-    tooltipText: translations.t("status." + root.indicator)
+    tooltipText: {
+      if (!root.preview && root.summary.conflict) return translations.t("status.conflict")
+      if (root.indicator === "behind" && root.summary.files.length) return translations.t("status.dirtyBehind")
+      return translations.t("status." + root.indicator)
+    }
     onPressed: function(b) {
       if (b === Qt.MiddleButton) root.refresh()
       else root.toggle()

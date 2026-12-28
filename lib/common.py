@@ -116,7 +116,7 @@ def fmt(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def update(path, section, changes):
+def update(path, section, changes, *, insert_before=()):
     """Replace managed keys, removing overrides set to None. Preserve unrelated tables."""
     src = read(path)
     before = load(path)
@@ -125,8 +125,20 @@ def update(path, section, changes):
         lines[-1] += "\n"
     head = f"[{name(section)}]"
     start = next((i + 1 for i, s in enumerate(lines) if s.split("#")[0].strip() == head), None)
+    tail = []
     if start is None:
-        lines += ["\n", head + "\n"]
+        pos = next(
+            (i for i, s in enumerate(lines) if s.split("#")[0].strip() in insert_before), len(lines)
+        )
+        # Keep leading comments attached to the section that follows.
+        while pos < len(lines) and pos and lines[pos - 1].lstrip().startswith("#"):
+            pos -= 1
+        if pos < len(lines):
+            tail = ["\n", *lines[pos:]]
+            lines = lines[:pos]
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines.append(head + "\n")
         start = len(lines)
     for key, value in changes.items():
         end = next(
@@ -148,7 +160,7 @@ def update(path, section, changes):
         else:
             lines[pos:stop] = [f"{key} = {fmt(value)}\n"]
             before.setdefault(section, {})[key] = value
-    result = "".join(lines)
+    result = "".join(lines + tail)
     require(tomllib.loads(result) == before, f"Edit {path} manually to preserve its formatting.")
     atomic(path, result)
 

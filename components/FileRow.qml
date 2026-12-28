@@ -22,23 +22,42 @@ EntryRow {
   TipLabel {
     visible: !!text
     Layout.preferredWidth: Style.space(22)
-    color: row.panel.accent
-    font.bold: true
-    text: row.chosen && !row.checkbox ? "✓" : row.entry.code?.length === 2 ? row.entry.code.trim() : ""
-    tip: row.stateTip(row.entry.code)
+    color: row.entry.folder && !row.chosen ? row.panel.ink : row.panel.accent
+    opacity: row.entry.folder && !row.chosen ? 0.78 : 1
+    font.bold: !row.entry.folder || row.chosen
+    text: row.chosen && !row.checkbox ? "✓" :
+          row.entry.folder ? (row.entry.partial ? "\u{F0256}" : "\u{F024B}") :
+          row.entry.code?.length === 2 ? row.entry.code.trim() : ""
+    tip: {
+      if (!row.entry.folder) return row.stateTip(row.entry.code)
+      if (row.entry.protected) return row.panel.t("tip.protectedFolder")
+      if (row.entry.code === "tracked") return row.panel.t("tip.trackedFolder")
+      if (row.entry.code === "untracked") return row.panel.t(row.entry.partial ? "tip.partialUntrackedFolder" : "tip.untrackedFolder")
+      return row.panel.t(row.entry.partial ? "tip.partialFolder" : "tip.ignoredFolder")
+    }
   }
   TipLabel {
     Layout.fillWidth: true
     text: row.panel.displayName(row.entry)
     elide: Text.ElideMiddle
-    tip: row.entry.original ? row.entry.original + " → " + text : truncated ? text : ""
+    tip: row.entry.original ? row.entry.original + " → " + text :
+         (row.entry.name && text !== row.entry.name ? row.entry.name : truncated ? text : "")
   }
   TipLabel {
     visible: !!text
     Layout.maximumWidth: row.width * 0.4
     font.pixelSize: Style.font.bodySmall
     opacity: 0.72
-    text: row.entry.note || ""
+    text: {
+      if (row.entry.note) return row.entry.note
+      if (!row.entry.folder) return ""
+      if (row.entry.protected) return row.panel.t("protected")
+      if (!row.entry.count) return ""
+      if (row.entry.code === "tracked") return row.panel.count("trackedCount", row.entry.count)
+      if (row.entry.code === "untracked") return row.panel.count("untrackedCount", row.entry.count)
+      if (row.entry.partial) return row.panel.count("ignoredCount", row.entry.count)
+      return ""
+    }
     tip: truncated ? text : ""
   }
 }

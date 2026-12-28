@@ -14,10 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import apps
 import configuration as cfg
 import launchers
+import notifications
 import setup
 from common import (
     HOME,
-    LOCAL,
+    SHARED,
     STATE,
     dump,
     layer,
@@ -143,7 +144,7 @@ def main(o):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
         return apps.command(apps.lookup(apps.inventory(cfg.config()), args[1]), arg)
-    if o.dry_run and op not in READ:
+    if o.dry_run and op not in READ and op not in ("restore", "push", "pull", "sync"):
         return {
             "preview": [op, *args],
             "status": repo.status(),
@@ -152,7 +153,7 @@ def main(o):
     if op == "setup":
         return setup.wizard(confirm, choose, recover)
     if op == "tick":
-        return setup.tick(repo)
+        return notifications.tick(repo)
     if op == "doctor":
         return checkup(repo)
     if op == "validate":
@@ -169,7 +170,8 @@ def main(o):
             "machine": socket.gethostname(),
             "model": chosen_model(),
             "defaultModel": chosen_model() == MODEL,
-            "checks": load(LOCAL).get("sync", {}).get("check_interval", "off"),
+            "checks": cfg.check_interval(cfg.config()),
+            "sharedChecks": cfg.check_interval(load(SHARED)),
         }
     if op == "models":
         from suggestion import models
@@ -183,8 +185,14 @@ def main(o):
         require(arg == "checks" and len(args) == 2, "Use settings checks off|30m|1h|4h")
         seconds = cfg.seconds(args[1])
         require(not seconds or seconds >= 900, "Minimum interval: 15m.")
-        update(LOCAL, "sync", {"check_interval": args[1]})
-        return {"checks": args[1]}
+        update(
+            SHARED,
+            "sync",
+            {"check_interval": args[1]},
+            insert_before=("[notifications]", "[[launchers.web]]", "[[launchers.tui]]"),
+        )
+        effective = cfg.check_interval(cfg.config())
+        return {"checks": effective, "sharedChecks": args[1]}
     if op == "edit":
         target = layer(arg) if arg in cfg.profiles() + ["local"] else HOME / relative(arg)
         require(target.is_file(), "Choose an existing file.")
@@ -232,11 +240,14 @@ def main(o):
         return repo.status()
     require(repo.exists(), "Run dotfiles setup first.")
     if op == "file-page":
-        require(arg in ("ignored", "untracked") and len(args) == 3, "Expected view, offset, and search.")
+        require(
+            arg in ("tracked", "untracked", "ignored") and len(args) in (3, 4),
+            "Expected view, offset, search, and optional folder.",
+        )
         offset = int(args[1])
         require(offset >= 0, "Invalid page offset.")
-        rows = repo.files(arg, query=args[2], offset=offset, limit=251)
-        return {"rows": rows[:250], "more": len(rows) > 250}
+        folder = args[3] if len(args) == 4 else ""
+        return repo.browse_page(arg, folder, query=args[2], offset=offset, limit=251)
     if op in ("files", "tracked", "changed", "untracked", "ignored"):
         view = (arg or "tracked") if op == "files" else op
         rest = args[1:] if op == "files" else args
@@ -248,8 +259,12 @@ def main(o):
     if op == "diff":
         return repo.diff(arg)
     if op == "restore":
+        require(not repo.files(), "Checkpoint your changes before restoring.")
         oid = repo.revision(arg)
         changed = repo.incoming(oid, args[1:])
+        require(changed, "No changes to restore.")
+        if o.dry_run:
+            return {"action": "restore", "oid": oid, "files": changed}
         confirm("Create a restore commit for: " + ", ".join(changed))
         return repo.restore(oid, args[1:])
     if op in FILE_ACTIONS:
@@ -271,6 +286,8 @@ def main(o):
     if op == "fetch":
         return repo.fetch()
     if op in ("sync", "push", "pull"):
+        if o.dry_run:
+            return repo.sync_plan(op)
         return repo.sync(op, confirm, " ".join(args))
     raise ValueError("Unknown command. Use dotfiles help.")
 
@@ -329,7 +346,7 @@ def cli():
         if (
             o.command in READ
             or o.command == "suggest"
-            or o.dry_run
+            or (o.dry_run and o.command not in ("push", "pull", "sync"))
             or (
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
@@ -340,7 +357,10 @@ def cli():
             with lock():
                 value = main(o)
                 if o.command != "tick" and Repo().exists():
-                    dump(STATE / "status.json", Repo().status())
+                    status = Repo().status()
+                    dump(STATE / "status.json", status)
+                    remote_off = o.command == "settings" and value.get("checks") == "off"
+                    notifications.clear_resolved(status, remote_off=remote_off)
         if value is not None:
             if o.json:
                 if isinstance(value, str):

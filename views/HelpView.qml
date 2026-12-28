@@ -10,6 +10,7 @@ ColumnLayout {
     files:[
       ["views","changed","tracked","untracked","ignored"],
       ["fileStatus","M","A","D","R","C","T","U"],
+      ["folders","folderSolid","folderPartial"],
       ["actions","commit","publish","push","pull","check","stage","unstage","add","untrack","untrack-ignore","ignore","unignore"]
     ],
     apps:[
@@ -27,9 +28,15 @@ ColumnLayout {
     ]
   })
   readonly property var shortcuts: ({
-    files:["search","filters","select","selectAll","diff","commit","generate","message","save","publish","push"],
+    files:["parent","search","filters","select","selectAll","diff","commit","generate","message","save","publish","push"],
     apps:["search","filters","scope"],history:["search"],settings:[]
   })
+  readonly property var folderGlyphs: ({ folderSolid: "\u{F024B}", folderPartial: "\u{F0256}" })
+  function termLabel(k) {
+    if (k.length===1) return k
+    if (folderGlyphs[k]) return folderGlyphs[k] + "  " + panel.t(k)
+    return panel.t(k)
+  }
   function meaning(k) {
     if (k.length===1) return panel.t(k==="U" ? "tip.conflict" : "file."+k)
     if (["user","defaults","catalog","all","changed","tracked","untracked","ignored","keep","exclude"].includes(k))
@@ -97,7 +104,7 @@ ColumnLayout {
             model: section.modelData.slice(1)
             Definition {
               required property string modelData
-              term: modelData.length===1 ? modelData : help.panel.t(modelData)
+              term: help.termLabel(modelData)
               description: help.meaning(modelData)
             }
           }
