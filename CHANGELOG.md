@@ -4,6 +4,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-29
+
+### Changed
+
+- Refreshed the README demo screenshots (`files.png`, `apps.png`, `help.png`, and `settings.png`) with sample data matching the current **Files → Changed**, **Apps → Custom** category folder view, updated **Apps help**, and default 30-minute remote check interval.
+- Updated `README.md` to document the 5-minute panel state retention, the updated Apps indicator order and aligned App Details table, offline `yay`/`paru` AUR detection, explicit `version = 1` in profile examples, and uninstall instructions without managed keybindings.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added
@@ -146,7 +153,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.5.0...v0.6.0

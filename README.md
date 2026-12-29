@@ -91,7 +91,7 @@ Click the bar icon, or bind a shortcut in `~/.config/hypr/bindings.lua` such as 
 
 <img src="docs/screenshots/help.png" width="556" alt="Apps help with views, folders, installation status, app types, sources, and preferences">
 
-Press `?` in Files or Apps for filter definitions at the top of Help. Files help also explains the bar icons. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app installs open a terminal for review and authentication. The combined sync command is available as `dotfiles sync` in the CLI.
+Press `?` in Files or Apps for filter definitions at the top of Help. Files help also explains the bar icons. Closing and reopening the panel within 5 minutes preserves your active tab, filter, folder path, search, and open app details while refreshing live data; after 5 minutes idle, reopening resets to **Files → Changed**. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app installs open a terminal for review and authentication. The combined sync command is available as `dotfiles sync` in the CLI.
 
 ### Checkpoints
 
@@ -189,6 +189,8 @@ To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes
 Profiles can declare machine-specific setup tasks. For example, add this to `profiles/desktop.toml`:
 
 ```toml
+version = 1
+
 [setup]
 run = ["example"]
 ```
@@ -203,11 +205,11 @@ Review and trust executable task files before running them. Scripts run as your 
 
 Apps organizes software into category folders matching Omarchy's Install menu—**Desktop**, **Web Apps** (**Built-In** and **Custom**), **Browsers**, **Services**, **Editors**, **Terminals**, **AI** (**Desktop** and **CLI**), **Dictation**, **Development**, **CLI**, **TUI**, **Gaming**, **System** (**Core**, **Fonts**, **Libraries**, and **Launchers**), and **Other**. Press `Enter` to open a folder and `Backspace` or `Esc` to step back up. Folder rows show the item count along with a pin count when items inside have saved preferences. Press `/` to search flat across every category by friendly name, package name, alias, category, type, source, or `managed` / `custom`.
 
-The pin marks a saved **Keep installed** (`Keep`) or **Keep removed** (`Remove`) preference. The last column shows the current status: a checkmark when installed, a warning when an item drifts from its saved preference or launcher definition, an install button when an absent app can be installed directly, or a dash when it must be handled manually. Opening an app shows its canonical package name, source, owning preference scope, and whether clearing an override will reveal an inherited preference. Dotfiles reads Omarchy's shipped menu metadata, package manifests, and launcher headers as plain data without executing menu scripts or launchers. AUR identifies the source separately. The CLI keeps the `launcher:` prefix for commands.
+The pin marks a saved **Keep installed** (`Keep`) or **Keep removed** (`Remove`) preference, **AUR** identifies AUR packages, and a yellow warning icon on the left of the indicator cluster marks an item that drifts from its saved preference or launcher definition. The far-right column shows the current machine status: a checkmark when installed, an install button when an absent app can be installed directly, or a dash when it must be handled manually. Opening an app shows an aligned metadata table (`Status:`, `Category:`, `Type:`, `Package:`/`Launcher:`, `Source:`, `Saved:`), any drift warning or install command, and the **Applies to:** scope selector directly above the action buttons (defaulting to the owning scope and noting when clearing an override reveals an inherited preference). Dotfiles reads Omarchy's shipped menu metadata, package manifests, and launcher headers as plain data without executing menu scripts or launchers. The CLI keeps the `launcher:` prefix for commands.
 
 The default **Custom** filter corresponds to `dotfiles apps user` and includes installed extras, custom launchers, and every app with a saved **Keep installed** or **Keep removed** preference (including absent apps and managed Omarchy defaults). **Omarchy**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
 
-`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. `catalog` combines Omarchy's dedicated installer routes with curated packages from Omarchy's Install menu (`omarchy-menu.jsonc`). `user` covers extra explicitly installed packages, custom launchers, and all managed preferences. `all` combines them. Each row includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages` in `--json` output while keeping `version = 1` configuration files unchanged. Detection for multi-package installers and development environments is approximate. Foreign packages only receive an AUR badge with local evidence from yay or a recorded installation. No package inventory is sent online.
+`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. `catalog` combines Omarchy's dedicated installer routes with curated packages from Omarchy's Install menu (`omarchy-menu.jsonc`). `user` covers extra explicitly installed packages, custom launchers, and all managed preferences. `all` combines them. Each row includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages` in `--json` output while keeping `version = 1` configuration files unchanged. Detection for multi-package installers and development environments is approximate. Packages receive an **AUR** badge using local evidence from `yay` (`.SRCINFO` or `completion.cache`), `paru`, recorded Dotfiles installs, or explicit `apps.aur` entries, and keep the badge even when uninstalled. No package inventory is sent online.
 
 ```sh
 dotfiles apps unmanaged
@@ -287,7 +289,7 @@ Divergence alone does not establish a merge conflict. Pull checks again before m
 
 `dotfiles audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `dotfiles audit save` after reviewing the changes. The bundled `dotfiles` agent skill covers maintenance. Update a published install with `omarchy plugin update dotfiles`. For a linked checkout, update the checkout itself and reload the shell plugins.
 
-Before uninstalling, disable `dotfiles.timer` with `systemctl --user disable --now dotfiles.timer`. Remove the integration symlinks and the managed binding and Bash source line. Keep the repo, local files, and backups.
+Before uninstalling, disable `dotfiles.timer` with `systemctl --user disable --now dotfiles.timer`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 
