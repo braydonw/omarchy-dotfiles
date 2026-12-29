@@ -58,7 +58,7 @@ For **HTTPS · Fine-grained token**, enter an existing `owner/repo`. The wizard 
 
 Only clone dotfiles you trust. They may include shell startup files, executable bar widgets, and bindings. Review the listed paths before restoring. Files that would be replaced are copied under `~/.local/state/dotfiles/backups/`. Existing repos with an index keep their work tree. The wizard skips nested repositories and protected credential paths during a fresh checkout.
 
-Choose a machine profile and review the setup plan. You can select individual operations and rerun `dotfiles apply` later. New configs are created from `examples/`; explicitly track them through Files or `dotfiles add`. The CLI and agent skill are symlinked from the plugin checkout. Open a new shell for the optional Bash `df` shorthand. `df -h` still invokes the system utility. Installing the user timer enables [background checks](#updates-and-privacy) according to your configuration. The default fetch interval is 30 minutes.
+Choose a hostname (or keep the current one), select a machine profile, and review the setup plan. On a machine where Omarchy's preinstalled apps have not been removed yet, setup can optionally run `omarchy remove preinstalls` before applying your saved preferences so you start clean and only install the apps and launchers you keep. You can select individual operations and rerun `dotfiles apply` later. New configs are created from `examples/`; explicitly track them through Files or `dotfiles add`. The CLI and agent skill are symlinked from the plugin checkout. Open a new shell for the optional Bash `df` shorthand. `df -h` still invokes the system utility. Installing the user timer enables [background checks](#updates-and-privacy) according to your configuration. The default fetch interval is 30 minutes.
 
 ### Resuming an interrupted install
 
@@ -68,7 +68,7 @@ If `apps.install` includes `bitwarden-cli` and Arch requires a conflicting Node.
 
 ## Panel
 
-Click the icon or press **Super + Ctrl + G** after applying the sample binding. If another action owns that shortcut, edit `[[keybindings.add]]` first. Hover over an action icon to see its name. Press **Tab** to highlight an action and see the same name at the bottom of the panel.
+Click the bar icon, or bind a shortcut in `~/.config/hypr/bindings.lua` such as `o.bind("SUPER + CTRL + G", "Dotfiles", { panel = "dotfiles" })`. Hover over an action icon to see its name. Press **Tab** to highlight an action and see the same name at the bottom of the panel.
 
 | Keys | Action |
 | --- | --- |
@@ -86,9 +86,10 @@ Click the icon or press **Super + Ctrl + G** after applying the sample binding. 
 | Ctrl + Shift + Enter | Create the checkpoint and push all outgoing commits |
 | `P` | Review and push existing checkpoints from Files |
 | `?` | Open help for the current tab outside text fields |
-| Escape | Back or close |
+| Backspace | Move up one folder in Files or Apps |
+| Escape | Go up a folder, go back, or close |
 
-<img src="docs/screenshots/help.png" width="556" alt="Apps help with app types and filter definitions">
+<img src="docs/screenshots/help.png" width="556" alt="Apps help with views, folders, installation status, app types, sources, and preferences">
 
 Press `?` in Files or Apps for filter definitions at the top of Help. Files help also explains the bar icons. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app installs open a terminal for review and authentication. The combined sync command is available as `dotfiles sync` in the CLI.
 
@@ -147,38 +148,29 @@ Checkpoints are normal commits. Restoring requires a clean tree and creates a ne
 
 Select the profile in the header or open **Settings → Machine profile**. Desktop and Laptop add their respective overrides. Shared only skips the profile layer. Use **Preview changes** in Settings to review the plan before applying it. Under **Maintenance**, you can edit any profile or run setup. The hostname comes from the OS. You can omit `[repository].path` in `local.toml` when using `~/.dotfiles`.
 
-`~/.config/dotfiles/config.toml` defines the shared setup. Profiles manage apps, defaults, launchers, keybindings, plugins, and setup tasks. Layer `profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item and the later action wins. A package removed in one profile can be installed in another. Keep the local file, plugin checkout, credentials, and caches out of Git. The wizard adds repository-local excludes for its integration files.
+`~/.config/dotfiles/config.toml` defines the shared setup. Profiles manage apps, defaults, launchers, plugins, and setup tasks. Layer `profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item and the later action wins. A package removed in one profile can be installed in another. Keep the local file, plugin checkout, credentials, and caches out of Git. The wizard adds repository-local excludes for its integration files.
 
 ```toml
 version = 1
 
 [apps]
-install = ["vscode", "firefox", "bitwarden"]
+install = [
+  "bitwarden",
+  "firefox",
+  "vscode",
+]
 remove = ["pinta"]
 packages = [] # Force repository packages
 aur = []      # Force an AUR installation
 
 [webapps]
-remove = ["Google Maps"]
+install = ["Discord"]
 
 [defaults]
 browser = "firefox"
-
-[keybindings]
-remove = ["SUPER + SHIFT + E"]
-
-[[keybindings.replace]]
-key = "SUPER + SHIFT + O"
-description = "Editor"
-omarchy = "editor"
-
-[[keybindings.add]]
-key = "SUPER + CTRL + G"
-description = "Dotfiles"
-panel = "dotfiles"
 ```
 
-Bindings support `panel`, `launch`, `omarchy`, `webapp`, or `command`. Review executable config before applying it. Keybindings are written in a marked block in `~/.config/hypr/bindings.lua`. The CLI checks Hyprland after changes. Plugin URLs in `plugins.install` must be HTTPS GitHub URLs.
+Manage Hyprland shortcuts directly in `~/.config/hypr/bindings.lua` and track it in your dotfiles repository. Plugin URLs in `plugins.install` must be HTTPS GitHub URLs.
 
 ```sh
 dotfiles validate
@@ -207,13 +199,15 @@ Review and trust executable task files before running them. Scripts run as your 
 
 ## Apps
 
-<img src="docs/screenshots/apps.png" width="556" alt="My apps showing saved preferences, types, and installation status">
+<img src="docs/screenshots/apps.png" width="556" alt="Custom apps organized into category folders with item and managed preference counts">
 
-The pin marks a saved **Keep installed** or **Keep removed** preference. The last column shows the current installation state. Search for `managed` to see saved preferences in the current view. Search by type: Desktop, Web app, Terminal, CLI, System, or Other. Dotfiles reads package manifests and launcher metadata without executing launchers. AUR identifies the source separately. The CLI keeps the `launcher:` prefix for commands.
+Apps organizes software into category folders matching Omarchy's Install menu—**Desktop**, **Web Apps** (**Built-In** and **Custom**), **Browsers**, **Services**, **Editors**, **Terminals**, **AI** (**Desktop** and **CLI**), **Dictation**, **Development**, **CLI**, **TUI**, **Gaming**, **System** (**Core**, **Fonts**, **Libraries**, and **Launchers**), and **Other**. Press `Enter` to open a folder and `Backspace` or `Esc` to step back up. Folder rows show the item count along with a pin count when items inside have saved preferences. Press `/` to search flat across every category by friendly name, package name, alias, category, type, source, or `managed` / `custom`.
 
-The default **My apps** filter corresponds to `dotfiles apps user`. **Built-in**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
+The pin marks a saved **Keep installed** (`Keep`) or **Keep removed** (`Remove`) preference. The last column shows the current status: a checkmark when installed, a warning when an item drifts from its saved preference or launcher definition, an install button when an absent app can be installed directly, or a dash when it must be handled manually. Opening an app shows its canonical package name, source, owning preference scope, and whether clearing an override will reveal an inherited preference. Dotfiles reads Omarchy's shipped menu metadata, package manifests, and launcher headers as plain data without executing menu scripts or launchers. AUR identifies the source separately. The CLI keeps the `launcher:` prefix for commands.
 
-`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. It also includes system packages. `catalog` uses the Omarchy installer routes. `user` covers extra explicitly installed packages, launchers, and detected optional tools. `all` combines them. Detection for multi-package installers and development environments is approximate. Foreign packages only receive an AUR badge with local evidence from yay or a recorded installation. No package inventory is sent online.
+The default **Custom** filter corresponds to `dotfiles apps user` and includes installed extras, custom launchers, and every app with a saved **Keep installed** or **Keep removed** preference (including absent apps and managed Omarchy defaults). **Omarchy**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
+
+`dotfiles apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. `catalog` combines Omarchy's dedicated installer routes with curated packages from Omarchy's Install menu (`omarchy-menu.jsonc`). `user` covers extra explicitly installed packages, custom launchers, and all managed preferences. `all` combines them. Each row includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages` in `--json` output while keeping `version = 1` configuration files unchanged. Detection for multi-package installers and development environments is approximate. Foreign packages only receive an AUR badge with local evidence from yay or a recorded installation. No package inventory is sent online.
 
 ```sh
 dotfiles apps unmanaged
@@ -227,7 +221,9 @@ dotfiles apps remember firefox forget desktop
 
 ### Custom launchers
 
-In **Apps**, select **Create launcher** to open the terminal wizard. For an existing launcher, open **My apps**, search for `custom`, and select **Keep installed**. Review the target and choose a scope. The panel offers to stage a captured PNG. Track the configuration file too if it's new.
+In **Apps**, select **Create launcher** to open the terminal wizard. For an existing launcher, open **Custom**, search for `custom`, and select **Keep installed**. Review the target and choose a scope. The panel offers to stage a captured PNG. Track the configuration file too if it's new.
+
+To give a custom launcher an icon that automatically matches Omarchy's active theme (like built-in Papercraft or Arcade icons), save an SVG template using Omarchy's palette placeholders (`{{ icon_main }}`, `{{ icon_main_end }}`, `{{ icon_mark }}`, `{{ icon_shadow }}`) to `~/.config/omarchy/icons/<set>/<slug>.svg.tpl` (check your active set with `omarchy-icons-current`), run `omarchy-theme-set-icons`, reference the theme icon name without `.png` (`icon = "<slug>"`) in `[[launchers.web]]` or `[[launchers.tui]]`, and track the `.svg.tpl` file in your dotfiles.
 
 ```sh
 dotfiles apps create

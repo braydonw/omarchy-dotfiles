@@ -15,9 +15,10 @@ ColumnLayout {
     ],
     apps:[
       ["views","user","defaults","catalog","all"],
+      ["folders","folderApps","folderManaged"],
+      ["installationStatus","installed","absent","drift","manualStatus"],
       ["appTypes","app.native","app.web","app.tui","app.cli","app.system","app.unknown"],
       ["sources","aur","omarchy","mise"],
-      ["installationStatus","installed","absent"],
       ["preferences","install","remove","keep","exclude","forget","scope"]
     ],
     history:[["checkpoints","commit"],["comparison","compare","restore"]],
@@ -29,12 +30,14 @@ ColumnLayout {
   })
   readonly property var shortcuts: ({
     files:["parent","search","filters","select","selectAll","diff","commit","generate","message","save","publish","push"],
-    apps:["search","filters","scope"],history:["search"],settings:[]
+    apps:["parent","search","filters","scope"],history:["search"],settings:[]
   })
-  readonly property var folderGlyphs: ({ folderSolid: "\u{F024B}", folderPartial: "\u{F0256}" })
+  readonly property var folderGlyphs: ({ folderSolid: "\u{F024B}", folderPartial: "\u{F0256}", folderApps: "\u{F024B}", folderManaged: "\u{F0403}" })
+  readonly property var statusGlyphs: ({ installed: "\u{F012C}", drift: "\u{F0026}", manualStatus: "—" })
   function termLabel(k) {
     if (k.length===1) return k
     if (folderGlyphs[k]) return folderGlyphs[k] + "  " + panel.t(k)
+    if (statusGlyphs[k]) return statusGlyphs[k] + "  " + panel.t(k)
     return panel.t(k)
   }
   function meaning(k) {

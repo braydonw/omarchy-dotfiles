@@ -6,7 +6,8 @@ Column {
   id: row
   required property int index
   required property var modelData
-  readonly property var list: ListView.view
+  property var list: ListView.view
+  property bool isCurrent: ListView.isCurrentItem
   readonly property var panel: list.panel
   readonly property var entry: modelData
   property bool chosen: false
@@ -17,7 +18,7 @@ Column {
   property real rowHeight: 32
   default property alias contents: layout.data
   signal activated(bool multi)
-  width: list.width
+  width: list ? list.width : 0
   Label {
     visible: !!row.heading
     height: Style.space(row.headingHeight)
@@ -29,7 +30,7 @@ Column {
     width: row.width
     height: Style.space(row.rowHeight)
     radius: Style.cornerRadius
-    color: hit.containsMouse || (row.highlightSelection && row.chosen) || (row.ListView.isCurrentItem && row.panel.actionFocus < 0)
+    color: hit.containsMouse || (row.highlightSelection && row.chosen) || (row.isCurrent && row.panel.actionFocus < 0)
            ? row.panel.selectedFill : "transparent"
     MouseArea {
       id: hit
@@ -38,6 +39,7 @@ Column {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: mouse => {
+        if (!row.list) return
         row.list.currentIndex = row.index
         row.panel.actionFocus = -1
         row.panel.forceActiveFocus()

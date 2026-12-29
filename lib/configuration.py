@@ -1,20 +1,18 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
-import difflib
 import json
 import re
 
+import app_catalog
 import apps
 import launchers
 import tasks
 from common import (
-    BINDINGS,
     CONFIG,
     HOME,
     LOCAL,
     OM,
     SHARED,
-    atomic,
     backup,
     dump,
     layer,
@@ -31,15 +29,12 @@ SCHEMA = {
     "apps": ("install", "remove", "aur", "packages", "ignore"),
     "webapps": ("install", "remove", "ignore"),
     "launchers": ("web", "tui"),
-    "keybindings": ("add", "replace", "remove"),
     "plugins": ("install",),
     "defaults": ("browser", "terminal", "editor", "dictation", "agent"),
     "sync": ("check_interval",),
     "notifications": ("remote_changes", "uncommitted_after", "unpushed_after"),
     "setup": ("run",),
 }
-MARKER = "-- BEGIN dotfiles"
-END = "-- END dotfiles"
 
 
 def profiles():
@@ -62,35 +57,17 @@ def check_interval(settings):
     return settings.get("sync", {}).get("check_interval", "30m")
 
 
-def binding(entry):
-    require(
-        isinstance(entry, dict)
-        and set(entry) <= {"key", "description", "panel", "launch", "omarchy", "webapp", "command"},
-        "Unknown keybinding field",
-    )
-    key = entry.get("key", "")
-    require(isinstance(key, str) and re.fullmatch(r"[\w +.-]{1,80}", key), "Invalid shortcut")
-    targets = set(entry) - {"key", "description"}
-    require(
-        len(targets) == 1
-        and all(isinstance(v, str) and len(v) < 512 and v.isprintable() for v in entry.values()),
-        "Invalid binding",
-    )
-    return key
-
-
-def identity(section, value):
+def identity(section, value, group=None, *, pinned=frozenset()):
     if section == "launchers":
         return value["name"]
-    if isinstance(value, dict):
-        return value["key"]
     if section == "apps":
-        return apps.PACKAGES.get(value, value)
+        return apps.canonical_key(value, literal=(group in ("aur", "packages")), pinned=pinned)
     return value
 
 
 def merge(layers, local_layer=None):
     cfg = {}
+    pinned = set()
     for source in layers:
         seen = set()
         require(source.get("version", 1) == 1, "Unsupported configuration version")
@@ -123,8 +100,6 @@ def merge(layers, local_layer=None):
                             if source is local_layer:
                                 v = dict(v, _local=True)
                             ident = v
-                        elif section == "keybindings" and key != "remove":
-                            ident = binding(v)
                         else:
                             require(
                                 isinstance(v, str) and v.isprintable() and 0 < len(v) < 250,
@@ -138,24 +113,124 @@ def merge(layers, local_layer=None):
                                     re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?", v),
                                     "Use a GitHub HTTPS plugin URL",
                                 )
-                        resolved = identity(section, ident)
+                        resolved = identity(section, ident, key, pinned=pinned)
                         for group, entries in out.items():
-                            out[group] = [x for x in entries if identity(section, x) != resolved]
+                            out[group] = [
+                                x
+                                for x in entries
+                                if identity(section, x, group, pinned=pinned) != resolved
+                            ]
+                        if section == "apps" and key in ("aur", "packages"):
+                            pinned.add(v)
                         out.setdefault(key, []).append(v)
+    web_names = {
+        v
+        for source in layers
+        for entries in source.get("webapps", {}).values()
+        if isinstance(entries, list)
+        for v in entries
+        if isinstance(v, str)
+    }
+    launcher_names = {
+        v["name"]
+        for source in layers
+        for entries in source.get("launchers", {}).values()
+        if isinstance(entries, list)
+        for v in entries
+        if isinstance(v, dict) and isinstance(v.get("name"), str)
+    }
+    overlap = sorted(web_names & launcher_names)
+    require(
+        not overlap,
+        "Use webapps only for stock launchers and launchers for custom launchers: " + ", ".join(overlap),
+    )
     custom = launchers.definitions(cfg)
     require(len({launchers.slug(t) for t in custom}) == len(custom), "Conflicting launcher icon names")
     return cfg
 
 
-def config(which=None):
+def _layers(which=None):
     which = which or profile()
     require(which in profiles(), f"Unknown profile: {which}")
-    data = [load(SHARED)]
+    data = [("shared", load(SHARED))]
     if which != "shared":
-        data.append(load(layer(which)))
+        data.append((which, load(layer(which))))
     local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA}
-    data.append(local_layer)
-    return merge(data, local_layer)
+    data.append(("local", local_layer))
+    return data, local_layer
+
+
+def config(which=None):
+    data, local_layer = _layers(which)
+    return merge([source for _, source in data], local_layer)
+
+
+def config_with_provenance(which=None):
+    data, local_layer = _layers(which)
+    cfg = merge([source for _, source in data], local_layer)
+    history = {}
+    pinned = set()
+    for scope_name, source in data:
+        apps_table = source.get("apps", {})
+        for group, entries in apps_table.items():
+            if group in ("install", "remove", "aur", "packages"):
+                action = "remove" if group == "remove" else "install"
+                for v in entries:
+                    k = identity("apps", v, group, pinned=pinned)
+                    if group in ("aur", "packages"):
+                        pinned.add(v)
+                    history.setdefault(k, []).append((scope_name, action))
+            elif group == "ignore":
+                for v in entries:
+                    k = identity("apps", v, group, pinned=pinned)
+                    history.setdefault(k, []).append((scope_name, "ignore"))
+        web_table = source.get("webapps", {})
+        for group, entries in web_table.items():
+            if group in ("install", "remove"):
+                for v in entries:
+                    history.setdefault("launcher:" + v, []).append((scope_name, group))
+            elif group == "ignore":
+                for v in entries:
+                    history.setdefault("launcher:" + v, []).append((scope_name, "ignore"))
+        launchers_table = source.get("launchers", {})
+        for kind in ("web", "tui"):
+            for v in launchers_table.get(kind, []):
+                history.setdefault("launcher:" + v["name"], []).append(
+                    (scope_name, v.get("state", "install"))
+                )
+    prov = {}
+    for k, events in history.items():
+        scopes = []
+        for scope_name, action in events:
+            if action != "ignore" and scope_name not in scopes:
+                scopes.append(scope_name)
+        if not scopes:
+            continue
+        last_scope, last_action = events[-1]
+        is_literal = k in pinned
+        if last_action == "ignore":
+            entry = {
+                "scope": "",
+                "scopes": scopes,
+                "inherited_scope": "",
+                "inherited_action": "",
+            }
+        else:
+            remaining = [(s, a) for s, a in events if s != last_scope]
+            if remaining:
+                inh_scope, inh_action = remaining[-1]
+            else:
+                inh_scope, inh_action = "", ""
+            entry = {
+                "scope": last_scope,
+                "scopes": scopes,
+                "inherited_scope": inh_scope,
+                "inherited_action": inh_action,
+            }
+        if is_literal:
+            entry["literal"] = True
+        prov[k] = entry
+    return cfg, prov
 
 
 def validate(which=None):
@@ -168,7 +243,11 @@ def remember(key, action, scope):
     file = layer(scope)
     section = "webapps" if key.startswith("launcher:") else "apps"
     item = key[9:] if section == "webapps" else name(key)
-    if section == "webapps" and item not in apps.launchers():
+    existing_web = section == "webapps" and (
+        any(item in load(file).get("webapps", {}).get(k, []) for k in SCHEMA["webapps"])
+        or (apps.OM / "applications" / (item + ".desktop")).is_file()
+    )
+    if section == "webapps" and item not in apps.launchers() and not existing_web:
         if scope == "local":
             cfg = config()
         else:
@@ -184,15 +263,54 @@ def remember(key, action, scope):
         return launchers.remember(cfg, item, action, scope)
     require(action in SCHEMA[section] + ("forget",), "Unknown preference")
     old = load(file).get(section, {})
+    prior_pinned = set()
+    if section == "apps":
+        check_layers = [load(SHARED)]
+        if scope != "shared":
+            if scope == "local" and profile() != "shared":
+                check_layers.append(load(layer(profile())))
+            check_layers.append(load(file))
+        for src in check_layers:
+            tbl = src.get("apps", {})
+            prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
+    old_pinned = (
+        set(old.get("aur", [])) | set(old.get("packages", [])) if section == "apps" else frozenset()
+    )
+    target = identity(section, item, action, pinned=prior_pinned) if section == "apps" else item
+    write_group = action
+    if section == "apps" and action == "install":
+        if target in old.get("packages", []):
+            write_group = "packages"
+        elif target in old.get("aur", []):
+            write_group = "aur"
+    if (
+        section == "apps"
+        and action in ("remove", "ignore")
+        and (item not in prior_pinned or item in old_pinned)
+    ):
+        aliased = apps.PACKAGE_ALIASES.get(item, item)
+        require(
+            aliased == item,
+            f"{item} aliases {aliased} in apps.{action}; use {aliased} for the Omarchy package or manage {item} directly.",
+        )
+    if section == "apps" and write_group == "install" and target not in prior_pinned:
+        entry = app_catalog.menu_entries(apps.OM).get(target)
+        if entry and entry.get("installer_kind") == "manual":
+            if target == "ollama":
+                raise ValueError(
+                    "Choose an explicit Ollama package variant (ollama, ollama-cuda, ollama-rocm, or ollama-vulkan) under apps.install or apps.packages."
+                )
+            raise ValueError(f"Install {target} manually or pin a concrete package under apps.packages.")
     changes = {}
     for k in SCHEMA[section]:
-
-        def canonical(v):
-            return apps.PACKAGES.get(v, v) if section == "apps" else v
-
-        entries = [x for x in old.get(k, []) if canonical(x) != canonical(item)]
-        if k == action:
+        entries = [
+            x
+            for x in old.get(k, [])
+            if (identity(section, x, k, pinned=prior_pinned) if section == "apps" else x) != target
+        ]
+        if k == write_group:
             entries.append(item)
+        entries.sort(key=lambda s: (s.lower(), s))
         if entries != old.get(k, []):
             changes[k] = entries
     if changes:
@@ -201,80 +319,32 @@ def remember(key, action, scope):
     return {"name": item, "scope": scope, "preference": action}
 
 
-def normalized(key):
-    parts = [s.strip().upper() for s in key.split("+")]
-    return "+".join([*sorted(parts[:-1]), parts[-1]])
-
-
-def bindings(cfg, old):
-    if "keybindings" not in cfg and MARKER not in old:
-        return old
-    require(old.count(MARKER) == old.count(END) <= 1, "Review the managed block in bindings.lua.")
-    block = old.partition(MARKER)[2].partition(END)[0]
-    raw = re.sub(re.escape(MARKER) + r".*?" + re.escape(END) + r"\n?", "", old, flags=re.DOTALL)
-    settings = cfg.get("keybindings", {})
-    occupied = set()
-    for line in run("omarchy", "menu", "keybindings", "--print").splitlines():
-        parts = line.split("→")[0].strip().replace(" + ", " ").split()
-        if parts:
-            occupied.add(normalized("+".join(parts)))
-    rows = []
-    q = lambda s: json.dumps(s, ensure_ascii=False)
-    for key in settings.get("remove", []):
-        rows.append(f"hl.unbind({q(key)})")
-    for k in ("add", "replace"):
-        for b in settings.get(k, []):
-            key = b["key"]
-            if k == "add" and normalized(key) in occupied and q(key) not in block:
-                raise ValueError(f"Shortcut already in use: {key}. Edit config.toml or use replace.")
-            target = next(field for field in b if field not in ("key", "description"))
-            cmd = q(b[target]) if target == "command" else "{ " + target + " = " + q(b[target]) + " }"
-            rows.append(
-                f"o.{'bind' if k == 'add' else 'rebind'}({q(key)}, {q(b.get('description', b[target]))}, {cmd})"
-            )
-    if not rows:
-        return raw
-    return raw.rstrip() + "\n\n" + MARKER + "\n" + "\n".join(rows) + "\n" + END + "\n"
-
-
 def read_json(p):
     require(not p.is_symlink() and (not p.exists() or p.stat().st_size < 2_000_000), f"Review {p}")
     return json.loads(read(p, "{}"))
 
 
-def apply_bindings(text):
-    dest = backup([BINDINGS])
-    atomic(BINDINGS, text)
-    try:
-        run("hyprctl", "reload")
-        errors = run("hyprctl", "configerrors")
-        require(not errors.strip(), errors)
-    except Exception:
-        old = dest / BINDINGS.relative_to(HOME)
-        if old.exists():
-            atomic(BINDINGS, read(old))
-        else:
-            BINDINGS.unlink(missing_ok=True)
-        run("hyprctl", "reload", check=False)
-        raise
-
-
 def plan(which=None):
-    cfg = config(which)
-    current = read(BINDINGS)
-    return operations(cfg, current, bindings(cfg, current))
+    cfg, prov = config_with_provenance(which)
+    return operations(cfg, provenance=prov)
 
 
-def operations(cfg, current, text):
+def operations(cfg, provenance=None):
     result = []
-    if text != current:
-        diff = "".join(difflib.unified_diff(current.splitlines(True), text.splitlines(True), n=1))
-        result.append({"kind": "file", "name": str(BINDINGS.relative_to(HOME)), "diff": diff})
-    for r in apps.inventory(cfg):
+    rows = (
+        apps.inventory(cfg, provenance=provenance)
+        if provenance is not None and getattr(apps.inventory, "_accepts_provenance", False)
+        else apps.inventory(cfg)
+    )
+    for r in rows:
         if r["desired"] and (
             (r["desired"] == "install") != r["installed"]
             or (r["desired"] == "install" and r.get("change"))
         ):
+            if r["desired"] == "remove" and not apps.can_remove(r):
+                continue
+            if r["desired"] == "install" and not apps.can_install(r):
+                continue
             operation = {"kind": r["desired"], "name": r["name"], "app": r}
             if r.get("custom"):
                 operation["value"] = " · ".join(filter(None, [r["description"], r["change"]]))
@@ -296,10 +366,8 @@ def operations(cfg, current, text):
 
 
 def apply(which, confirm, choose, recover=None):
-    cfg = config(which)
-    current = read(BINDINGS)
-    text = bindings(cfg, current)
-    selected = choose(operations(cfg, current, text))
+    cfg, prov = config_with_provenance(which)
+    selected = choose(operations(cfg, provenance=prov))
     for item in selected:
         if item.get("kind") == "setup":
             tasks.verify(item)
@@ -307,16 +375,13 @@ def apply(which, confirm, choose, recover=None):
     ordered = sorted(
         selected, key=lambda item: {"install": 0, "setup": 1, "remove": 3}.get(item["kind"], 2)
     )
-    write_bindings = False
     skipped = []
     for item in ordered:
         key = item["name"]
-        if item["kind"] == "file":
-            write_bindings = True
-        elif item["kind"] == "setup":
+        if item["kind"] == "setup":
             tasks.execute(item, confirm)
         elif item["kind"] == "default":
-            if apps.PACKAGES.get(item["value"], item["value"]) in skipped:
+            if apps.canonical_key(item["value"]) in skipped:
                 # Setting a default can silently retry its installer.
                 skipped.append(f"default {key}")
                 continue
@@ -342,14 +407,6 @@ def apply(which, confirm, choose, recover=None):
                         raise
                     skipped.append(key)
                     break
-    if write_bindings:
-        # An installer can edit the live keybindings itself.
-        confirm(f"Write {BINDINGS}")
-        require(
-            read(BINDINGS) == current and bindings(cfg, current) == text,
-            "Keybindings changed while applying apps. Review the updated plan.",
-        )
-        apply_bindings(text)
     if which and which != profile():
         update(LOCAL, "machine", {"profile": which})
     result = {"profile": profile(), "applied": len(selected) - len(skipped)}

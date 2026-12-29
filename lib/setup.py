@@ -238,6 +238,21 @@ def commit_identity(repo):
                 repo.git("config", "--local", key, value)
 
 
+def configure_hostname(confirm):
+    if not shutil.which("hostnamectl"):
+        return
+    current = run("hostnamectl", "--static", check=False).strip() or os.uname().nodename
+    desired = input(f"Machine hostname [{current}] (Enter to keep): ").strip()
+    if not desired or desired == current:
+        return
+    require(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", desired, re.ASCII),
+        "Use letters, digits, and hyphens only (1-63 characters, no leading or trailing hyphen).",
+    )
+    confirm(f"Set system hostname to {desired}?")
+    run("hostnamectl", "set-hostname", desired, interactive=True)
+
+
 def checkout(repo, confirm):
     # A bare clone has no index. Materialize only reviewed paths, never Git's metadata.
     if not repo.history(limit=1):
@@ -320,6 +335,7 @@ def wizard(confirm, choose, recover=None):
         target = SHARED if src.name == "config.toml" else CONFIG / "profiles" / src.name
         if not target.exists():
             atomic(target, read(src))
+    configure_hostname(confirm)
     laptop = any(Path("/sys/class/power_supply").glob("BAT*"))
     which = choice(
         "Machine profile", sorted(cfg.profiles(), key=lambda p: p != ("laptop" if laptop else "desktop"))
@@ -341,6 +357,15 @@ def wizard(confirm, choose, recover=None):
             atomic(rc, read(rc).rstrip() + "\n\n" + line + "\n")
     if not (CONFIG / "omarchy-baseline.json").exists():
         cfg.audit(True)
+    if (
+        not (HOME / ".local/state/omarchy/preinstalls-removed").exists()
+        and shutil.which("omarchy")
+        and shutil.which("omarchy-remove-preinstalls")
+        and yes(
+            "Remove Omarchy preinstalls (web apps, TUIs, and optional apps) before applying your saved preferences?"
+        )
+    ):
+        run("omarchy", "remove", "preinstalls", interactive=True)
     print(
         "Track config.toml and profiles through Files > Untracked. Review sensitive paths before syncing."
     )

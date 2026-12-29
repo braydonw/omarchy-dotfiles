@@ -19,7 +19,6 @@ CONFIG = HOME / ".config/dotfiles"
 LOCAL = CONFIG / "local.toml"
 SHARED = CONFIG / "config.toml"
 STATE = HOME / ".local/state/dotfiles"
-BINDINGS = HOME / ".config/hypr/bindings.lua"
 BW_MISE = HOME / ".config/mise/conf.d/dotfiles-bitwarden.toml"
 NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,100}")
 
@@ -111,6 +110,8 @@ def fmt(value):
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{name(k)} = {fmt(v)}" for k, v in value.items()) + " }"
     if isinstance(value, list):
+        if len(value) > 1:
+            return "[\n" + "".join(f"  {fmt(v)},\n" for v in value) + "]"
         return "[" + ", ".join(map(fmt, value)) + "]"
     require(type(value) in (str, int, bool, float), "Unsupported TOML value")
     return json.dumps(value, ensure_ascii=False)

@@ -58,7 +58,7 @@ Common flags: `--json` (structured output), `--dry-run` (preview without changes
 ### Profiles, apps, and settings
 
 - `dotfiles profile list`, `dotfiles plan [PROFILE]`, `dotfiles profile use NAME`, and `dotfiles apply`
-- `dotfiles apps [defaults|catalog|user|all|unmanaged]`
+- `dotfiles apps [defaults|catalog|user|all|unmanaged]` (`--json` includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages`; `user` includes installed extras, custom launchers, and all saved preferences; `unmanaged` excludes managed and ignored entries)
 - `dotfiles apps install|remove NAME` (immediate package operation)
 - `dotfiles apps remember NAME install|remove|ignore|forget [SCOPE]` (saved preference for future `setup` or `apply`; check scope before clearing)
 - `dotfiles apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]`
@@ -83,4 +83,4 @@ Common flags: `--json` (structured output), `--dry-run` (preview without changes
 
 ## Maintaining the plugin itself
 
-If the task involves modifying the Dotfiles plugin rather than personal dotfiles, resolve `~/.config/omarchy/plugins/dotfiles`, work in the plugin checkout, read its `AGENTS.md`, and load the `omarchy` and `omarchy-make-plugin` skills. During an Omarchy update audit for the plugin, also review package mappings in `lib/apps.py` against installed installer scripts (split packages, CLI agents, renamed commands, web apps, and native equivalents of custom widgets) and run the verification suite in `AGENTS.md`.
+If the task involves modifying the Dotfiles plugin rather than personal dotfiles, resolve `~/.config/omarchy/plugins/dotfiles`, work in the plugin checkout, read its `AGENTS.md`, and load the `omarchy` and `omarchy-make-plugin` skills. During an Omarchy update audit for the plugin, also review package mappings in `lib/apps.py` and `lib/app_catalog.py` against installed installer scripts and `default/omarchy/omarchy-menu.jsonc` (split packages, CLI agents, renamed commands, web apps, and native equivalents of custom widgets) and run the verification suite in `AGENTS.md`.

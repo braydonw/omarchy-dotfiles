@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import app_catalog
 import launchers as custom
 from common import (
     BW_MISE,
@@ -46,9 +47,34 @@ PACKAGES = {
     "chatgpt": "openai-codex-desktop",
     "claude": "claude-desktop",
     "t3-code": "t3code-bin",
-    "gaming-tools": "mangohud",
+}
+_LEGACY_CATALOG_PACKAGES = {
+    **PACKAGES,
     "battlenet": "umu-launcher",
 }
+PACKAGE_ALIASES = {
+    **PACKAGES,
+    "cli-basecamp": "basecamp-cli",
+    "cli-hey": "hey-cli",
+    "ai-herdr": "ai-herdr-desktop",
+}
+
+
+def canonical_key(value, *, literal=False, pinned=frozenset()):
+    """Resolve an apps config entry to a single canonical operational key."""
+    if literal or value in pinned:
+        return value
+    return PACKAGE_ALIASES.get(value, value)
+
+
+MICROSOFT_WEBAPPS = (
+    "Microsoft Outlook.desktop",
+    "Microsoft Word.desktop",
+    "Microsoft Excel.desktop",
+    "Microsoft PowerPoint.desktop",
+    "Microsoft Teams.desktop",
+    "Microsoft OneDrive.desktop",
+)
 PROTECTED = {
     "base",
     "linux",
@@ -243,13 +269,24 @@ def package_type(key, category, version=""):
         return "system"
     if (
         key in DESKTOP
-        or key in {"steam", "t3code-bin", "openai-codex-desktop", "claude-desktop"}
+        or key
+        in {
+            "steam",
+            "t3code-bin",
+            "openai-codex-desktop",
+            "claude-desktop",
+            "ai-herdr-desktop",
+            "hermes-desktop",
+        }
         or category in ("browser", "terminal")
     ):
         return "native"
     # Use the local package manifest. Do not execute a program to classify it.
-    if version and "/" not in key + version:
-        files = read(LOCAL_DB / f"{key}-{version}" / "files")
+    if version and "/" not in key + version and ".." not in key + version:
+        raw_files = app_catalog.read_bounded(
+            LOCAL_DB / f"{key}-{version}" / "files", app_catalog.MAX_FILES_BYTES
+        )
+        files = raw_files.decode("utf-8", errors="replace") if raw_files is not None else ""
         for entry in re.findall(r"^usr/share/applications/([^/\n]+\.desktop)$", files, re.MULTILINE):
             kind = launcher_type(APPLICATIONS / entry)
             if kind != "unknown":
@@ -293,15 +330,41 @@ def catalog():
             options = re.search(r"<([\w|-]+)>", c["args"])
             if options:
                 for choice in options[1].split("|"):
-                    key = "dev-" + choice if route[0] == "dev-env" else PACKAGES.get(choice, choice)
+                    key = (
+                        "dev-" + choice
+                        if route[0] == "dev-env"
+                        else _LEGACY_CATALOG_PACKAGES.get(choice, choice)
+                    )
                     result[key] = (route[0], [*route, choice], choice)
         else:
             choice = "-".join(route[1:])
-            key = PACKAGES.get(choice, choice)
+            key = _LEGACY_CATALOG_PACKAGES.get(choice, choice)
             if route[0] in ("docker", "cli") or choice == "tools":
                 key = route[0] + "-" + choice
             result[key] = (route[0], route, choice)
     return result
+
+
+def _region():
+    if not (OM / "default/omarchy/omarchy-menu.jsonc").is_file():
+        return "global"
+    if not shutil.which("omarchy"):
+        return "global"
+    try:
+        result = subprocess.run(
+            ["omarchy", "region"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "global"
+    return result.stdout.strip() or "global" if result.returncode == 0 else "global"
+
+
+def enriched_catalog():
+    return app_catalog.discover_catalog(catalog(), OM, region=_region())
 
 
 def mise_bitwarden():
@@ -311,8 +374,27 @@ def mise_bitwarden():
     )
 
 
-def inventory(cfg, view="all"):
-    cat = catalog()
+def _yay_aur_names(candidates):
+    """Return the subset of candidates listed as AUR in yay's local completion cache."""
+    if not candidates:
+        return set()
+    raw = app_catalog.read_bounded(HOME / ".cache/yay/completion.cache", 16_000_000)
+    if raw is None:
+        return set()
+    wanted = set(candidates)
+    found = set()
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if line.endswith("\tAUR"):
+            pkg = line[:-4]
+            if pkg in wanted:
+                found.add(pkg)
+                if len(found) == len(wanted):
+                    break
+    return found
+
+
+def inventory(cfg, view="all", provenance=None):
+    cat = enriched_catalog()
     base = defaults()
     versions = dict(row.split(" ", 1) for row in run("pacman", "-Q").splitlines())
     installed = set(versions)
@@ -328,18 +410,24 @@ def inventory(cfg, view="all"):
         installed |= missing - set(result.stdout.splitlines())
     aur_known = set(json.loads(read(STATE / "aur.json", "[]")))
     wanted = cfg.get("apps", {})
-    installs = set(wanted.get("install", []))
-    removals = set(wanted.get("remove", []))
     aur = set(wanted.get("aur", []))
     manual = set(wanted.get("packages", []))
     pinned = aur | manual
+    literal_keys = pinned | {k for k, p in (provenance or {}).items() if p.get("literal")}
+    installs = {canonical_key(k, pinned=literal_keys) for k in wanted.get("install", [])}
+    removals = {canonical_key(k, pinned=literal_keys) for k in wanted.get("remove", [])}
+    ignores = {canonical_key(k, pinned=literal_keys) for k in wanted.get("ignore", [])}
     keys = base | explicit | set(cat) | pinned | removals | installs
+    aur_candidates = foreign | {k for k in (keys - installed - base - manual) if k not in cat}
+    aur_cached = {
+        k
+        for k in aur_candidates
+        if (HOME / ".cache/yay" / k / ".SRCINFO").is_file()
+        or (HOME / ".cache/paru/clone" / k / ".SRCINFO").is_file()
+    }
+    aur_cached |= _yay_aur_names(aur_candidates - aur_known - aur_cached)
     if BW_MISE.is_file():
         keys.add("bitwarden-cli")
-    keys = {
-        PACKAGES.get(k, k) if k not in pinned and k not in base and k not in explicit else k
-        for k in keys
-    }
     descriptions = {}
     if view in ("defaults", "catalog", "user", "all") and (packages := sorted(keys & installed)):
         details = run("pacman", "-Qi", "--", *packages, env={"LC_ALL": "C"}, check=False)
@@ -349,71 +437,170 @@ def inventory(cfg, view="all"):
                 descriptions[fields["Name"]] = fields.get("Description", "")[:400]
     out = []
     for key in sorted(keys):
-        category, route, label = cat.get(key, ("", [], key))
-        aliases = {key, label} if route and category not in ("AI CLI", "dev-env", "cli") else {key}
+        entry = cat.get(key)
+        category = entry["op_category"] if entry else ""
+        route = list(entry["route"]) if entry else []
         enabled = key in installed
         standalone = key == "bitwarden-cli" and not enabled and key not in pinned and mise_bitwarden()
         if standalone:
             enabled = True
             descriptions[key] = "Standalone Bitwarden CLI managed by mise. Use mise to uninstall it."
-        if category == "dev-env":
-            tools = HOME / ".local/share/mise/installs" / label
-            enabled = tools.is_dir() and any(p.is_dir() for p in tools.iterdir())
-            if label in ("rust", "symfony", "laravel", "phoenix"):
+        if key not in pinned:
+            if category == "dev-env":
+                label = route[1]
+                tools = HOME / ".local/share/mise/installs" / label
+                enabled = tools.is_dir() and any(p.is_dir() for p in tools.iterdir())
+                if label in ("rust", "symfony", "laravel", "phoenix"):
+                    enabled = bool(
+                        shutil.which(
+                            {
+                                "rust": "rustc",
+                                "symfony": "symfony",
+                                "laravel": "laravel",
+                                "phoenix": "phx.new",
+                            }[label]
+                        )
+                    )
+            elif key == "ai-herdr-desktop":
+                enabled = (HOME / ".local/share/herdr-app/herdr-app").is_file()
+            elif key == "t3code-bin":
+                enabled = (
+                    enabled
+                    or "t3code-nightly-bin" in installed
+                    or (HOME / ".local/share/t3code/T3-Code.AppImage").is_file()
+                    or bool(shutil.which("t3"))
+                )
+            elif key == "hermes-desktop":
+                enabled = enabled or bool(shutil.which("hermes-desktop"))
+            elif key == "basecamp-cli":
+                enabled = enabled or bool(shutil.which("basecamp"))
+            elif key == "hey-cli":
+                enabled = enabled or bool(shutil.which("hey"))
+            elif key == "xbox-cloud":
+                enabled = (LAUNCHERS / "Xbox Cloud Gaming.desktop").is_file()
+            elif key == "gaming-tools":
+                required = {"mangohud", "gamescope", "gamemode"}
+                if app_catalog.is_x86():
+                    required |= {"lib32-mangohud", "lib32-gamemode"}
+                enabled = required <= installed
+            elif key == "battlenet":
+                enabled = (HOME / "Games/battlenet").is_dir()
+            elif key == "microsoft":
+                enabled = all((LAUNCHERS / f).is_file() for f in MICROSOFT_WEBAPPS)
+            elif route and key not in installed and category in ("ai", "cli"):
+                label = route[-1]
                 enabled = bool(
                     shutil.which(
-                        {
-                            "rust": "rustc",
-                            "symfony": "symfony",
-                            "laravel": "laravel",
-                            "phoenix": "phx.new",
-                        }[label]
+                        {"claude": "claude-desktop", "chatgpt": "codex-desktop"}.get(label, label)
                     )
                 )
-        elif route and key not in installed and category in ("ai", "cli"):
-            enabled = bool(
-                shutil.which(
-                    {"t3-code": "t3", "claude": "claude-desktop", "chatgpt": "codex-desktop"}.get(
-                        label, label
-                    )
-                )
-            )
-        from_aur = key in foreign and (
-            (HOME / ".cache/yay" / key / ".SRCINFO").is_file() or key in aur_known
-        )
-        if view == "unmanaged" and aliases & set(wanted.get("ignore", [])):
+        from_aur = key in aur_candidates and (key in aur_cached or key in aur_known)
+        prov_entry = provenance.get(key) if provenance else None
+        if view == "unmanaged" and (
+            key in ignores or (prov_entry and prov_entry["scopes"] and not prov_entry["scope"])
+        ):
             continue
-        desired = "install" if aliases & (installs | pinned) else "remove" if aliases & removals else ""
+        desired = "install" if key in (installs | pinned) else "remove" if key in removals else ""
+        if entry and not entry.get("eligible", True) and not enabled and not desired:
+            continue
         if view == "defaults" and key not in base:
             continue
-        if view == "catalog" and not route:
+        if view == "catalog" and not (
+            entry is not None
+            and (
+                entry["route"]
+                or (
+                    entry.get("menu_only")
+                    and (entry.get("eligible") or enabled or desired)
+                    and (entry.get("installer_kind") != "manual" or enabled or desired)
+                )
+            )
+        ):
             continue
-        if view == "user" and (not enabled or key in base):
+        if view == "user" and not (desired or (enabled and key not in base)):
             continue
         if view == "unmanaged" and (not enabled or key in base or desired):
             continue
-        if view == "all" and not (enabled or route or key in base or desired):
+        if view == "all" and not (
+            enabled
+            or key in base
+            or desired
+            or (
+                entry is not None
+                and (entry["route"] or (entry.get("menu_only") and entry.get("eligible")))
+            )
+        ):
             continue
+        version = versions.get(key, "")
+        kind = package_type(key, category, version)
+        cat_path, display_name, search_aliases = app_catalog.classify_package(
+            key,
+            app_type=kind,
+            catalog_entry=entry,
+            local_db=LOCAL_DB,
+            applications_dir=APPLICATIONS,
+            version=version,
+        )
+        if key in aur:
+            installer_kind = "aur"
+        elif key in manual:
+            installer_kind = "package"
+        elif standalone:
+            installer_kind = "mise"
+        elif entry and entry["installer_kind"] == "manual":
+            installer_kind = "manual"
+        elif entry and not entry.get("eligible", True):
+            installer_kind = "unavailable"
+        elif entry and entry["route"]:
+            installer_kind = "omarchy"
+        elif entry and entry["installer_kind"] == "curated":
+            installer_kind = "curated"
+        elif from_aur:
+            installer_kind = "aur"
+        elif key in versions or key in base:
+            installer_kind = "package"
+        else:
+            installer_kind = "package"
+        installer_packages = (
+            list(entry["installer_packages"])
+            if entry and entry.get("installer_packages") and key not in pinned
+            else ([key] if installer_kind in ("curated", "package", "aur") else [])
+        )
         out.append(
             {
                 "name": key,
-                "version": versions.get(key, ""),
+                "display_name": display_name,
+                "category_path": cat_path,
+                "search_aliases": search_aliases,
+                "version": version,
                 "description": descriptions.get(key, ""),
                 "installed": enabled,
                 "default": key in base,
                 "category": category,
-                "app_type": package_type(key, category, versions.get(key, "")),
+                "app_type": kind,
                 "route": route,
                 "source": "mise"
                 if standalone
                 else "AUR"
-                if from_aur
+                if (from_aur or key in aur)
                 else "Omarchy"
-                if route
+                if (route or (entry and entry.get("menu_only")))
                 else "Foreign"
                 if key in foreign
                 else "",
                 "desired": desired,
+                "preference_scope": prov_entry["scope"] if (prov_entry and desired) else "",
+                "preference_scopes": list(prov_entry["scopes"]) if prov_entry else [],
+                "inherited_scope": prov_entry.get("inherited_scope", "")
+                if (prov_entry and desired)
+                else "",
+                "inherited_action": prov_entry.get("inherited_action", "")
+                if (prov_entry and desired)
+                else "",
+                "installer_kind": installer_kind,
+                "installer_packages": installer_packages,
+                "eligible": bool(entry.get("eligible", True)) if entry else True,
+                "note": entry.get("note", "") if entry else "",
                 "aur": key in aur,
                 "manual": key in manual,
                 "package": key in versions,
@@ -424,30 +611,68 @@ def inventory(cfg, view="all"):
         stock = launchers()
         extra = {p.stem for p in LAUNCHERS.glob("*.desktop")} - stock
         definitions = custom.definitions(cfg)
-        for title in sorted(stock | extra | set(definitions)):
+        web = cfg.get("webapps", {})
+        configured_web = set(web.get("install", [])) | set(web.get("remove", []))
+        catalog_paths = {k: list(v["category_path"]) for k, v in cat.items() if v.get("category_path")}
+        for title in sorted(stock | extra | set(definitions) | configured_web):
             local_entry = LAUNCHERS / (title + ".desktop")
             exists = local_entry.is_file()
-            entry = local_entry if exists else OM / "applications" / local_entry.name
-            if view == "defaults" and title not in stock:
-                continue
-            if view in ("user", "unmanaged") and title in stock:
-                continue
-            web = cfg.get("webapps", {})
+            stock_entry = OM / "applications" / local_entry.name
+            entry = local_entry if exists else stock_entry
             desired = next((a for a in ("install", "remove") if title in web.get(a, [])), "")
             meta = custom.metadata(title, definitions.get(title), exists) if title not in stock else {}
             desired = meta.get("desired", desired)
-            if view == "unmanaged" and (desired or title in web.get("ignore", [])):
+            if view == "defaults" and title not in stock:
                 continue
+            if view == "user" and not (
+                desired or (title not in stock and (exists or meta.get("definition")))
+            ):
+                continue
+            if view == "unmanaged" and (
+                title in stock or not exists or desired or title in web.get("ignore", [])
+            ):
+                continue
+            l_type = meta.get("app_type") or launcher_type(entry)
+            if l_type == "unknown" and title in configured_web and not meta.get("custom"):
+                l_type = "web"
+            stock_origin = title in stock or (title in configured_web and not meta.get("custom"))
+            cat_path, display_name, search_aliases = app_catalog.classify_launcher(
+                title,
+                stock=stock_origin,
+                app_type=l_type,
+                custom=bool(meta.get("custom")),
+                desktop_path=entry if entry.is_file() else None,
+                catalog_paths=catalog_paths,
+            )
+            row_name = "launcher:" + title
+            prov_entry = provenance.get(row_name) if provenance else None
+            l_installer_kind = (
+                "custom_launcher" if meta.get("custom") else "launcher" if title in stock else "manual"
+            )
             out.append(
                 {
-                    "name": "launcher:" + title,
+                    "name": row_name,
+                    "display_name": display_name,
+                    "category_path": cat_path,
+                    "search_aliases": search_aliases,
                     "installed": exists,
                     "default": title in stock,
                     "category": "Launcher",
-                    "app_type": launcher_type(entry),
+                    "app_type": l_type,
                     "route": [],
                     "source": "",
                     "desired": desired,
+                    "preference_scope": prov_entry["scope"] if (prov_entry and desired) else "",
+                    "preference_scopes": list(prov_entry["scopes"]) if prov_entry else [],
+                    "inherited_scope": prov_entry.get("inherited_scope", "")
+                    if (prov_entry and desired)
+                    else "",
+                    "inherited_action": prov_entry.get("inherited_action", "")
+                    if (prov_entry and desired)
+                    else "",
+                    "installer_kind": l_installer_kind,
+                    "installer_packages": [],
+                    "note": "",
                     "protected": title not in stock,
                     **meta,
                 }
@@ -468,22 +693,83 @@ def inventory(cfg, view="all"):
     return sorted(out, key=rank)
 
 
+inventory._accepts_provenance = True
+
+
+def can_remove(row):
+    """Return True if Dotfiles has a safe executable removal path for this row."""
+    if row.get("protected"):
+        return False
+    if row.get("custom"):
+        return True
+    if row["name"].startswith("launcher:"):
+        return bool(row.get("default"))
+    return bool(row.get("package"))
+
+
+def can_install(row):
+    """Return True if Dotfiles has an executable installation path for this row."""
+    if row.get("protected"):
+        return False
+    if row.get("manual") or row.get("aur"):
+        return True
+    return row.get("installer_kind") not in ("manual", "unavailable")
+
+
 def lookup(rows, key):
     for row in rows:
         if row["name"] == key:
             return row
-    alias = PACKAGES.get(key, key)
+    alias = canonical_key(key)
     for row in rows:
         if row["name"] == alias:
             return row
+    low = key.lower()
+    for row in rows:
+        if low in (row.get("search_aliases") or []):
+            return row
+    cat = enriched_catalog()
+    entry = cat.get(alias) or cat.get(key)
+    if entry and (entry.get("installer_kind") == "manual" or not entry.get("eligible", True)):
+        kind = "manual" if entry.get("installer_kind") == "manual" else "unavailable"
+        return {
+            "name": entry["key"],
+            "display_name": entry.get("display_name", entry["key"]),
+            "category_path": list(entry.get("category_path") or ["other"]),
+            "search_aliases": list(entry.get("search_aliases") or [entry["key"].lower()]),
+            "route": [],
+            "installed": False,
+            "protected": False,
+            "aur": False,
+            "manual": False,
+            "package": False,
+            "eligible": bool(entry.get("eligible", True)),
+            "installer_kind": kind,
+            "installer_packages": [],
+            "preference_scope": "",
+            "preference_scopes": [],
+            "inherited_scope": "",
+            "inherited_action": "",
+            "note": entry.get("note", ""),
+        }
     name(key)
     return {
         "name": key,
+        "display_name": key,
+        "category_path": ["other"],
+        "search_aliases": [key.lower()],
         "route": [],
         "installed": False,
         "protected": False,
         "aur": False,
         "manual": False,
+        "installer_kind": "package",
+        "installer_packages": [key],
+        "preference_scope": "",
+        "preference_scopes": [],
+        "inherited_scope": "",
+        "inherited_action": "",
+        "note": "",
     }
 
 
@@ -520,8 +806,27 @@ def command(row, action):
         # Keep pacman's transaction summary and confirmation for removals.
         return ["sudo", "pacman", "-R", "--", key]
     require(action == "install", "Unknown app operation")
+    if not (row.get("manual") or row.get("aur")):
+        if row.get("installer_kind") == "manual":
+            raise ValueError("Install this item manually.")
+        if row.get("installer_kind") == "unavailable" or row.get("eligible") is False:
+            raise ValueError(
+                f"{row.get('display_name') or key} is not available for this system or region."
+            )
     if row["route"] and not (row["manual"] or row["aur"]):
         return ["omarchy", "install", *row["route"]]
+    if (
+        not row["route"]
+        and not (row.get("manual") or row.get("aur"))
+        and row.get("installer_kind") == "curated"
+        and row.get("installer_packages")
+    ):
+        pkgs = [name(pkg) for pkg in row["installer_packages"]]
+        if shutil.which("omarchy-pkg-add-curated"):
+            return ["omarchy-pkg-add-curated", *pkgs]
+        if run("pacman", "-Si", "--", pkgs[0], env={"LC_ALL": "C"}, check=False):
+            return ["omarchy", "pkg", "add", *pkgs]
+        return ["yay", "-Sa", "--", *pkgs]
     if not row["aur"] and (info := run("pacman", "-Si", "--", key, env={"LC_ALL": "C"}, check=False)):
         if key == "bitwarden-cli" and (conflict := node_conflict(info)):
             if row["manual"] or not shutil.which("mise"):

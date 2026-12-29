@@ -7,6 +7,7 @@ import qs.Commons as Commons
 import "components"
 import "views"
 import "Actions.js" as Actions
+import "AppGroups.js" as AppGroups
 
 Item {
   id: page
@@ -14,6 +15,7 @@ Item {
   required property var strings
   readonly property color ink: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
+  readonly property color warning: Commons.Color.warning
   readonly property color selectedFill: Style.selectedFillFor(ink, accent)
   readonly property var s: host.summary
   readonly property bool ready: !!s.ready && !!s.configured
@@ -26,9 +28,11 @@ Item {
   readonly property bool browsing: !item && !detail && !problem && !modal
   readonly property bool modal: !!pending || composing
   readonly property bool busy: worker.running
-  readonly property string query: searching ? search.text.toLowerCase() : ""
+  readonly property string query: searching ? search.text.trim().toLowerCase() : ""
   readonly property bool paged: tab===0 && sub>=1
   readonly property bool browsingFolder: browsing && tab===0 && sub>=1 && !!folder
+  readonly property bool browsingAppFolder: browsing && tab===1 && appPath.length>0 && !query
+  readonly property var appRows: tab===1 ? AppGroups.buildRows(entries, appPath, query, k => page.t(k)) : []
   readonly property var filtered: paged ? entries : filterRows(entries)
   readonly property var scopes: s.profile && s.profile !== "shared" ? ["shared",s.profile,"local"] : ["shared","local"]
   property int tab: 0
@@ -41,6 +45,26 @@ Item {
   property string scope: "shared"
   property string folder: ""
   property var folderInfo: ({})
+  property var appPath: []
+  property var appPathHistory: []
+  property string pendingAppFocusKey: ""
+  property string preSearchAppKey: ""
+  property bool hadAppQuery: false
+  onQueryChanged: {
+    if (tab !== 1) {
+      hadAppQuery = false
+      return
+    }
+    const hasQuery = !!query
+    if (hasQuery && !hadAppQuery) {
+      hadAppQuery = true
+    } else if (!hasQuery && hadAppQuery) {
+      hadAppQuery = false
+      const key = preSearchAppKey
+      preSearchAppKey = ""
+      Qt.callLater(() => restoreAppSelection(key))
+    }
+  }
   property bool stepUpAfterAction: false
   property int offset: 0
   property bool more: false
@@ -59,7 +83,7 @@ Item {
     if (detail || problem) return ["back"]
     if (!item) return list.actions
     if (item.id) return ["back","compare","restore"]
-    return ["back"].concat(tab===1 ? apps.appActions(item) : files.fileActions(item))
+    return ["back"].concat(tab===1 ? apps.appActions(item, scope) : files.fileActions(item))
   }
   readonly property string focusedAction: actions[actionFocus] || ""
   function actionLabel(key) {
@@ -73,12 +97,24 @@ Item {
   function t(k) { return strings.t(k) }
   function count(k,n) { return strings.tn(k,n).arg(Commons.I18n.formatNumber(n)) }
   function date(sec) { return new Date(sec*1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale),"MMM d  HH:mm") }
+  function listOf(v) { return AppGroups.toList(v) }
   function displayName(r) {
+    if (!r) return ""
     if (r.label) return t(r.label)
+    if (tab===1 && r.folder) return r.labelKey ? t(r.labelKey) : AppGroups.categoryLabel(r.path, k => page.t(k))
+    if (tab===1 && r.display_name) return r.display_name
     const raw = String(r.name || "").replace(/^launcher:/,"")
     if (browsingFolder && !query && raw.startsWith(folder+"/"))
       return raw.slice(folder.length+1)
     return raw
+  }
+  function appCategoryLabel(path) { return AppGroups.categoryPathLabel(path, k => page.t(k)) }
+  function appBreadcrumb() { return AppGroups.breadcrumbText(appPath, t(filters[sub]), k => page.t(k)) }
+  function scopeLabel(s) { return s==="local" ? t("localScope") : s==="shared" ? t("sharedScope") : settings.label(s) }
+  function isAppDrifted(r) { return AppGroups.isDrifted(r) }
+  function setScope(nextScope) {
+    scope=nextScope
+    if (actionFocus>=actions.length) actionFocus=Math.max(0, actions.length-1)
   }
   function appType(r) { return r.app_type ? t("app."+r.app_type) : "" }
   function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : "" }
@@ -87,11 +123,18 @@ Item {
       appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(query))
   }
   function resetPanel() { switchTab(0) }
+  function reopenPanel() {
+    pending=null; problem=""; detail=""; actionFocus=-1
+    forceActiveFocus()
+    refresh()
+  }
   function switchTab(n, filter=0) {
     helpOpen=false; item=null; pending=null; composing=false; stepUpAfterAction=false
-    folder=""; folderInfo=({}); offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
+    folder=""; folderInfo=({}); appPath=[]; appPathHistory=[]; pendingAppFocusKey=""; preSearchAppKey=""; hadAppQuery=false
+    offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
     settings.group=""; search.text=""; entries=[]; sub=filter
     tab=(n+tabs.length)%tabs.length
+    list.currentIndex=0
     searchDelay.stop()
     forceActiveFocus()
     refresh()
@@ -104,10 +147,44 @@ Item {
       if (busy) queued=["ignore",[]]
     } else if (paged) loadPage(offset)
     else if (tab===0) ask("list",["files",filters[sub]])
-    else if (tab===1) ask("list",["apps",filters[sub]])
-    else if (tab===2) ask("list",["history"])
+    else if (tab===1) {
+      if (!pendingAppFocusKey)
+        pendingAppFocusKey = item ? AppGroups.rowKey(item) : AppGroups.rowKey(list.current)
+      ask("list",["apps",filters[sub]])
+    } else if (tab===2) ask("list",["history"])
     else ask("info",["info"])
-    list.currentIndex=0
+    if (tab!==1) list.currentIndex=0
+  }
+  function openAppFolder(path) {
+    appPathHistory=AppGroups.toList(appPathHistory).concat([AppGroups.rowKey(list.current)])
+    appPath=AppGroups.toList(path)
+    preSearchAppKey=""
+    hadAppQuery=false
+    searching=false; search.text=""; actionFocus=-1
+    list.currentIndex=0; list.positionViewAtBeginning()
+  }
+  function parentAppFolder() {
+    const currentPath=AppGroups.toList(appPath)
+    if (!currentPath.length) return
+    const history=AppGroups.toList(appPathHistory)
+    const key=history.length ? history.pop() : ""
+    appPathHistory=history
+    appPath=currentPath.slice(0, currentPath.length-1)
+    preSearchAppKey=""
+    hadAppQuery=false
+    actionFocus=-1
+    Qt.callLater(() => restoreAppSelection(key))
+  }
+  function restoreAppSelection(key) {
+    if (tab!==1) return
+    const rows=appRows
+    const idx=key ? rows.findIndex(r => AppGroups.rowKey(r)===key) : -1
+    if (idx>=0) {
+      list.currentIndex=idx
+      list.positionViewAtIndex(idx, ListView.Contain)
+    } else {
+      list.currentIndex=Math.min(Math.max(0, list.currentIndex), Math.max(0, rows.length-1))
+    }
   }
   function loadPage(start) {
     offset=start; more=false; entries=[]; actionFocus=-1
@@ -182,7 +259,23 @@ Item {
           pending={args:["--yes","restore",data.oid],description:t("confirmRestore").arg(data.oid.slice(0,10),data.files.join("\n"))}
           actionFocus=0
         }
-      } else if (request==="list") entries=data
+      } else if (request==="list") {
+        entries=data
+        if (tab===1) {
+          if (item) {
+            const updated=data.find(r => r.name===item.name)
+            item=updated || null
+          }
+          const nextPath=AppGroups.validPath(entries, appPath)
+          if (nextPath.length!==appPath.length) {
+            appPath=nextPath
+            appPathHistory=appPathHistory.slice(0, nextPath.length)
+          }
+          const focusKey=pendingAppFocusKey
+          pendingAppFocusKey=""
+          Qt.callLater(() => restoreAppSelection(focusKey))
+        }
+      }
       else if (request==="show") {
         actionFocus=0
         if (typeof data==="string") detail=data || t("noDiff")
@@ -191,6 +284,7 @@ Item {
         else if (data.findings) detail=data.findings.join("\n") || t("healthy")
         else detail=JSON.stringify(data,null,2)
       } else {
+        if (tab===1 && item) pendingAppFocusKey = AppGroups.rowKey(item)
         composing=false; item=null; selected=[]; actionFocus=-1
         const stepUp=stepUpAfterAction
         stepUpAfterAction=false
@@ -221,9 +315,16 @@ Item {
     else if (detail || problem) { detail=""; problem="" }
     else if (item) item=null
     else if (tab===3 && settings.group) settings.show("")
-    else if (searching) { searching=false; search.text="" }
+    else if (searching) {
+      const key=tab===1 ? preSearchAppKey : ""
+      preSearchAppKey=""
+      hadAppQuery=false
+      searching=false; search.text=""
+      if (tab===1 && key) Qt.callLater(() => restoreAppSelection(key))
+    }
     else if (selected.length) selected=[]
     else if (tab===0 && sub>=1 && folder) parentFolder()
+    else if (tab===1 && appPath.length) parentAppFolder()
     else host.close()
     actionFocus=-1
     forceActiveFocus()
@@ -234,8 +335,10 @@ Item {
     if (tab===3) { settings.activate(r); return }
     if (r.key==="setup") { terminal(["setup"]); return }
     if (tab===0 && sub>=1 && r.folder && !r.protected) { openFolder(r.name); return }
-    item=r; scope="shared"
-    actionFocus=actions.length>1 && actions[1]!=="remove" ? 1 : 0
+    if (tab===1 && r.folder) { openAppFolder(r.path); return }
+    item=r
+    scope=tab===1 && r.preference_scope && scopes.includes(r.preference_scope) ? r.preference_scope : "shared"
+    actionFocus=actions.length>1 && actions[1]!=="remove" && actions[1]!=="forget" ? 1 : 0
   }
   function select(r) {
     if (tab!==0 || !r?.name) return
@@ -323,10 +426,10 @@ Item {
       if (event.modifiers===Qt.NoModifier && k===Qt.Key_P) { action("push"); return }
     }
     if (scopeRow.visible && ctrl && dx) {
-      scope=scopes[(scopes.indexOf(scope)+dx+scopes.length)%scopes.length]
+      setScope(scopes[(scopes.indexOf(scope)+dx+scopes.length)%scopes.length])
     } else if (filterRow.visible && !search.activeFocus && k>=Qt.Key_1 && k<Qt.Key_1+filters.length)
       switchTab(tab,k-Qt.Key_1)
-    else if (filterRow.visible && ctrl && dx) switchTab(tab,(sub+dx+filters.length)%filters.length)
+    else if (filterRow.visible && !search.activeFocus && ctrl && dx) switchTab(tab,(sub+dx+filters.length)%filters.length)
     else if (k===Qt.Key_Tab || k===Qt.Key_Backtab || (dx && (modal || item || actionFocus>=0))) {
       if (!actions.length) return
       forceActiveFocus()
@@ -339,15 +442,21 @@ Item {
       else openRow(list.current)
     } else if (composing) review.handle(k,dy,ctrl)
     else if (!browsing) details.move(dy)
-    else if (dx) switchTab(tab+dx)
+    else if (dx && !search.activeFocus) switchTab(tab+dx)
     else if (dy) { actionFocus=-1; list.move(dy) }
-    else if (k===Qt.Key_R) refresh()
-    else if (k===Qt.Key_Backspace && browsingFolder && !search.activeFocus) parentFolder()
-    else if (k===Qt.Key_Space) select(list.current)
-    else if (k===Qt.Key_D && tab===0 && list.current?.name) ask("show",["diff","--",list.current.name])
-    else if (k===Qt.Key_Slash && tab!==3) beginSearch()
+    else if (k===Qt.Key_R && !search.activeFocus) refresh()
+    else if (k===Qt.Key_Backspace && (browsingFolder || browsingAppFolder) && !search.activeFocus) {
+      if (browsingFolder) parentFolder(); else parentAppFolder()
+    }
+    else if (k===Qt.Key_Space && !search.activeFocus) select(list.current)
+    else if (k===Qt.Key_D && tab===0 && list.current?.name && !search.activeFocus) ask("show",["diff","--",list.current.name])
+    else if (k===Qt.Key_Slash && tab!==3 && !search.activeFocus) beginSearch()
+    else if (search.activeFocus) event.accepted=false
   }
-  function beginSearch() { searching=true; actionFocus=-1; search.forceActiveFocus() }
+  function beginSearch() {
+    if (tab===1 && !query) preSearchAppKey=AppGroups.rowKey(list.current)
+    searching=true; actionFocus=-1; search.forceActiveFocus()
+  }
   Process {
     id: worker
     stdout: StdioCollector { onStreamFinished: page.receive(text) }
@@ -411,10 +520,18 @@ Item {
       visible: page.searching && page.browsing
       hint: page.t("search")
       onTextChanged: {
-        if (page.list) page.list.currentIndex=0
+        if (page.tab===1) {
+          const hasQuery=!!text.trim()
+          if (hasQuery && !page.preSearchAppKey)
+            page.preSearchAppKey=AppGroups.rowKey(page.list.current)
+          if (hasQuery) page.list.currentIndex=0
+        } else if (page.list) {
+          page.list.currentIndex=0
+        }
         if (page.paged) { page.entries=[]; page.more=false; page.offset=0; searchDelay.restart() }
       }
       Keys.onReturnPressed: event => {event.accepted=true;page.forceActiveFocus()}
+      Keys.onEnterPressed: event => {event.accepted=true;page.forceActiveFocus()}
       Keys.onDownPressed: event => {event.accepted=true;page.forceActiveFocus()}
     }
     RowLayout {
@@ -432,6 +549,23 @@ Item {
         elide: Text.ElideMiddle
         font.bold: true
         tip: truncated ? text : page.folderInfo.rule || ""
+      }
+    }
+    RowLayout {
+      visible: page.browsingAppFolder
+      Layout.fillWidth: true
+      spacing: Style.space(6)
+      ActionButton {
+        icon: page.actionIcons.back
+        label: page.t("tip.backFolder")
+        onClicked: page.parentAppFolder()
+      }
+      TipLabel {
+        Layout.fillWidth: true
+        text: page.appBreadcrumb()
+        elide: Text.ElideMiddle
+        font.bold: true
+        tip: truncated ? text : ""
       }
     }
     TipLabel {
@@ -467,44 +601,102 @@ Item {
       font.bold: true
       text: page.pending ? page.t("danger") : page.item ? page.displayName(page.item) || page.t(page.item.key) : ""
     }
-    RowLayout {
-      id: scopeRow
-      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && (!page.item.protected || !!page.item.desired)
-      Label { text: page.t("scope") }
-      Repeater {
-        model: page.scopes
-        ActionButton {
-          required property string modelData
-          label: modelData==="local" ? page.t("localScope") : modelData==="shared" ? page.t("sharedScope") : settings.label(modelData)
-          chosen: page.scope===modelData
-          onClicked: page.scope=modelData
-        }
-      }
-    }
     Flickable {
       id: details
       visible: !page.browsing && !page.composing
       Layout.fillWidth: true
       Layout.fillHeight: true
       clip: true
-      contentHeight: body.implicitHeight
+      contentHeight: detailColumn.implicitHeight
       boundsBehavior: Flickable.StopAtBounds
       function move(d) { contentY=Math.max(0,Math.min(contentHeight-height,contentY+d*Style.space(42))) }
-      Label {
-        id: body
+      Column {
+        id: detailColumn
         width: details.width
-        wrapMode: Text.Wrap
-        elide: Text.ElideNone
-        text: {
-          const r=page.item
-          if (page.problem || page.detail) return page.problem || page.detail
-          if (page.pending) return page.pending.description
-          if (!r) return ""
-          if (r.id) return page.date(r.time)+"\n"+r.id
-          if (page.tab===1) return apps.description(r)
-          return r.rule || r.note || r.code || ""
+        spacing: Style.space(10)
+        readonly property bool appDetail: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail
+        readonly property var appMeta: appDetail ? apps.metadataRows(page.item) : []
+        onAppDetailChanged: details.contentY=0
+        GridLayout {
+          width: parent.width
+          visible: detailColumn.appDetail && detailColumn.appMeta.length > 0
+          columns: 2
+          columnSpacing: Style.space(14)
+          rowSpacing: Style.space(3)
+          Repeater {
+            model: detailColumn.appMeta.length * 2
+            Label {
+              required property int index
+              readonly property var rowData: detailColumn.appMeta[Math.floor(index / 2)] || ({})
+              readonly property bool isKey: index % 2 === 0
+              Layout.fillWidth: !isKey
+              Layout.alignment: Qt.AlignTop
+              wrapMode: isKey ? Text.NoWrap : Text.Wrap
+              elide: Text.ElideNone
+              opacity: isKey ? 0.68 : 1.0
+              color: !isKey && rowData.accent ? page.accent : page.ink
+              text: isKey ? String(rowData.label || "") : String(rowData.value || "")
+            }
+          }
         }
-        onTextChanged: details.contentY=0
+        Label {
+          id: detailScopeNotes
+          width: parent.width
+          visible: detailColumn.appDetail && !!text
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          opacity: 0.72
+          text: detailColumn.appDetail ? apps.scopeNotes(page.item) : ""
+        }
+        Label {
+          id: detailDrift
+          width: parent.width
+          visible: detailColumn.appDetail && !!text
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          color: page.warning
+          text: detailColumn.appDetail ? apps.driftLine(page.item) : ""
+        }
+        Label {
+          id: body
+          width: parent.width
+          visible: !!text
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          text: {
+            const r=page.item
+            if (page.problem || page.detail) return page.problem || page.detail
+            if (page.pending) return page.pending.description
+            if (!r) return ""
+            if (r.id) return page.date(r.time)+"\n"+r.id
+            if (page.tab===1) return apps.description(r)
+            return r.rule || r.note || r.code || ""
+          }
+          onTextChanged: details.contentY=0
+        }
+      }
+    }
+    Label {
+      id: detailFooter
+      Layout.fillWidth: true
+      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail && !!text
+      wrapMode: Text.Wrap
+      elide: Text.ElideNone
+      opacity: 0.6
+      text: page.tab===1 && page.item && !page.modal && !page.problem && !page.detail ? apps.footer(page.item) : ""
+    }
+    RowLayout {
+      id: scopeRow
+      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail && (!page.item.protected || !!page.item.desired || page.listOf(page.item.preference_scopes).length>0)
+      Label { text: page.t("scope") + ":" }
+      Repeater {
+        model: page.scopes
+        ActionButton {
+          required property string modelData
+          label: page.scopeLabel(modelData)
+          chosen: page.scope===modelData
+          onClicked: page.setScope(modelData)
+        }
       }
     }
     Rectangle { Layout.fillWidth:true; height:1; color:page.ink; opacity:0.15 }
@@ -513,14 +705,29 @@ Item {
       visible: page.actions.length>0
       Repeater {
         model: page.actions
-        ActionButton {
+        Row {
           required property string modelData
           required property int index
-          label: page.actionLabel(modelData)
-          icon: page.actionIcons[modelData] || ""
-          chosen: page.actionFocus===index
-          enabled: modelData==="back" || (!page.busy && (!page.composing || modelData==="cancel" || review.canSave))
-          onClicked: page.action(modelData)
+          spacing: Style.space(3)
+          readonly property bool showDivider: page.tab===1 && !!page.item && !page.modal && !page.detail && !page.problem
+            && index>0
+            && ["install","remove","repair"].includes(page.actions[index-1])
+            && ["keep","exclude","forget"].includes(modelData)
+          Rectangle {
+            visible: parent.showDivider
+            anchors.verticalCenter: parent.verticalCenter
+            width: 1
+            height: Style.space(18)
+            color: page.ink
+            opacity: 0.2
+          }
+          ActionButton {
+            label: page.actionLabel(parent.modelData)
+            icon: page.actionIcons[parent.modelData] || ""
+            chosen: page.actionFocus===parent.index
+            enabled: parent.modelData==="back" || (!page.busy && (!page.composing || parent.modelData==="cancel" || review.canSave))
+            onClicked: page.action(parent.modelData)
+          }
         }
       }
     }

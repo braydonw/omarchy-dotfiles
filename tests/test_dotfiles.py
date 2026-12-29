@@ -222,6 +222,7 @@ from common import LOCAL, HOME, load, profile
 s.choice = lambda prompt,options: "laptop"
 s.yes = lambda prompt: "Install" in prompt
 s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
 cfg.audit = lambda save: None
 cfg.apps.inventory = lambda config: []
 cfg.run = lambda *args: ""
@@ -232,7 +233,6 @@ s.wizard(lambda msg:None, lambda items: items)
 assert calls[-1] == ("systemctl","--user","enable","--now","dotfiles.timer")
 assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
 assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
-assert "dotfiles" in cfg.BINDINGS.read_text()
 assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
 assert load(LOCAL) == {"machine":{"profile":"laptop"}}
 assert load(cfg.SHARED)["sync"] == {"check_interval":"30m"}
@@ -256,6 +256,7 @@ import configuration as cfg
 s.choice = lambda prompt, options: "shared"
 s.yes = lambda prompt: False
 s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
 cfg.audit = lambda save: None
 cfg.apps.inventory = lambda config: []
 s.wizard(lambda msg: None, lambda items: items)
@@ -908,10 +909,9 @@ assert c.profile() == "desktop"
         self.assertEqual(view.count("Text {"), view.count("textFormat: Text.PlainText"))
         self.assertNotIn("Text.AutoText", view)
         self.assertIn("text: Safe.tipText(message)", view)
-        self.assertIn(
-            'tooltipText: Safe.tipText(row.panel.t("tip.install").arg(row.panel.displayName(row.entry)))',
-            view,
-        )
+        app_row = (ROOT / "components/AppRow.qml").read_text()
+        self.assertIn("tooltipText: Safe.tipText(", app_row)
+        self.assertIn('row.panel.t("tip.install").arg(row.displayLabel)', app_row)
         plugin = (ROOT / "Dotfiles.qml").read_text()
         self.assertIn('return translations.t("status." + root.indicator)', plugin)
         self.assertIn('translations.t("status.dirtyBehind")', plugin)
@@ -961,6 +961,9 @@ print(json.dumps(commands))
 import apps,configuration as c
 from types import SimpleNamespace
 apps.shutil=SimpleNamespace(which=lambda name:name)
+apps.OM=apps.HOME/"stock"
+apps.LOCAL_DB=apps.HOME/"pacman-local"
+apps.APPLICATIONS=apps.HOME/"usr-apps"
 apps.catalog=lambda:{}
 apps.defaults=lambda:set()
 apps.launchers=lambda:set()
@@ -998,6 +1001,9 @@ assert not c.LOCAL.exists()
         self.write(".config/dotfiles/config.toml", '[apps]\ninstall=["one","two"]')
         self.py("""
 import apps,configuration as c
+apps.OM=apps.HOME/"stock"
+apps.LOCAL_DB=apps.HOME/"pacman-local"
+apps.APPLICATIONS=apps.HOME/"usr-apps"
 apps.catalog=lambda:{}
 apps.defaults=lambda:set()
 apps.launchers=lambda:set()
@@ -1051,6 +1057,8 @@ print(json.dumps({p.stem:apps.launcher_type(p) for p in apps.HOME.glob("*.deskto
         rows = self.py("""
 import apps,json
 apps.OM = apps.HOME/"stock"
+apps.LOCAL_DB = apps.HOME/"pacman-local"
+apps.APPLICATIONS = apps.HOME/"usr-apps"
 apps.defaults = lambda: {"localsend","btop"}
 apps.catalog = lambda: {}
 apps.launchers = lambda: {"Maps","Monitor"}
@@ -1068,32 +1076,6 @@ print(json.dumps({r["name"]:[r["app_type"], r["installed"], r["desired"]]
                 "launcher:Monitor": ["tui", True, ""],
             },
         )
-
-    def test_bindings_and_conflicts(self):
-        result = self.py("""
-import configuration as c
-cfg=c.merge([{"keybindings":{"add":[{"key":"SUPER + CTRL + G","panel":"dotfiles"}]}}])
-c.run=lambda *args: 'SUPER CTRL + G   → Existing'
-try: c.bindings(cfg, "")
-except ValueError as e: print(e)
-else:raise AssertionError("overrode an existing shortcut")
-""")
-        self.assertIn("already in use", result)
-
-    def test_bindings_preserve_concurrent_edits_and_roll_back_errors(self):
-        self.write(".config/dotfiles/config.toml", '[keybindings]\nremove = ["SUPER + E"]\n')
-        self.py("""
-import configuration as c
-c.apps.inventory = lambda config: []
-c.run = lambda *a, **kw: "invalid" if a[1]=="configerrors" else ""
-c.BINDINGS.parent.mkdir(parents=True)
-def edit(message): c.BINDINGS.write_text("-- edited")
-for confirm, error in [(edit,"changed"), (lambda msg:None,"invalid")]:
-    try: c.apply(None,confirm,lambda items:items)
-    except ValueError as e: assert error in str(e)
-    else: raise AssertionError("unexpected binding write")
-    assert c.BINDINGS.read_text()=="-- edited"
-""")
 
     def test_custom_web_capture_plan_repair_and_forget(self):
         self.write(".config/dotfiles/config.toml", "version=1\n# Preserve this comment\n")
@@ -1116,6 +1098,7 @@ Icon=example
         result = self.py("""
 import apps,configuration as c,launchers as l,json
 from pathlib import Path
+apps.OM=apps.HOME/"stock"
 apps.defaults=lambda:set()
 apps.catalog=lambda:{}
 apps.launchers=lambda:set()
@@ -1701,6 +1684,7 @@ from common import HOME
 s.choice = lambda prompt, options: "desktop"
 s.yes = lambda prompt: False
 s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
 c.audit = lambda save: None
 c.apps.inventory = lambda cfg: [dict(name="example", desired="install", installed=(HOME/"installed").exists())]
 def install(app, action, confirm):
@@ -1833,6 +1817,949 @@ reset(); path = task()
 os.mkfifo(path / "data")
 rejected("special asset file")
 assert not marker.exists()
+""")
+
+    def test_enriched_inventory_and_user_view(self):
+        menu = {
+            "install.service.bitwarden": {
+                "label": "Bitwarden",
+                "action": 'omarchy-install-and-launch "Bitwarden" "bitwarden bitwarden-cli" "bitwarden-desktop"',
+            },
+            "install.service.sample-curated": {
+                "label": "Sample Curated",
+                "action": "omarchy-pkg-add-curated sample-curated",
+            },
+            "install.service.cn-only": {
+                "label": "CN Only",
+                "when": "omarchy-region-cn",
+                "action": "omarchy-pkg-add-curated cn-only-pkg",
+            },
+            "install.ai.cli.ollama": {
+                "label": "Ollama",
+                "action": "omarchy-install-ai-cli ollama",
+            },
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        for title, exec_line in (
+            ("Google Maps", "omarchy-launch-webapp https://maps.example/"),
+            ("foot", "foot"),
+        ):
+            self.write(f"stock/applications/{title}.desktop", f"[Desktop Entry]\nExec={exec_line}\n")
+        self.write(
+            ".local/share/applications/Docs.desktop",
+            "[Desktop Entry]\nName=Docs\nType=Application\nExec=omarchy-launch-webapp https://docs.example/\nIcon=web-browser\n",
+        )
+        self.write(
+            ".local/share/applications/Unlisted.desktop",
+            "[Desktop Entry]\nName=Unlisted\nType=Application\nExec=omarchy-launch-tui htop\nIcon=utilities-terminal\n",
+        )
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[apps]\ninstall = ["absent-wanted", "sample-curated"]\nremove = ["localsend"]\n'
+            'ignore = ["ignored-pkg"]\n'
+            '[webapps]\nremove = ["Google Maps"]\nignore = ["Ignored Web"]\n'
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://docs.example/"\n'
+            '[[launchers.tui]]\nname = "Remote TUI"\ncommand = "top"\n',
+        )
+        self.write(
+            ".local/share/applications/Ignored Web.desktop",
+            "[Desktop Entry]\nName=Ignored Web\nType=Application\nExec=omarchy-launch-webapp https://ig.example/\nIcon=web-browser\n",
+        )
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: {"localsend", "btop"}
+apps.catalog = lambda: {"firefox": ("browser", ["browser", "firefox"], "firefox")}
+apps.launchers = lambda: {"Google Maps", "foot"}
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "localsend 1.0\\nbtop 1.0\\nignored-pkg 1.0\\nextra-pkg 2.0"
+    if args[:2] == ("pacman", "-Qqe"):
+        return "localsend\\nbtop\\nignored-pkg\\nextra-pkg"
+    return ""
+apps.run = fake_run
+
+conf, prov = c.config_with_provenance()
+all_rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+expected_keys = {
+    "display_name", "category_path", "search_aliases", "preference_scope",
+    "preference_scopes", "installer_kind", "installer_packages", "note",
+}
+for r in all_rows.values():
+    assert expected_keys <= set(r), f"Missing keys on {r['name']}"
+
+# Non-eligible region and manual ollama metadata hidden when absent and unconfigured.
+assert "cn-only-pkg" not in all_rows
+assert "ollama" not in all_rows
+
+# Bitwarden curated metadata & note.
+bw = all_rows["bitwarden"]
+assert bw["display_name"] == "Bitwarden"
+assert bw["category_path"] == ["service"]
+assert bw["installer_kind"] == "curated"
+assert bw["installer_packages"] == ["bitwarden"]
+assert bw["source"] == "Omarchy"
+assert "Bitwarden CLI" in bw["note"]
+
+# Stock web app vs stock internal launcher vs custom web/tui launchers.
+assert all_rows["launcher:Google Maps"]["category_path"] == ["web", "builtin"]
+assert all_rows["launcher:Google Maps"]["installer_kind"] == "launcher"
+assert all_rows["launcher:Google Maps"]["preference_scope"] == "shared"
+assert all_rows["launcher:foot"]["category_path"] == ["system", "launchers"]
+assert all_rows["launcher:Docs"]["category_path"] == ["web", "custom"]
+assert all_rows["launcher:Docs"]["installer_kind"] == "custom_launcher"
+assert all_rows["launcher:Remote TUI"]["category_path"] == ["tui"]
+assert all_rows["launcher:Remote TUI"]["installer_kind"] == "custom_launcher"
+
+# Catalog includes eligible curated items and routes, excludes launchers and ollama.
+cat_rows = {r["name"]: r for r in apps.inventory(conf, "catalog", provenance=prov)}
+assert "firefox" in cat_rows and "sample-curated" in cat_rows and "bitwarden" in cat_rows
+assert "ollama" not in cat_rows and "cn-only-pkg" not in cat_rows
+assert not any(name.startswith("launcher:") for name in cat_rows)
+
+# Widened user ("My apps") view includes absent Keep installed and managed built-ins.
+user_rows = {r["name"]: r for r in apps.inventory(conf, "user", provenance=prov)}
+assert {
+    "absent-wanted", "sample-curated", "localsend", "extra-pkg", "ignored-pkg",
+    "launcher:Google Maps", "launcher:Docs", "launcher:Remote TUI", "launcher:Unlisted",
+} <= set(user_rows)
+assert "firefox" not in user_rows
+assert "btop" not in user_rows
+assert "launcher:foot" not in user_rows
+
+# Unmanaged remains unchanged: excludes managed and ignored items.
+unmanaged = {r["name"] for r in apps.inventory(conf, "unmanaged", provenance=prov)}
+assert unmanaged == {"extra-pkg", "launcher:Unlisted"}
+""")
+
+    def test_preference_provenance_and_ignore_clearing(self):
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[apps]\ninstall = ["cli-basecamp", "alpha", "beta", "gamma"]\n'
+            'remove = ["localsend"]\n'
+            '[webapps]\ninstall = ["Maps"]\n'
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\n',
+        )
+        self.write(
+            ".config/dotfiles/profiles/laptop.toml",
+            '[apps]\nremove = ["alpha"]\nignore = ["beta"]\n'
+            'install = ["vscode"]\n'
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
+        )
+        self.write(
+            ".config/dotfiles/local.toml",
+            '[machine]\nprofile = "laptop"\n'
+            '[apps]\ninstall = ["beta"]\nignore = ["gamma"]\n'
+            '[webapps]\nignore = ["Maps"]\n',
+        )
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: {"localsend"}
+apps.catalog = lambda: {
+    "cli-basecamp": ("cli", ["cli", "basecamp"], "basecamp"),
+    "visual-studio-code-bin": ("editor", ["editor", "vscode"], "vscode"),
+}
+apps.launchers = lambda: {"Maps"}
+apps.subprocess.run = lambda *args, **kw: (_ for _ in ()).throw(AssertionError(f"unexpected subprocess call: {args}"))
+apps.run = lambda *args, **kw: "gamma 1.0\\nlocalsend 1.0" if args[:2] == ("pacman", "-Q") else "gamma\\nlocalsend" if args[:2] == ("pacman", "-Qqe") else ""
+conf, prov = c.config_with_provenance("laptop")
+assert prov["basecamp-cli"] == {
+    "scope": "shared", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
+}
+assert prov["visual-studio-code-bin"] == {
+    "scope": "laptop", "scopes": ["laptop"], "inherited_scope": "", "inherited_action": ""
+}
+assert prov["alpha"] == {
+    "scope": "laptop", "scopes": ["shared", "laptop"], "inherited_scope": "shared", "inherited_action": "install"
+}
+assert prov["beta"] == {
+    "scope": "local", "scopes": ["shared", "local"], "inherited_scope": "laptop", "inherited_action": "ignore"
+}
+assert prov["gamma"] == {
+    "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
+}
+assert prov["launcher:Maps"] == {
+    "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
+}
+assert prov["launcher:Docs"] == {
+    "scope": "laptop", "scopes": ["shared", "laptop"], "inherited_scope": "shared", "inherited_action": "install"
+}
+# Never leak raw URLs or layer contents into provenance.
+assert "https://" not in repr(prov)
+
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+assert rows["gamma"]["desired"] == ""
+assert rows["gamma"]["preference_scope"] == ""
+assert rows["gamma"]["preference_scopes"] == ["shared"]
+assert rows["gamma"]["inherited_scope"] == ""
+assert rows["gamma"]["inherited_action"] == ""
+assert rows["alpha"]["preference_scope"] == "laptop"
+assert rows["alpha"]["preference_scopes"] == ["shared", "laptop"]
+assert rows["alpha"]["inherited_scope"] == "shared"
+assert rows["alpha"]["inherited_action"] == "install"
+assert rows["beta"]["preference_scope"] == "local"
+assert rows["beta"]["inherited_scope"] == "laptop"
+assert rows["beta"]["inherited_action"] == "ignore"
+assert rows["basecamp-cli"]["preference_scope"] == "shared"
+assert rows["visual-studio-code-bin"]["preference_scope"] == "laptop"
+assert rows["launcher:Maps"]["preference_scope"] == ""
+assert rows["launcher:Maps"]["preference_scopes"] == ["shared"]
+unmanaged = {r["name"] for r in apps.inventory(conf, "unmanaged", provenance=prov)}
+assert "gamma" not in unmanaged
+
+# Clearing local on beta actually falls through to laptop's ignore, suppressing shared's install.
+c.remember("beta", "forget", "local")
+conf2, prov2 = c.config_with_provenance("laptop")
+assert prov2["beta"] == {
+    "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
+}
+apps.run = lambda *args, **kw: "beta 1.0\\ngamma 1.0\\nlocalsend 1.0" if args[:2] == ("pacman", "-Q") else "beta\\ngamma\\nlocalsend" if args[:2] == ("pacman", "-Qqe") else ""
+rows2 = {r["name"]: r for r in apps.inventory(conf2, "all", provenance=prov2)}
+assert rows2["beta"]["desired"] == ""
+assert rows2["beta"]["preference_scope"] == ""
+assert rows2["beta"]["preference_scopes"] == ["shared"]
+assert rows2["beta"]["inherited_scope"] == ""
+assert rows2["beta"]["inherited_action"] == ""
+""")
+
+    def test_curated_menu_install_and_overrides(self):
+        self.py("""
+import apps
+from types import SimpleNamespace
+row = {
+    "name": "sample-pkg",
+    "route": [],
+    "installer_kind": "curated",
+    "installer_packages": ["sample-pkg", "sample-extra"],
+    "manual": False,
+    "aur": False,
+}
+apps.shutil = SimpleNamespace(which=lambda exe: "/usr/bin/" + exe if exe == "omarchy-pkg-add-curated" else None)
+apps.run = lambda *args, **kw: "repo-info" if args[:2] == ("pacman", "-Si") else ""
+assert apps.command(row, "install") == ["omarchy-pkg-add-curated", "sample-pkg", "sample-extra"]
+
+# Fallback when helper is absent.
+apps.shutil = SimpleNamespace(which=lambda exe: None)
+assert apps.command(row, "install") == ["omarchy", "pkg", "add", "sample-pkg", "sample-extra"]
+
+# Fallback to AUR when absent from sync repos (keeps all curated packages).
+apps.run = lambda *args, **kw: ""
+assert apps.command(row, "install") == ["yay", "-Sa", "--", "sample-pkg", "sample-extra"]
+
+# Explicit apps.packages / apps.aur overrides take precedence over curated helper.
+apps.shutil = SimpleNamespace(which=lambda exe: "/usr/bin/" + exe)
+apps.run = lambda *args, **kw: "repo-info" if args[:2] == ("pacman", "-Si") else ""
+assert apps.command(dict(row, manual=True), "install") == ["omarchy", "pkg", "add", "sample-pkg"]
+assert apps.command(dict(row, aur=True), "install") == ["yay", "-Sa", "--", "sample-pkg"]
+
+# Manual menu-only metadata refuses automated install.
+try:
+    apps.command(dict(row, name="ollama", installer_kind="manual", installer_packages=[]), "install")
+except ValueError as exc:
+    assert "manually" in str(exc).lower()
+else:
+    raise AssertionError("expected manual install refusal")
+""")
+
+    def test_bitwarden_herdr_independence_and_split_detection(self):
+        menu = {
+            "install.service.bitwarden": {
+                "label": "Bitwarden",
+                "action": 'omarchy-install-and-launch "Bitwarden" "bitwarden bitwarden-cli" "bitwarden-desktop"',
+            },
+            "install.ai.desktop.herdr": {
+                "label": "Herdr",
+                "action": "omarchy-install-ai-herdr",
+            },
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        self.write(
+            "stock/applications/Herdr.desktop", "[Desktop Entry]\nExec=omarchy-launch-tui herdr\n"
+        )
+        self.write(".config/mise/conf.d/dotfiles-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[apps]\ninstall = ["bitwarden", "herdr"]\n[webapps]\nremove = ["Herdr"]\n',
+        )
+        self.write(".local/share/herdr-app/herdr-app", "")
+        self.write(".local/share/applications/Xbox Cloud Gaming.desktop", "[Desktop Entry]\n")
+        for f in (
+            "Microsoft Outlook.desktop",
+            "Microsoft Word.desktop",
+            "Microsoft Excel.desktop",
+            "Microsoft PowerPoint.desktop",
+            "Microsoft Teams.desktop",
+            "Microsoft OneDrive.desktop",
+        ):
+            self.write(f".local/share/applications/{f}", "[Desktop Entry]\n")
+        (self.home / "Games/battlenet").mkdir(parents=True)
+        self.py("""
+import apps, configuration as c
+from types import SimpleNamespace
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: {"Herdr"}
+apps.catalog = lambda: {
+    "herdr": ("ai", ["ai", "herdr"], "herdr"),
+    "t3code-bin": ("ai", ["ai", "t3", "code"], "t3-code"),
+    "hermes": ("ai", ["ai", "hermes"], "hermes"),
+    "cli-basecamp": ("cli", ["cli", "basecamp"], "basecamp"),
+    "cli-hey": ("cli", ["cli", "hey"], "hey"),
+    "xbox-cloud": ("gaming", ["gaming", "xbox-cloud"], "xbox-cloud"),
+    "umu-launcher": ("gaming", ["gaming", "battlenet"], "battlenet"),
+    "microsoft": ("service", ["service", "microsoft"], "microsoft"),
+}
+apps.shutil = SimpleNamespace(
+    which=lambda exe: "/usr/bin/" + exe if exe in ("mise", "basecamp", "hey", "hermes-desktop") else None
+)
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "herdr 1.0\\nt3code-nightly-bin 0.9"
+    if args[:2] == ("pacman", "-Qqe"):
+        return "herdr\\nt3code-nightly-bin"
+    if args[:2] == ("mise", "which"):
+        return "bitwarden"
+    return ""
+apps.run = fake_run
+
+conf, prov = c.config_with_provenance()
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+assert rows["bitwarden"]["desired"] == "install"
+assert rows["bitwarden"]["installed"] is False
+assert rows["bitwarden-cli"]["desired"] == ""
+assert rows["bitwarden-cli"]["installed"] is True
+assert rows["bitwarden-cli"]["source"] == "mise"
+assert rows["bitwarden-cli"]["installer_kind"] == "mise"
+
+assert rows["herdr"]["desired"] == "install"
+assert rows["herdr"]["installed"] is True
+assert rows["ai-herdr-desktop"]["desired"] == ""
+assert rows["ai-herdr-desktop"]["installed"] is True
+assert rows["ai-herdr-desktop"]["category_path"] == ["ai", "desktop"]
+assert rows["launcher:Herdr"]["desired"] == "remove"
+
+assert rows["t3code-bin"]["installed"] is True
+assert rows["hermes-desktop"]["installed"] is True
+assert rows["basecamp-cli"]["installed"] is True
+assert rows["hey-cli"]["installed"] is True
+assert rows["xbox-cloud"]["installed"] is True
+assert rows["battlenet"]["installed"] is True
+assert "umu-launcher" not in rows
+assert rows["microsoft"]["installed"] is True
+
+assert apps.lookup(list(rows.values()), "cli-basecamp")["name"] == "basecamp-cli"
+assert apps.lookup(list(rows.values()), "cli-hey")["name"] == "hey-cli"
+assert apps.lookup(list(rows.values()), "hermes")["name"] == "hermes-desktop"
+assert apps.lookup(list(rows.values()), "herdr")["name"] == "herdr"
+assert apps.lookup(list(rows.values()), "ai-herdr-desktop")["name"] == "ai-herdr-desktop"
+""")
+
+    def test_baseline_catalog_unchanged_by_menu_only_items(self):
+        self.write(
+            "stock/default/omarchy/omarchy-menu.jsonc",
+            json.dumps(
+                {
+                    "install.service.bitwarden": {
+                        "label": "Bitwarden",
+                        "action": 'omarchy-install-and-launch "Bitwarden" "bitwarden" "bitwarden-desktop"',
+                    },
+                    "install.service.menu-extra": {
+                        "label": "Menu Extra",
+                        "action": "omarchy-pkg-add-curated menu-extra",
+                    },
+                }
+            ),
+        )
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "firefox": ("browser", ["browser", "firefox"], "firefox"),
+    "cli-basecamp": ("cli", ["cli", "basecamp"], "basecamp"),
+    "hermes": ("ai", ["ai", "hermes"], "hermes"),
+}
+c.run = lambda *args, **kw: "1.0.0"
+base = c.baseline()
+assert base["catalog"] == ["cli-basecamp", "firefox", "hermes"]
+enriched = apps.enriched_catalog()
+assert "bitwarden" in enriched and "menu-extra" in enriched
+assert "basecamp-cli" in enriched and "hermes-desktop" in enriched
+""")
+
+    def test_cli_show_formats_enriched_apps(self):
+        output = self.py(f"""
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+rows = [
+    {{
+        "name": "nordvpn-bin",
+        "display_name": "NordVPN",
+        "category_path": ["service"],
+        "installed": False,
+        "category": "service",
+        "app_type": "system",
+        "source": "Omarchy",
+        "desired": "install",
+        "preference_scope": "laptop",
+    }},
+    {{
+        "name": "launcher:Docs",
+        "display_name": "Docs",
+        "category_path": ["web", "custom"],
+        "installed": True,
+        "category": "Launcher",
+        "app_type": "web",
+        "source": "",
+        "desired": "install",
+        "preference_scope": "shared",
+        "change": "Icon changed",
+    }},
+]
+print(cli.show(rows))
+""")
+        self.assertIn("NordVPN [nordvpn-bin]", output)
+        self.assertIn("service", output)
+        self.assertIn("Keep installed (laptop)", output)
+        self.assertIn("Docs [launcher:Docs]", output)
+        self.assertIn("web/custom", output)
+        self.assertIn("Icon changed", output)
+
+    def test_no_duplicate_operations_for_aliased_and_literal_apps(self):
+        self.write(".config/dotfiles/config.toml", '[apps]\npackages = ["hermes"]\n')
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {"hermes": ("ai", ["ai", "hermes"], "hermes")}
+apps.run = lambda *args, **kw: ""
+ops = c.operations(c.config())
+assert [(o["kind"], o["name"], o["app"]["manual"]) for o in ops] == [("install", "hermes", True)]
+
+# Remove literal hermes when both hermes and hermes-desktop are installed produces exactly one removal of hermes.
+c.SHARED.write_text('[apps]\\nremove = ["hermes"]\\n')
+apps.run = lambda *args, **kw: (
+    "hermes 1.0\\nhermes-desktop 1.0" if args[:2] == ("pacman", "-Q")
+    else "hermes\\nhermes-desktop" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+conf, prov = c.config_with_provenance()
+ops = c.operations(conf, provenance=prov)
+assert [(o["kind"], o["name"]) for o in ops] == [("remove", "hermes")]
+
+# Cross-layer literal pin in shared + remove in local removes the literal package with local ownership.
+c.SHARED.write_text('[apps]\\npackages = ["hermes", "emacs"]\\n')
+c.LOCAL.write_text('[apps]\\nremove = ["hermes", "emacs"]\\n')
+apps.run = lambda *args, **kw: (
+    "hermes 1.0\\nhermes-desktop 1.0\\nemacs 1.0\\nomarchy-emacs 1.0" if args[:2] == ("pacman", "-Q")
+    else "hermes\\nhermes-desktop\\nemacs\\nomarchy-emacs" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+conf, prov = c.config_with_provenance()
+ops = c.operations(conf, provenance=prov)
+assert [(o["kind"], o["name"]) for o in ops] == [("remove", "emacs"), ("remove", "hermes")]
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+assert rows["emacs"]["preference_scope"] == "local"
+assert rows["omarchy-emacs"]["desired"] == ""
+assert rows["hermes"]["preference_scope"] == "local"
+assert rows["hermes-desktop"]["desired"] == ""
+c.LOCAL.write_text("")
+
+# Same-scope remove on literal hermes targets hermes; remove on alias emacs (pinned or unpinned) refuses silent re-aliasing.
+c.SHARED.write_text('[apps]\\npackages = ["hermes", "emacs"]\\n')
+c.remember("hermes", "remove", "shared")
+assert c.load(c.SHARED)["apps"]["remove"] == ["hermes"]
+for raw_cfg in ('[apps]\\npackages = ["emacs"]\\n', ""):
+    c.SHARED.write_text(raw_cfg)
+    try:
+        c.remember("emacs", "remove", "shared")
+    except ValueError as exc:
+        assert "aliases omarchy-emacs" in str(exc)
+    else:
+        raise AssertionError("expected alias collision guard for emacs")
+
+# Reaffirming Keep installed preserves explicit packages/aur overrides instead of downgrading to install.
+c.SHARED.write_text('[apps]\\npackages = ["ollama"]\\naur = ["custom-aur"]\\n')
+c.remember("ollama", "install", "shared")
+c.remember("custom-aur", "install", "shared")
+assert c.load(c.SHARED)["apps"]["packages"] == ["ollama"]
+assert c.load(c.SHARED)["apps"]["aur"] == ["custom-aur"]
+assert "install" not in c.load(c.SHARED)["apps"]
+
+# remember() + forget roundtrip preserves distinct literal vs aliased entries.
+c.SHARED.write_text("")
+c.remember("hermes", "packages", "shared")
+c.remember("hermes-desktop", "install", "shared")
+assert c.load(c.SHARED)["apps"]["packages"] == ["hermes"]
+assert c.load(c.SHARED)["apps"]["install"] == ["hermes-desktop"]
+c.remember("hermes-desktop", "forget", "shared")
+assert c.load(c.SHARED)["apps"]["packages"] == ["hermes"]
+assert c.load(c.SHARED)["apps"].get("install", []) == []
+c.remember("hermes", "forget", "shared")
+assert c.load(c.SHARED)["apps"].get("packages", []) == []
+
+c.remember("cli-basecamp", "install", "shared")
+c.remember("basecamp-cli", "forget", "shared")
+assert c.load(c.SHARED)["apps"].get("install", []) == []
+""")
+
+    def test_gaming_tools_and_battlenet_independence(self):
+        self.write(".config/dotfiles/config.toml", '[apps]\ninstall = ["gaming-tools"]\n')
+        self.py("""
+import apps, app_catalog, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "gaming-tools": ("gaming", ["gaming", "tools"], "tools"),
+    "umu-launcher": ("gaming", ["gaming", "battlenet"], "battlenet"),
+}
+apps.run = lambda *args, **kw: (
+    "mangohud 1.0\\numu-launcher 1.0" if args[:2] == ("pacman", "-Q")
+    else "mangohud\\numu-launcher" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+conf, prov = c.config_with_provenance()
+for view in ("catalog", "user", "all"):
+    rows = {r["name"]: r for r in apps.inventory(conf, view, provenance=prov)}
+    gt = rows["gaming-tools"]
+    assert gt["desired"] == "install", view
+    assert gt["installed"] is False, view
+    assert gt["package"] is False, view
+    assert gt["display_name"] == "Gaming Tools", view
+
+all_rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+# umu-launcher stays independent and is not labeled Battle.net.
+assert all_rows["umu-launcher"]["display_name"] == "umu-launcher"
+assert all_rows["umu-launcher"]["package"] is True
+assert all_rows["battlenet"]["display_name"] == "Battle.net"
+assert all_rows["battlenet"]["installed"] is False
+assert all_rows["battlenet"]["package"] is False
+for manual_row in (all_rows["battlenet"], all_rows["gaming-tools"]):
+    try:
+        apps.command(manual_row, "remove")
+    except ValueError as exc:
+        assert "manually" in str(exc).lower()
+    else:
+        raise AssertionError(f"expected manual removal refusal for {manual_row['name']}")
+
+# Full Gaming Tools package set marks it installed (respecting arch) and Keep removed does not emit failing ops.
+orig_x86 = app_catalog.is_x86
+app_catalog.is_x86 = lambda arch=None: True
+apps.run = lambda *args, **kw: (
+    "mangohud 1.0\\ngamescope 1.0\\ngamemode 1.0" if args[:2] == ("pacman", "-Q") else ""
+)
+assert {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}["gaming-tools"]["installed"] is False
+apps.run = lambda *args, **kw: (
+    "mangohud 1.0\\ngamescope 1.0\\ngamemode 1.0\\nlib32-mangohud 1.0\\nlib32-gamemode 1.0"
+    if args[:2] == ("pacman", "-Q") else ""
+)
+assert {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}["gaming-tools"]["installed"] is True
+(apps.HOME / "Games/battlenet").mkdir(parents=True, exist_ok=True)
+c.SHARED.write_text('[apps]\\nremove = ["gaming-tools", "battlenet"]\\n')
+rm_conf, rm_prov = c.config_with_provenance()
+assert c.operations(rm_conf, provenance=rm_prov) == []
+app_catalog.is_x86 = lambda arch=None: False
+apps.run = lambda *args, **kw: (
+    "mangohud 1.0\\ngamescope 1.0\\ngamemode 1.0" if args[:2] == ("pacman", "-Q") else ""
+)
+assert {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}["gaming-tools"]["installed"] is True
+app_catalog.is_x86 = orig_x86
+""")
+
+    def test_launcher_cross_section_conflict_and_scope_overrides(self):
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\n'
+            '[[launchers.tui]]\nname = "Stats"\ncommand = "top"\n',
+        )
+        self.write(
+            ".config/dotfiles/profiles/laptop.toml",
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
+        )
+        self.write(
+            ".config/dotfiles/local.toml",
+            '[machine]\nprofile = "laptop"\n'
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://local.example/"\n',
+        )
+        self.py("""
+import configuration as c, launchers as l
+c.apps.launchers = lambda: set()
+conf, prov = c.config_with_provenance("laptop")
+assert prov["launcher:Docs"] == {
+    "scope": "local",
+    "scopes": ["shared", "laptop", "local"],
+    "inherited_scope": "laptop",
+    "inherited_action": "install",
+}
+assert prov["launcher:Stats"] == {
+    "scope": "shared",
+    "scopes": ["shared"],
+    "inherited_scope": "",
+    "inherited_action": "",
+}
+c.remember("launcher:Docs", "forget", "local")
+conf2, prov2 = c.config_with_provenance("laptop")
+assert l.definitions(conf2)["Docs"][1]["url"] == "https://laptop.example/"
+assert prov2["launcher:Docs"]["scope"] == "laptop"
+assert prov2["launcher:Docs"]["inherited_scope"] == "shared"
+assert prov2["launcher:Docs"]["inherited_action"] == "install"
+
+# Reject cross-section conflict between webapps and launchers (same-layer and cross-layer).
+for layers in (
+    [{"webapps": {"install": ["Docs"]}, "launchers": {"web": [{"name": "Docs", "url": "https://x.example/"}]}}],
+    [{"webapps": {"remove": ["Stats"]}}, {"launchers": {"tui": [{"name": "Stats", "command": "top"}]}}],
+):
+    try:
+        c.merge(layers)
+    except ValueError as exc:
+        assert "webapps" in str(exc) and "launchers" in str(exc)
+    else:
+        raise AssertionError("expected cross-section conflict error")
+""")
+
+    def test_manual_ollama_lookup_and_remember_refusal(self):
+        menu = {
+            "install.ai.cli.ollama": {
+                "label": "Ollama",
+                "action": "omarchy-install-ai-cli ollama",
+            }
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        self.py(f"""
+import importlib.machinery, importlib.util, apps, configuration as c
+from types import SimpleNamespace
+loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {{}}
+apps.run = lambda *args, **kw: ""
+
+c.SHARED.parent.mkdir(parents=True, exist_ok=True)
+for config_text in ("", '[apps]\\ninstall = ["ollama"]\\n'):
+    c.SHARED.write_text(config_text)
+    try:
+        cli.main(SimpleNamespace(command="apps", args=["install", "ollama"], dry_run=True, yes=False, json=True))
+    except ValueError as exc:
+        assert "manually" in str(exc).lower()
+    else:
+        raise AssertionError(f"expected manual install refusal for config {{config_text!r}}")
+
+try:
+    cli.main(SimpleNamespace(command="apps", args=["remember", "ollama", "install"], dry_run=False, yes=False, json=True))
+except ValueError as exc:
+    assert "ollama-cuda" in str(exc)
+else:
+    raise AssertionError("expected remember refusal for manual ollama")
+
+# Explicit package variant via apps.packages is allowed.
+c.remember("ollama", "packages", "shared")
+assert c.load(c.SHARED)["apps"]["packages"] == ["ollama"]
+""")
+
+    def test_explicit_override_uses_literal_presence(self):
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[apps]\npackages = ["t3code-bin", "basecamp-cli", "hey-cli", "hermes-desktop"]\n'
+            'aur = ["aur-override"]\n',
+        )
+        self.write(".local/share/t3code/T3-Code.AppImage", "")
+        self.py("""
+import apps, configuration as c
+from types import SimpleNamespace
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "t3code-bin": ("ai", ["ai", "t3", "code"], "t3-code"),
+    "cli-basecamp": ("cli", ["cli", "basecamp"], "basecamp"),
+    "cli-hey": ("cli", ["cli", "hey"], "hey"),
+    "hermes": ("ai", ["ai", "hermes"], "hermes"),
+}
+apps.shutil = SimpleNamespace(
+    which=lambda exe: "/usr/bin/" + exe if exe in ("t3", "basecamp", "hey", "hermes-desktop") else None
+)
+apps.run = lambda *args, **kw: (
+    "t3code-nightly-bin 0.9" if args[:2] == ("pacman", "-Q")
+    else "t3code-nightly-bin" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+conf, prov = c.config_with_provenance()
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+for pkg in ("t3code-bin", "basecamp-cli", "hey-cli", "hermes-desktop"):
+    assert rows[pkg]["installed"] is False, pkg
+    assert rows[pkg]["installer_kind"] == "package", pkg
+    assert rows[pkg]["installer_packages"] == [pkg], pkg
+assert rows["aur-override"]["installed"] is False
+assert rows["aur-override"]["installer_kind"] == "aur"
+assert rows["aur-override"]["installer_packages"] == ["aur-override"]
+""")
+
+    def test_command_route_menu_eligibility(self):
+        menu = {
+            "install.service.dropbox": {
+                "label": "Dropbox",
+                "when": "omarchy-region-global",
+                "action": "omarchy-launch-floating-terminal-with-presentation omarchy-install-service-dropbox",
+            },
+            "install.service.microsoft": {
+                "label": "Microsoft",
+                "when": "omarchy-region-global",
+                "action": "omarchy-launch-floating-terminal-with-presentation omarchy-install-service-microsoft",
+            },
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "cn"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "dropbox": ("service", ["service", "dropbox"], "dropbox"),
+    "microsoft": ("service", ["service", "microsoft"], "microsoft"),
+}
+apps.run = lambda *args, **kw: ""
+
+# Absent and unconfigured Dropbox/Microsoft are hidden under region=cn.
+for view in ("catalog", "all"):
+    names = {r["name"] for r in apps.inventory({}, view)}
+    assert "dropbox" not in names and "microsoft" not in names
+
+# Looking up an ineligible route refuses installation instead of fabricating yay -Sa.
+ms_row = apps.lookup(apps.inventory({}, "all"), "microsoft")
+assert ms_row["installer_kind"] == "unavailable"
+try:
+    apps.command(ms_row, "install")
+except ValueError as exc:
+    assert "not available" in str(exc)
+else:
+    raise AssertionError("expected unavailable route refusal for microsoft")
+
+# Visible when configured, but ineligible route is still refused for install and omitted from executable ops.
+cfg = {"apps": {"install": ["dropbox"]}}
+for view in ("catalog", "all"):
+    rows = {r["name"]: r for r in apps.inventory(cfg, view)}
+    assert "dropbox" in rows
+    assert rows["dropbox"]["installer_kind"] == "unavailable"
+    assert rows["dropbox"]["eligible"] is False
+try:
+    apps.command(apps.lookup(apps.inventory(cfg, "all"), "dropbox"), "install")
+except ValueError as exc:
+    assert "not available" in str(exc)
+else:
+    raise AssertionError("expected unavailable route refusal for configured dropbox")
+assert c.operations(cfg) == []
+
+# Visible when installed.
+apps.run = lambda *args, **kw: (
+    "dropbox 1.0" if args[:2] == ("pacman", "-Q")
+    else "dropbox" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+assert "dropbox" in {r["name"] for r in apps.inventory({}, "all")}
+""")
+
+    def test_custom_launcher_remove_inheritance_and_absent_regional_webapps(self):
+        self.write(
+            ".config/dotfiles/config.toml",
+            '[webapps]\nremove = ["Regional WebApp"]\n\n'
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\nstate = "remove"\n',
+        )
+        self.write(
+            ".config/dotfiles/profiles/laptop.toml",
+            '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
+        )
+        self.write(".config/dotfiles/local.toml", '[machine]\nprofile = "laptop"\n')
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {}
+apps.run = lambda *args, **kw: ""
+
+conf, prov = c.config_with_provenance()
+for view in ("user", "all"):
+    rows = {r["name"]: r for r in apps.inventory(conf, view, provenance=prov)}
+    docs = rows["launcher:Docs"]
+    assert docs["desired"] == "install", view
+    assert docs["preference_scope"] == "laptop", view
+    assert docs["inherited_scope"] == "shared", view
+    assert docs["inherited_action"] == "remove", view
+
+    regional = rows["launcher:Regional WebApp"]
+    assert regional["desired"] == "remove", view
+    assert regional["installed"] is False, view
+    assert regional["preference_scope"] == "shared", view
+    assert regional["category_path"] == ["web", "builtin"], view
+
+# Clearing the absent regional [webapps] preference edits [webapps] instead of failing in custom launchers.
+c.remember("launcher:Regional WebApp", "forget", "shared")
+assert c.load(c.SHARED).get("webapps", {}).get("remove", []) == []
+""")
+
+    def test_installed_aur_installer_kind(self):
+        self.write(".local/state/dotfiles/aur.json", json.dumps(["sample-aur"]))
+        self.write(
+            ".cache/yay/completion.cache",
+            "other-pkg\tAUR\ncompletion-aur\tAUR\nabsent-aur\tAUR\nrepo-pkg\textra\n",
+        )
+        self.write(".cache/paru/clone/paru-aur/.SRCINFO", "pkgbase = paru-aur\n")
+        self.py("""
+import apps
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {}
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "sample-aur 1.0\\ncompletion-aur 1.0\\nparu-aur 1.0\\nlocal-only 1.0"
+    if args[:2] == ("pacman", "-Qqe"):
+        return "sample-aur\\ncompletion-aur\\nparu-aur\\nlocal-only"
+    if args[:2] == ("pacman", "-Qqm"):
+        return "sample-aur\\ncompletion-aur\\nparu-aur\\nlocal-only"
+    return ""
+apps.run = fake_run
+rows = {r["name"]: r for r in apps.inventory({"apps": {"install": ["absent-aur"]}}, "all")}
+for pkg in ("sample-aur", "completion-aur", "paru-aur", "absent-aur"):
+    assert rows[pkg]["source"] == "AUR", (pkg, rows[pkg]["source"])
+    assert rows[pkg]["installer_kind"] == "aur", (pkg, rows[pkg]["installer_kind"])
+assert rows["local-only"]["source"] == "Foreign"
+""")
+
+    def test_multiline_sorted_app_lists_and_setup_order_preserved(self):
+        self.py("""
+import configuration as c
+from common import SHARED, load, update
+
+# Single entry stays on one line; multiple entries expand to one per line, sorted alphabetically.
+c.remember("zeta", "install", "shared")
+raw1 = SHARED.read_text()
+assert 'install = ["zeta"]\\n' in raw1
+
+c.remember("alpha", "install", "shared")
+c.remember("Beta", "install", "shared")
+raw3 = SHARED.read_text()
+assert 'install = [\\n  "alpha",\\n  "Beta",\\n  "zeta",\\n]\\n' in raw3
+assert load(SHARED)["apps"]["install"] == ["alpha", "Beta", "zeta"]
+
+# Updating back down to a single entry collapses cleanly to one line.
+c.remember("alpha", "forget", "shared")
+c.remember("Beta", "forget", "shared")
+raw_back = SHARED.read_text()
+assert 'install = ["zeta"]\\n' in raw_back
+
+# setup.run preserves explicit task ordering (not sorted) while formatting multiline when > 1 item.
+update(SHARED, "setup", {"run": ["second", "first"]})
+raw_setup = SHARED.read_text()
+assert 'run = [\\n  "second",\\n  "first",\\n]\\n' in raw_setup
+assert load(SHARED)["setup"]["run"] == ["second", "first"]
+""")
+
+    def test_setup_wizard_offers_remove_preinstalls_before_apply(self):
+        self.py("""
+import setup as s
+import configuration as cfg
+from common import HOME
+
+events = []
+s.choice = lambda prompt, options: "shared"
+s.yes = lambda prompt: "preinstalls" in prompt.lower()
+s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
+s.shutil.which = lambda cmd: f"/usr/bin/{cmd}" if cmd in ("omarchy", "omarchy-remove-preinstalls") else None
+cfg.audit = lambda save: None
+orig_run = s.run
+def fake_run(*args, **kw):
+    if args == ("omarchy", "remove", "preinstalls"):
+        events.append(("remove-preinstalls", kw.get("interactive")))
+        return ""
+    return orig_run(*args, **kw)
+s.run = fake_run
+cfg.apply = lambda which, confirm, choose, recover=None: events.append(("apply", which)) or {"profile": which, "applied": 0}
+
+s.wizard(lambda msg: None, lambda items: items)
+assert events == [("remove-preinstalls", True), ("apply", "shared")], events
+
+# Once ~/.local/state/omarchy/preinstalls-removed exists, the prompt is skipped.
+marker = HOME / ".local/state/omarchy/preinstalls-removed"
+marker.parent.mkdir(parents=True, exist_ok=True)
+marker.write_text("")
+events.clear()
+s.wizard(lambda msg: None, lambda items: items)
+assert events == [("apply", "shared")], events
+""")
+
+    def test_setup_configure_hostname(self):
+        self.py("""
+import builtins
+import setup as s
+
+calls = []
+s.shutil.which = lambda cmd: "/usr/bin/hostnamectl" if cmd == "hostnamectl" else None
+s.run = lambda *args, **kw: "omarchy" if args == ("hostnamectl", "--static") else calls.append((args, kw.get("interactive"))) or ""
+
+# Blank input keeps the current hostname.
+builtins.input = lambda prompt="": ""
+s.configure_hostname(lambda msg: calls.append(("confirm", msg)))
+assert calls == [], calls
+
+# Valid hostname confirms and invokes hostnamectl set-hostname interactively.
+builtins.input = lambda prompt="": "workstation-1"
+s.configure_hostname(lambda msg: calls.append(("confirm", msg)))
+assert calls == [
+    ("confirm", "Set system hostname to workstation-1?"),
+    (("hostnamectl", "set-hostname", "workstation-1"), True),
+], calls
+
+# Invalid hostname is rejected before confirmation or hostnamectl.
+calls.clear()
+builtins.input = lambda prompt="": "-bad name!"
+try:
+    s.configure_hostname(lambda msg: calls.append(("confirm", msg)))
+except ValueError as exc:
+    assert "letters, digits, and hyphens" in str(exc)
+else:
+    raise AssertionError("expected invalid hostname rejection")
+assert calls == []
 """)
 
 

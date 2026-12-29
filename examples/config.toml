@@ -8,6 +8,7 @@ packages = []
 aur = []
 
 [webapps]
+install = []
 remove = []
 
 [plugins]
@@ -15,11 +16,6 @@ install = []
 
 [defaults]
 # browser = "firefox"
-
-[[keybindings.add]]
-key = "SUPER + CTRL + G"
-description = "Dotfiles"
-panel = "dotfiles"
 
 [sync]
 # Fetch origin without changing local files. Set to "off" to disable remote checks.

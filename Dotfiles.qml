@@ -15,6 +15,8 @@ Panel {
   property var summary: ({ files: [] })
   property string preview: ""
   property bool fetching: false
+  property double closedAt: 0
+  readonly property int resetIdleMs: 5 * 60 * 1000
   readonly property string indicator: {
     const s = summary
     if (preview) return preview
@@ -46,7 +48,12 @@ Panel {
     if (opened) {
       refresh()
       const page = card.ensureContent()
-      if (page) page.resetPanel()
+      if (page) {
+        if (!closedAt || Date.now() - closedAt >= resetIdleMs) page.resetPanel()
+        else page.reopenPanel()
+      }
+    } else {
+      closedAt = Date.now()
     }
   }
   Process {

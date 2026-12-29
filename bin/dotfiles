@@ -143,7 +143,8 @@ def main(o):
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
-        return apps.command(apps.lookup(apps.inventory(cfg.config()), args[1]), arg)
+        conf, prov = cfg.config_with_provenance()
+        return apps.command(apps.lookup(apps.inventory(conf, provenance=prov), args[1]), arg)
     if o.dry_run and op not in READ and op not in ("restore", "push", "pull", "sync"):
         return {
             "preview": [op, *args],
@@ -233,9 +234,11 @@ def main(o):
                 repo.file_action("add", [icon])
             return result
         if arg in ("install", "remove"):
-            return apps.apply(apps.lookup(apps.inventory(cfg.config()), args[1]), arg, confirm)
+            conf, prov = cfg.config_with_provenance()
+            return apps.apply(apps.lookup(apps.inventory(conf, provenance=prov), args[1]), arg, confirm)
         require(arg in ("", "all", "user", "catalog", "defaults", "unmanaged"), "Unknown apps view")
-        return apps.inventory(cfg.config(), arg or "all")
+        conf, prov = cfg.config_with_provenance()
+        return apps.inventory(conf, arg or "all", provenance=prov)
     if op == "status":
         return repo.status()
     require(repo.exists(), "Run dotfiles setup first.")
@@ -305,14 +308,19 @@ def show(value):
             if not isinstance(x, dict):
                 return str(x)
             if "installed" in x:
-                kind = apps.TYPES.get(x["app_type"], "Other")
-                category = "" if x["category"] == "Launcher" else x["category"]
+                display = x.get("display_name") or x["name"]
+                label = display if display == x["name"] else f"{display} [{x['name']}]"
+                category_path = "/".join(x.get("category_path") or [])
+                if not category_path:
+                    category_path = "" if x.get("category") == "Launcher" else x.get("category", "")
                 preference = {"install": "Keep installed", "remove": "Keep removed"}.get(
                     x["desired"], ""
                 )
+                if preference and x.get("preference_scope"):
+                    preference = f"{preference} ({x['preference_scope']})"
                 state = "Installed" if x["installed"] else "Absent"
                 return (
-                    f"{x['name']:<36} {state:<10} {kind:<8} {x['source']:<9} {category:<10} {preference} {x.get('change', '')}"
+                    f"{label:<40} {state:<10} {category_path:<16} {x.get('source', ''):<9} {preference} {x.get('change', '')}"
                 ).rstrip()
             return "  ".join(
                 str(x[k])[:10] if k == "id" else str(x[k])

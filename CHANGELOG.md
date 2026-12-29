@@ -4,6 +4,30 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
+### Added
+
+- Category folder navigation across all four **Apps** filters (**Custom**, **Omarchy**, **Available**, and **All**) aligned with Omarchy's Install menu, including **Web Apps** (**Built-In** and **Custom**), **AI** (**Desktop** and **CLI**), **TUI**, **Gaming**, and **System** (**Core**, **Fonts**, **Libraries**, and **Launchers**) subfolders.
+- Read-only discovery of Omarchy's shipped `omarchy-menu.jsonc` Install entries in `lib/app_catalog.py`, surfacing curated packages such as Bitwarden, Slack, Notion, Cursor, Sublime Text, Vim, LM Studio, GitHub CLI, Minecraft, and Moonlight with safe synchronous installs via `omarchy-pkg-add-curated`.
+- Preference provenance (`preference_scope` and `preference_scopes`) in `dotfiles apps --json` and the app details view, defaulting the scope selector to the owning scope and explaining when clearing an override reveals an inherited preference.
+- Managed item counts on Apps folder rows, aligned key/value App Details metadata (`Status:`, `Category:`, `Type:`, `Package:`/`Launcher:`, `Source:`, `Saved:`), theme-yellow (`Commons.Color.warning`) `⚠` drift warnings, compact preference and AUR badges, two-line category and package subtitles in flat search results, an `Applies to:` scope selector placed directly above the app action bar, and a visual divider between immediate machine actions and saved preference actions.
+- Optional early `omarchy remove preinstalls` prompt in `dotfiles setup` (before applying saved preferences, skipped when `~/.local/state/omarchy/preinstalls-removed` already exists) so fresh machines can start clean and re-add only desired preinstalls.
+- Optional hostname prompt in `dotfiles setup` (showing the current static hostname and allowing you to keep it or set a new one via `hostnamectl`).
+- Panel state retention for 5 minutes after closing (preserving the active tab, filter, folder path, search, and open app details with an in-place live refresh on reopen before resetting back to **Files → Changed** after 5 minutes idle).
+
+### Changed
+
+- Renamed the first two **Apps** filters to **Custom** (`dotfiles apps user`) and **Omarchy** (`dotfiles apps defaults`) so personal additions and preferences contrast clearly with Omarchy defaults. **Custom** now includes all saved **Keep installed** and **Keep removed** preferences alongside installed extras and custom launchers, including absent apps and managed Omarchy defaults, while keeping `dotfiles apps unmanaged` and `version = 1` TOML configuration unchanged.
+- Saved `[apps]` and `[webapps]` lists now sort alphabetically and write one entry per line whenever a list has more than one entry, while preserving user ordering for order-sensitive lists such as `[setup].run`.
+- Expanded offline AUR source detection to check `yay`'s local `completion.cache` and `paru`'s local cache alongside `.SRCINFO` and `aur.json`, keeping the **AUR** badge visible even when a configured AUR package is uninstalled.
+- Separated the bundled `herdr` package, `launcher:Herdr`, and `ai-herdr-desktop`, kept `bitwarden` and `bitwarden-cli` independent, fixed detection for split/AppImage installers (`basecamp-cli`, `hey-cli`, `hermes-desktop`, `t3code-bin`, `xbox-cloud`, `microsoft`), and kept `omarchy-baseline.json` audit keys compatible.
+- Added explicit `version = 1` headers to `examples/desktop.toml` and `examples/laptop.toml`, added `[webapps].install = []` to `examples/config.toml`, and documented auto-themed `.svg.tpl` icons for custom launchers in `README.md`.
+
+### Removed
+
+- Removed `[keybindings]` TOML management (`bindings.lua` marked block writes) so Hyprland shortcuts are managed directly in `~/.config/hypr/bindings.lua`.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added
@@ -122,7 +146,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.4.0...v0.5.0
