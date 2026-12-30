@@ -12,10 +12,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "bin/dotfiles"
+CLI = ROOT / "bin/omasync"
 
 
-class Dotfiles(unittest.TestCase):
+class Omasync(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -321,10 +321,10 @@ calls = []
 run = s.run
 s.run = lambda *a,**kw: calls.append(a) if a[0]=="systemctl" else run(*a,**kw)
 s.wizard(lambda msg:None, lambda items: items)
-assert calls[-1] == ("systemctl","--user","enable","--now","dotfiles.timer")
-assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
-assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
-assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
+assert calls[-1] == ("systemctl","--user","enable","--now","omasync.timer")
+assert (HOME / ".config/systemd/user/omasync.service").is_file()
+assert (HOME / ".agents/skills/omasync/SKILL.md").is_file()
+assert "plugins/braydonw.omasync/shell.bash" in (HOME/".bashrc").read_text()
 assert load(LOCAL) == {"version": 1, "machine": {"profile": "laptop"}}
 assert LOCAL.read_text() == 'version = 1\\n\\n[machine]\\nprofile = "laptop"\\n'
 assert load(cfg.SHARED)["sync"] == {"check_interval":"30m"}
@@ -341,12 +341,17 @@ assert profile()=="shared"
 
     def test_setup_preserves_existing_reminder_preferences(self):
         original = '[notifications]\nunpushed_after = "2h"\n'
-        shared = self.write(".config/dotfiles/config.toml", original)
+        shared = self.write(".config/omasync/config.toml", original)
+        bashrc_line = (
+            '[[ -r "$HOME/.config/omarchy/plugins/braydonw.omasync/shell.bash" ]] '
+            '&& source "$HOME/.config/omarchy/plugins/braydonw.omasync/shell.bash"\n'
+        )
+        bashrc = self.write(".bashrc", bashrc_line)
         self.py("""
 import setup as s
 import configuration as cfg
 s.choice = lambda prompt, options: "shared"
-s.yes = lambda prompt: False
+s.yes = lambda prompt: "Bash tab completion" in prompt
 s.commit_identity = lambda repo: None
 s.configure_hostname = lambda confirm: None
 cfg.audit = lambda save: None
@@ -355,6 +360,7 @@ s.wizard(lambda msg: None, lambda items: items)
 assert cfg.config()["notifications"] == {"unpushed_after": "2h"}
 """)
         self.assertEqual(shared.read_text(), original)
+        self.assertEqual(bashrc.read_text(), bashrc_line)
 
     def test_suggestion_only_uses_selected_changes(self):
         self.write(".config/foo", "selected")
@@ -615,7 +621,7 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
             ".gitignore",
             "*.log\ntmp/\n/Work/\n/Desktop/\n/.z-file\n"
             "/.agents/skills/superwhisper\n/.agents/skills/omarchy-*\n"
-            "/.agents/skills/omarchy\n/.agents/skills/dotfiles\n"
+            "/.agents/skills/omarchy\n/.agents/skills/omasync\n"
             "!/.config/tool/keep.toml\n/.config/tool/*\n/.a-folder/\n",
         )
         self.write(".config/demo.conf", "d")
@@ -633,9 +639,9 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
             "\n"
             "# Dotfiles\n"
             "/.a-folder/\n"
-            "/.agents/skills/dotfiles\n"
             "/.agents/skills/omarchy\n"
             "/.agents/skills/omarchy-*\n"
+            "/.agents/skills/omasync\n"
             "/.agents/skills/superwhisper\n"
             "/.config/tool/*\n"
             "!/.config/tool/keep.toml\n"
@@ -682,7 +688,7 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         self.assertNotIn("mostly in C", text)
         self.assertIn("git ls-files --others --exclude-from=.git/info/exclude", text)
         self.assertIn("/.custom-local", text)
-        self.assertIn("/.config/dotfiles/local.toml", text)
+        self.assertIn("/.config/omasync/local.toml", text)
 
     def test_nested_unignore_keeps_siblings_ignored(self):
         self.write(".gitignore", "/.config/cache/\n")
@@ -697,7 +703,7 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         )
         self.cli("ignore", key)
         self.assertEqual(len(self.cli("ignored")), 3)
-        self.cli("unignore", ".config/dotfiles/local.toml", fail=True)
+        self.cli("unignore", ".config/omasync/local.toml", fail=True)
 
     def test_untrack_ignore_and_rollback(self):
         self.cli("untrack-ignore", ".config/foo", "missing", fail=True)
@@ -736,8 +742,12 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
             ".ssh/id_rsa",
             ".config/gh/hosts.yml",
             ".config/Bitwarden CLI/data.json",
+            ".config/mise/conf.d/omasync-bitwarden.toml",
             ".config/mise/conf.d/dotfiles-bitwarden.toml",
+            ".config/omasync/local.toml",
             ".config/dotfiles/local.toml",
+            ".local/state/omasync/tasks.json",
+            ".local/state/dotfiles/tasks.json",
         ):
             self.write(path, "# private")
             self.cli("add", path, fail=True)
@@ -935,14 +945,14 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         self.py("from setup import checkout,Repo; checkout(Repo('~/.test'),lambda message:None)")
         self.assertEqual((self.home / ".config/foo").read_text(), "one\n")
         self.assertEqual((self.home / ".dotfiles/example").read_text(), "unchanged")
-        backups = list(self.home.glob(".local/state/dotfiles/backups/*/.config/foo"))
+        backups = list(self.home.glob(".local/state/omasync/backups/*/.config/foo"))
         self.assertEqual(backups[0].read_text(), "keep me")
 
     def test_profiles(self):
         config = self.write(
-            ".config/dotfiles/config.toml", 'version=1\n[apps]\ninstall = [\n "test",\n]\n# retain\n'
+            ".config/omasync/config.toml", 'version=1\n[apps]\ninstall = [\n "test",\n]\n# retain\n'
         )
-        self.write(".config/dotfiles/profiles/laptop.toml", '[apps]\nremove=["test"]\ninstall=["abc"]')
+        self.write(".config/omasync/profiles/laptop.toml", '[apps]\nremove=["test"]\ninstall=["abc"]')
         self.cli("apps", "remember", "new", "install")
         self.assertIn("# retain", config.read_text())
         data = json.loads(
@@ -962,11 +972,11 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         for filename, text in examples.items():
             self.assertNotIn("bar", tomllib.loads(text), filename)
         for filename in ("desktop.toml", "laptop.toml"):
-            self.write(f".config/dotfiles/profiles/{filename}", examples[filename])
+            self.write(f".config/omasync/profiles/{filename}", examples[filename])
         profiles = self.cli("profile", "list")["profiles"]
         self.assertIn("desktop", profiles)
         self.assertIn("laptop", profiles)
-        for layer in (".config/dotfiles/config.toml", ".config/dotfiles/profiles/laptop.toml"):
+        for layer in (".config/omasync/config.toml", ".config/omasync/profiles/laptop.toml"):
             self.write(layer, '[bar]\nenable = ["omarchy.power"]\n')
             failure = self.cli("validate", fail=True)["failure"]
             self.assertIn("bar", failure)
@@ -982,7 +992,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
         self.assertNotIn("migrate", " ".join(self.cli("doctor")["findings"]))
         for name in ("desktop.toml", "laptop.toml"):
             self.write(
-                f".config/dotfiles/profiles/{name}",
+                f".config/omasync/profiles/{name}",
                 "[notifications]\nremote_changes = false\n",
             )
         self.assertNotIn("drift", self.cli("status"))
@@ -1009,7 +1019,7 @@ assert c.profile() == "desktop"
         self.cli("add", str(shell))
         self.cli("checkpoint", "Track layout")
         self.cli("push", "--yes")
-        self.write(".config/dotfiles/templates/shell.json", "invalid, must never be loaded")
+        self.write(".config/omasync/templates/shell.json", "invalid, must never be loaded")
         self.write(".config/superwhisper/preferences.json", '{"useDefaultInputDevice":true}')
         shell.write_text('{"version":1,"bar":{"layout":{}}}')
         self.write(".config/foo", "selected change")
@@ -1029,8 +1039,8 @@ assert c.profile() == "desktop"
     def test_dry_run(self):
         self.cli("discard", ".config/foo", "--dry-run")
         self.cli("settings", "checks", "30m", "--dry-run")
-        self.assertFalse((self.home / ".config/dotfiles/local.toml").exists())
-        self.assertFalse((self.home / ".config/dotfiles/config.toml").exists())
+        self.assertFalse((self.home / ".config/omasync/local.toml").exists())
+        self.assertFalse((self.home / ".config/omasync/config.toml").exists())
         self.assertEqual(tomllib.loads((ROOT / "examples/config.toml").read_text())["version"], 1)
 
     def test_plain_text(self):
@@ -1041,10 +1051,20 @@ assert c.profile() == "desktop"
         app_row = (ROOT / "components/AppRow.qml").read_text()
         self.assertIn("tooltipText: Safe.tipText(", app_row)
         self.assertIn('row.panel.t("tip.install").arg(row.displayLabel)', app_row)
-        plugin = (ROOT / "Dotfiles.qml").read_text()
+        plugin = (ROOT / "Omasync.qml").read_text()
+        manifest = json.loads((ROOT / "manifest.json").read_text())
+        self.assertEqual(manifest["id"], "braydonw.omasync")
+        self.assertEqual(manifest["entryPoints"]["barWidget"], "Omasync.qml")
+        self.assertIn('moduleName: "braydonw.omasync"', plugin)
+        self.assertIn('ipcTarget: "braydonw.omasync"', plugin)
         self.assertIn('return translations.t("status." + root.indicator)', plugin)
         self.assertIn('translations.t("status.dirtyBehind")', plugin)
         self.assertIn('translations.t("status.conflict")', plugin)
+        shell_rc = (ROOT / "shell.bash").read_text()
+        self.assertIn(" -o default omasync", shell_rc)
+        self.assertIn(" changed ", shell_rc)
+        self.assertIn(" edit ", shell_rc)
+        self.assertNotIn("df()", shell_rc)
         self.assertNotIn("bar.run(", view)
         self.assertNotIn("shell=True", (ROOT / "lib/common.py").read_text())
 
@@ -1085,7 +1105,7 @@ print(json.dumps(commands))
         )
 
     def test_node_conflict_uses_standalone_bitwarden(self):
-        self.write(".config/dotfiles/config.toml", '[apps]\ninstall=["bitwarden-cli"]')
+        self.write(".config/omasync/config.toml", '[apps]\ninstall=["bitwarden-cli"]')
         self.py("""
 import apps,configuration as c
 from types import SimpleNamespace
@@ -1127,7 +1147,7 @@ assert not c.LOCAL.exists()
 """)
 
     def test_install_failure_recovery(self):
-        self.write(".config/dotfiles/config.toml", '[apps]\ninstall=["one","two"]')
+        self.write(".config/omasync/config.toml", '[apps]\ninstall=["one","two"]')
         self.py("""
 import apps,configuration as c
 apps.OM=apps.HOME/"stock"
@@ -1207,8 +1227,8 @@ print(json.dumps({r["name"]:[r["app_type"], r["installed"], r["desired"]]
         )
 
     def test_custom_web_capture_plan_repair_and_forget(self):
-        self.write(".config/dotfiles/config.toml", "version=1\n# Preserve this comment\n")
-        self.write(".config/dotfiles/profiles/laptop.toml", "[apps]\ninstall=[]\n")
+        self.write(".config/omasync/config.toml", "version=1\n# Preserve this comment\n")
+        self.write(".config/omasync/profiles/laptop.toml", "[apps]\ninstall=[]\n")
         self.write(
             ".local/share/applications/Example.desktop",
             """[Desktop Entry]
@@ -1270,7 +1290,7 @@ print(json.dumps([saved["track_icon"],calls]))
         path, calls = json.loads(result)
         self.assertEqual((self.home / path).read_bytes(), icon.read_bytes())
         self.assertEqual(calls, [["omarchy", "webapp", "install", "Example"]] * 2)
-        self.assertIn("# Preserve", (self.home / ".config/dotfiles/config.toml").read_text())
+        self.assertIn("# Preserve", (self.home / ".config/omasync/config.toml").read_text())
 
     def test_create_tui_and_local_favicon(self):
         self.py("""
@@ -1303,13 +1323,13 @@ assert l.definitions(c.config())["Monitor"][1]["command"]=="btop"
         ]:
             self.cli("apps", "create", "web", title, url, "browser", "--yes", fail=True)
         self.cli("apps", "create", "tui", "Test", "sh -c whoami", "terminal", "--yes", fail=True)
-        self.assertFalse((self.home / ".config/dotfiles/config.toml").exists())
+        self.assertFalse((self.home / ".config/omasync/config.toml").exists())
         self.write(
             ".local/share/applications/Test.desktop",
             "[Desktop Entry]\nName=Test\nType=Application\nIcon=test\nExec=sh -c 'echo test'\n",
         )
         self.write(
-            ".config/dotfiles/config.toml", '[[launchers.web]]\nname="Test"\nurl="https://example.org"\n'
+            ".config/omasync/config.toml", '[[launchers.web]]\nname="Test"\nurl="https://example.org"\n'
         )
         self.py("""
 import launchers as l,configuration as c
@@ -1318,14 +1338,14 @@ row=l.metadata("Test",l.definitions(c.config())["Test"],True)
 assert row["protected"] and row["change"]
 """)
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[[launchers.web]]\nname="Test"\nurl="https://example.org"\nicon="../other.png"\n',
         )
         self.cli("validate", fail=True)
 
     def test_favicon_uses_only_origin_and_never_shares_local_override(self):
         self.write(
-            ".config/dotfiles/local.toml",
+            ".config/omasync/local.toml",
             '[[launchers.web]]\nname="Docs"\nurl="https://private.example/"\n',
         )
         self.py("""
@@ -1348,7 +1368,7 @@ assert not c.SHARED.exists()
     def test_interval_and_reminders_stay_above_custom_launchers(self):
         reminders = '# Local reminders\n[notifications]\nuncommitted_after = "2h"\n'
         for initial in ("", reminders, (ROOT / "examples/config.toml").read_text()):
-            shared = self.write(".config/dotfiles/config.toml", initial)
+            shared = self.write(".config/omasync/config.toml", initial)
             self.py("""
 import launchers as l
 from common import SHARED, atomic
@@ -1377,23 +1397,23 @@ atomic(SHARED, l.rewrite(SHARED, "Docs", "web", {"name": "Docs", "url": "https:/
 
     def test_shared_interval_and_overrides(self):
         self.assertEqual(self.cli("info")["checks"], "30m")
-        local = self.write(".config/dotfiles/local.toml", '[machine]\nprofile="laptop"\n')
-        self.write(".config/dotfiles/profiles/laptop.toml", '[sync]\ncheck_interval="1h"')
+        local = self.write(".config/omasync/local.toml", '[machine]\nprofile="laptop"\n')
+        self.write(".config/omasync/profiles/laptop.toml", '[sync]\ncheck_interval="1h"')
         self.assertEqual(self.cli("settings", "checks", "4h"), {"checks": "1h", "sharedChecks": "4h"})
-        shared = self.home / ".config/dotfiles/config.toml"
+        shared = self.home / ".config/omasync/config.toml"
         self.assertEqual(tomllib.loads(shared.read_text()), {"sync": {"check_interval": "4h"}})
         self.assertNotIn("sync", tomllib.loads(local.read_text()))
         local.write_text(local.read_text() + '[sync]\ncheck_interval="off"')
         self.assertEqual(self.cli("settings")["checks"], "off")
         self.assertEqual(self.cli("info")["sharedChecks"], "4h")
         self.cmd(CLI, "tick")
-        self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
-        self.assertTrue((self.home / ".local/state/dotfiles/status.json").exists())
+        self.assertFalse((self.home / ".local/state/omasync/network.json").exists())
+        self.assertTrue((self.home / ".local/state/omasync/status.json").exists())
         shared.write_text('[sync]\ncheck_interval="1m"')
         self.cli("validate", fail=True)
 
     def notification_fixture(self):
-        self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
+        self.write(".config/omasync/local.toml", '[machine]\nprofile="shared"')
         for program in ("omarchy", "omarchy-shell"):
             stub = self.write(
                 "bin/" + program,
@@ -1425,7 +1445,7 @@ with (pathlib.Path.home() / "messages").open("a") as f:
 
     def test_pulled_interval_controls_next_tick(self):
         self.notification_fixture()
-        self.incoming_commit('[sync]\ncheck_interval="off"\n', ".config/dotfiles/config.toml")
+        self.incoming_commit('[sync]\ncheck_interval="off"\n', ".config/omasync/config.toml")
         self.cli("pull", "--yes")
         self.assertEqual(self.cli("info")["checks"], "off")
         self.incoming_commit("another change")
@@ -1435,15 +1455,15 @@ with (pathlib.Path.home() / "messages").open("a") as f:
         self.cli("settings", "checks", "30m")
         self.cmd(CLI, "tick")
         self.assertEqual(self.cli("status")["behind"], 1)
-        self.assertEqual(self.alerts()[-1][3], "Dotfiles update needs review")
+        self.assertEqual(self.alerts()[-1][3], "Omasync update needs review")
         self.assertEqual(
-            self.cli("status")["files"], [{"name": ".config/dotfiles/config.toml", "code": " M"}]
+            self.cli("status")["files"], [{"name": ".config/omasync/config.toml", "code": " M"}]
         )
 
     def test_local_only_and_unreachable_origin(self):
-        self.write(".config/dotfiles/local.toml", '[machine]\nprofile="shared"')
+        self.write(".config/omasync/local.toml", '[machine]\nprofile="shared"')
         self.cmd(CLI, "tick")
-        self.assertFalse((self.home / ".local/state/dotfiles/network.json").exists())
+        self.assertFalse((self.home / ".local/state/omasync/network.json").exists())
         self.notification_fixture()
         self.incoming_commit("remote")
         self.cli("fetch")
@@ -1464,18 +1484,18 @@ with (pathlib.Path.home() / "messages").open("a") as f:
                     "notification",
                     "send",
                     "--sticky",
-                    "Dotfiles update available",
+                    "Omasync update available",
                     "1 incoming commit. Ready to pull.",
                     "--exec",
                     "omarchy-shell",
-                    "dotfiles",
+                    "braydonw.omasync",
                     "open",
                 ]
             ],
         )
         f = self.write(".config/foo", "edit")
         self.cmd(CLI, "tick")
-        self.assertEqual(self.alerts()[-2], ["notifications", "dismiss", "Dotfiles update available"])
+        self.assertEqual(self.alerts()[-2], ["notifications", "dismiss", "Omasync update available"])
         self.assertIn("Review uncommitted changes", self.alerts()[-1][4])
         self.cli("pull", "--yes", fail=True)
         self.assertEqual(f.read_text(), "edit")
@@ -1489,9 +1509,9 @@ with (pathlib.Path.home() / "messages").open("a") as f:
         self.assertEqual(self.alerts()[-1][4], "2 incoming commits. Ready to pull.")
         self.cli("pull", "--yes")
         self.assertEqual(f.read_text(), "next")
-        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Dotfiles update available"])
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Omasync update available"])
         self.assertNotIn(
-            "remote", json.loads((self.home / ".local/state/dotfiles/tick.json").read_text())
+            "remote", json.loads((self.home / ".local/state/omasync/tick.json").read_text())
         )
 
     def test_divergence_and_unresolved_conflicts(self):
@@ -1516,7 +1536,7 @@ with (pathlib.Path.home() / "messages").open("a") as f:
         )
         self.assertTrue(self.cli("status")["conflict"])
         self.cmd(CLI, "tick")
-        self.assertEqual(self.alerts()[-1][3], "Dotfiles has unresolved conflicts")
+        self.assertEqual(self.alerts()[-1][3], "Omasync has unresolved conflicts")
 
     def test_blocked_pull_and_notification_controls(self):
         self.notification_fixture()
@@ -1528,20 +1548,20 @@ with (pathlib.Path.home() / "messages").open("a") as f:
         self.cli("fetch")
         self.cmd(CLI, "tick")
         self.assertEqual(self.alerts(), [])
-        config = self.write(".config/dotfiles/config.toml", "[notifications]\nremote_changes=false")
+        config = self.write(".config/omasync/config.toml", "[notifications]\nremote_changes=false")
         self.cmd(CLI, "tick")
         self.assertEqual(self.alerts(), [])
         config.write_text("[notifications]\nremote_changes=true")
         self.cmd(CLI, "tick")
-        self.assertEqual(self.alerts()[-1][3], "Dotfiles pull blocked")
+        self.assertEqual(self.alerts()[-1][3], "Omasync pull blocked")
         self.assertEqual(local.read_text(), "local")
         self.cli("settings", "checks", "off")
-        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Dotfiles pull blocked"])
+        self.assertEqual(self.alerts()[-1], ["notifications", "dismiss", "Omasync pull blocked"])
 
     def test_reminder_timing_and_delivery_retry(self):
         self.notification_fixture()
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[notifications]\nuncommitted_after="1h"\nunpushed_after="30m"',
         )
         self.write(".config/foo", "checkpoint")
@@ -1560,11 +1580,11 @@ with patch.object(n.time, "time", side_effect=[10000,11799,11800,13600,13601]), 
 """)
         self.assertEqual(
             [a[3] for a in self.alerts()],
-            ["Dotfiles has unpushed commits", "Dotfiles has uncommitted changes"],
+            ["Omasync has unpushed commits", "Omasync has uncommitted changes"],
         )
         for alert in self.alerts():
             self.assertEqual(alert[:3], ["notification", "send", "--sticky"])
-            self.assertEqual(alert[-4:], ["--exec", "omarchy-shell", "dotfiles", "open"])
+            self.assertEqual(alert[-4:], ["--exec", "omarchy-shell", "braydonw.omasync", "open"])
         self.incoming_commit("new")
         self.cli("fetch")
         self.py("""
@@ -1575,12 +1595,12 @@ with patch.object(n, "run", side_effect=ValueError("offline")):
     n.tick(Repo())
 """)
         self.cmd(CLI, "tick")
-        self.assertEqual(self.alerts()[-1][3], "Dotfiles branches diverged")
+        self.assertEqual(self.alerts()[-1][3], "Omasync branches diverged")
 
     def test_sticky_local_reminders_clear_independently_and_restart(self):
         self.notification_fixture()
         shared = self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[sync]\ncheck_interval="off"\n[notifications]\nuncommitted_after="1h"\nunpushed_after="1h"\n',
         )
         self.write(".config/foo", "one outgoing checkpoint")
@@ -1620,16 +1640,16 @@ for now in {times!r}:
         self.assertEqual(len(self.alerts()), 6)
 
     def test_setup_tasks_merge_profiles_and_local(self):
-        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["shared-task"]\n')
-        self.write(".config/dotfiles/profiles/laptop.toml", '[setup]\nrun = ["laptop-task"]\n')
-        self.write(".config/dotfiles/profiles/desktop.toml", '[setup]\nrun = ["desktop-task"]\n')
+        self.write(".config/omasync/config.toml", '[setup]\nrun = ["shared-task"]\n')
+        self.write(".config/omasync/profiles/laptop.toml", '[setup]\nrun = ["laptop-task"]\n')
+        self.write(".config/omasync/profiles/desktop.toml", '[setup]\nrun = ["desktop-task"]\n')
         self.write(
-            ".config/dotfiles/local.toml",
+            ".config/omasync/local.toml",
             '[machine]\nprofile = "laptop"\n\n[setup]\nrun = ["local-task"]\n',
         )
         for task in ("shared-task", "laptop-task", "desktop-task", "local-task"):
             install = self.write(
-                f".config/dotfiles/setup/{task}/install",
+                f".config/omasync/setup/{task}/install",
                 f'#!/bin/sh\necho {task} >> "$HOME/marker"\n',
             )
             install.chmod(0o755)
@@ -1655,13 +1675,13 @@ assert c.profile() == "desktop" and not c.plan()
 """)
 
     def test_setup_task_plan_execution_cancel_and_receipt(self):
-        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        self.write(".config/omasync/config.toml", '[setup]\nrun = ["example"]\n')
         install = self.write(
-            ".config/dotfiles/setup/example/install",
+            ".config/omasync/setup/example/install",
             '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\n',
         )
         install.chmod(0o755)
-        asset = self.write(".config/dotfiles/setup/example/files/asset.txt", "one\n")
+        asset = self.write(".config/omasync/setup/example/files/asset.txt", "one\n")
         self.py(f"""
 import importlib.machinery, importlib.util, configuration as c
 from common import HOME
@@ -1672,7 +1692,7 @@ marker = HOME / "marker"
 def setup_rows(rows):
     return [(row["kind"], row["name"]) for row in rows if row["kind"] == "setup"]
 assert setup_rows(c.plan()) == [("setup", "example")]
-loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+loader = importlib.machinery.SourceFileLoader("omasync_cli", {str(CLI)!r})
 spec = importlib.util.spec_from_loader(loader.name, loader)
 cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
@@ -1709,7 +1729,7 @@ assert setup_rows(c.plan()) == [("setup", "example")]
 c.apply(None, lambda message: None, lambda items: items)
 assert marker.read_text().splitlines() == ["run", "run"]
 assert not c.plan()
-assert sorted(p.name for p in (HOME / ".config/dotfiles/setup/example").rglob("*")) == [
+assert sorted(p.name for p in (HOME / ".config/omasync/setup/example").rglob("*")) == [
     "asset.txt", "files", "install"]
 """)
         self.py("""
@@ -1722,9 +1742,9 @@ assert (HOME / "marker").read_text().splitlines() == ["run", "run"]
 """)
 
     def test_setup_task_failure_leaves_task_for_retry(self):
-        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        self.write(".config/omasync/config.toml", '[setup]\nrun = ["example"]\n')
         install = self.write(
-            ".config/dotfiles/setup/example/install",
+            ".config/omasync/setup/example/install",
             '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\ntest -f "$HOME/allow"\n',
         )
         install.chmod(0o755)
@@ -1749,13 +1769,13 @@ assert not c.plan()
 """)
 
     def test_setup_task_requires_packages_and_rechecks_choice(self):
-        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        self.write(".config/omasync/config.toml", '[setup]\nrun = ["example"]\n')
         install = self.write(
-            ".config/dotfiles/setup/example/install",
+            ".config/omasync/setup/example/install",
             '#!/bin/sh\nprintf "run\\n" >> "$HOME/marker"\n',
         )
         install.chmod(0o755)
-        self.write(".config/dotfiles/setup/example/packages", "missing-dependency\n")
+        self.write(".config/omasync/setup/example/packages", "missing-dependency\n")
         fakebin = self.base / "fakebin"
         fakebin.mkdir()
         pacman = fakebin / "pacman"
@@ -1771,16 +1791,16 @@ try:
 except Exception:
     pass
 assert not (HOME / "marker").exists(), "executed with a missing package dependency"
-(HOME / ".config/dotfiles/setup/example/packages").unlink()
+(HOME / ".config/omasync/setup/example/packages").unlink()
 c.apply(None, lambda message: None, lambda items: items)
 assert (HOME / "marker").read_text().splitlines() == ["run"]
 assert not c.plan()
 (HOME / "marker").unlink()
-(HOME / ".config/dotfiles/setup/example/asset.txt").write_text("reviewed\\n")
+(HOME / ".config/omasync/setup/example/asset.txt").write_text("reviewed\\n")
 called = []
 def changed(items):
     called.append(items)
-    task = HOME / ".config/dotfiles/setup/example"
+    task = HOME / ".config/omasync/setup/example"
     (task / "asset.txt").write_text("changed after choice\\n")
     return items
 try:
@@ -1794,14 +1814,14 @@ assert (HOME / "marker").read_text().splitlines() == ["run"]
 """)
 
     def test_desktop_wizard_installs_packages_before_tasks(self):
-        self.write(".config/dotfiles/config.toml", "")
+        self.write(".config/omasync/config.toml", "")
         self.write(
-            ".config/dotfiles/profiles/desktop.toml",
+            ".config/omasync/profiles/desktop.toml",
             '[apps]\ninstall = ["example"]\n[setup]\nrun = ["example"]\n',
         )
-        self.write(".config/dotfiles/setup/example/packages", "example\n")
+        self.write(".config/omasync/setup/example/packages", "example\n")
         self.write(
-            ".config/dotfiles/setup/example/install",
+            ".config/omasync/setup/example/install",
             '#!/bin/sh\ntest -f "$HOME/installed" && echo task >> "$HOME/order"\n',
         ).chmod(0o755)
         pacman = self.write("bin/pacman", '#!/bin/sh\ntest -f "$HOME/installed" && echo "example 1"\n')
@@ -1829,12 +1849,12 @@ assert (HOME/"order").read_text().splitlines()==["package","task"]*2
 """)
 
     def test_setup_service_health_is_read_only(self):
-        self.write(".config/dotfiles/config.toml", '[setup]\nrun = ["example"]\n')
+        self.write(".config/omasync/config.toml", '[setup]\nrun = ["example"]\n')
         script = self.write(
-            ".config/dotfiles/setup/example/install", '#!/bin/sh\necho run >> "$HOME/ran"\n'
+            ".config/omasync/setup/example/install", '#!/bin/sh\necho run >> "$HOME/ran"\n'
         )
         script.chmod(0o755)
-        self.write(".config/dotfiles/setup/example/services", "example.service\n")
+        self.write(".config/omasync/setup/example/services", "example.service\n")
         fake = self.write(
             "bin/systemctl",
             '#!/bin/sh\ncase "$1" in\n'
@@ -1860,12 +1880,12 @@ assert (HOME / "ran").read_text().splitlines()==["run"]
 """)
 
     def test_doctor_checks_active_tasks_and_validate_checks_all_profiles(self):
-        self.write(".config/dotfiles/profiles/desktop.toml", '[setup]\nrun = ["example"]\n')
+        self.write(".config/omasync/profiles/desktop.toml", '[setup]\nrun = ["example"]\n')
         self.assertEqual(self.cli("doctor")["profile"], "shared")
         self.assertIn("example", self.cli("validate", fail=True)["failure"])
-        self.write(".config/dotfiles/local.toml", '[machine]\nprofile = "desktop"\n')
+        self.write(".config/omasync/local.toml", '[machine]\nprofile = "desktop"\n')
         self.assertIn("example", self.cli("doctor", fail=True)["failure"])
-        self.write(".config/dotfiles/setup/example/install", "#!/bin/sh\nexit 1\n").chmod(0o755)
+        self.write(".config/omasync/setup/example/install", "#!/bin/sh\nexit 1\n").chmod(0o755)
         self.assertTrue(self.cli("validate")["valid"])
         self.assertEqual(self.cli("doctor")["profile"], "desktop")
 
@@ -1874,8 +1894,8 @@ assert (HOME / "ran").read_text().splitlines()==["run"]
 import os, shutil, configuration as c
 from common import HOME
 c.apps.inventory = lambda config: []
-base = HOME / ".config/dotfiles/setup"
-config = HOME / ".config/dotfiles/config.toml"
+base = HOME / ".config/omasync/setup"
+config = HOME / ".config/omasync/config.toml"
 config.parent.mkdir(parents=True, exist_ok=True)
 marker = HOME / "marker"
 script = '#!/bin/sh\\nprintf "run\\\\n" >> "$HOME/marker"\\n'
@@ -1983,7 +2003,7 @@ assert not marker.exists()
             "[Desktop Entry]\nName=Unlisted\nType=Application\nExec=omarchy-launch-tui htop\nIcon=utilities-terminal\n",
         )
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[apps]\ninstall = ["absent-wanted", "sample-curated"]\nremove = ["localsend"]\n'
             'ignore = ["ignored-pkg"]\n'
             '[webapps]\nremove = ["Google Maps"]\nignore = ["Ignored Web"]\n'
@@ -2066,20 +2086,20 @@ assert unmanaged == {"extra-pkg", "launcher:Unlisted"}
 
     def test_preference_provenance_and_ignore_clearing(self):
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[apps]\ninstall = ["cli-basecamp", "alpha", "beta", "gamma"]\n'
             'remove = ["localsend"]\n'
             '[webapps]\ninstall = ["Maps"]\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\n',
         )
         self.write(
-            ".config/dotfiles/profiles/laptop.toml",
+            ".config/omasync/profiles/laptop.toml",
             '[apps]\nremove = ["alpha"]\nignore = ["beta"]\n'
             'install = ["vscode"]\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
         )
         self.write(
-            ".config/dotfiles/local.toml",
+            ".config/omasync/local.toml",
             '[machine]\nprofile = "laptop"\n'
             '[apps]\ninstall = ["beta"]\nignore = ["gamma"]\n'
             '[webapps]\nignore = ["Maps"]\n',
@@ -2211,9 +2231,9 @@ else:
         self.write(
             "stock/applications/Herdr.desktop", "[Desktop Entry]\nExec=omarchy-launch-tui herdr\n"
         )
-        self.write(".config/mise/conf.d/dotfiles-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
+        self.write(".config/mise/conf.d/omasync-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[apps]\ninstall = ["bitwarden", "herdr"]\n[webapps]\nremove = ["Herdr"]\n',
         )
         self.write(".local/share/herdr-app/herdr-app", "")
@@ -2332,7 +2352,7 @@ assert "basecamp-cli" in enriched and "hermes-desktop" in enriched
     def test_cli_show_formats_enriched_apps(self):
         output = self.py(f"""
 import importlib.machinery, importlib.util
-loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+loader = importlib.machinery.SourceFileLoader("omasync_cli", {str(CLI)!r})
 spec = importlib.util.spec_from_loader(loader.name, loader)
 cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
@@ -2371,7 +2391,7 @@ print(cli.show(rows))
         self.assertIn("Icon changed", output)
 
     def test_no_duplicate_operations_for_aliased_and_literal_apps(self):
-        self.write(".config/dotfiles/config.toml", '[apps]\npackages = ["hermes"]\n')
+        self.write(".config/omasync/config.toml", '[apps]\npackages = ["hermes"]\n')
         self.py("""
 import apps, configuration as c
 apps.OM = apps.HOME / "stock"
@@ -2452,7 +2472,7 @@ assert c.load(c.SHARED)["apps"].get("install", []) == []
 """)
 
     def test_gaming_tools_and_battlenet_independence(self):
-        self.write(".config/dotfiles/config.toml", '[apps]\ninstall = ["gaming-tools"]\n')
+        self.write(".config/omasync/config.toml", '[apps]\ninstall = ["gaming-tools"]\n')
         self.py("""
 import apps, app_catalog, configuration as c
 apps.OM = apps.HOME / "stock"
@@ -2519,16 +2539,16 @@ app_catalog.is_x86 = orig_x86
 
     def test_launcher_cross_section_conflict_and_scope_overrides(self):
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\n'
             '[[launchers.tui]]\nname = "Stats"\ncommand = "top"\n',
         )
         self.write(
-            ".config/dotfiles/profiles/laptop.toml",
+            ".config/omasync/profiles/laptop.toml",
             '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
         )
         self.write(
-            ".config/dotfiles/local.toml",
+            ".config/omasync/local.toml",
             '[machine]\nprofile = "laptop"\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://local.example/"\n',
         )
@@ -2579,7 +2599,7 @@ for layers in (
         self.py(f"""
 import importlib.machinery, importlib.util, apps, configuration as c
 from types import SimpleNamespace
-loader = importlib.machinery.SourceFileLoader("dotfiles_cli", {str(CLI)!r})
+loader = importlib.machinery.SourceFileLoader("omasync_cli", {str(CLI)!r})
 spec = importlib.util.spec_from_loader(loader.name, loader)
 cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
@@ -2617,7 +2637,7 @@ assert c.load(c.SHARED)["apps"]["packages"] == ["ollama"]
 
     def test_explicit_override_uses_literal_presence(self):
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[apps]\npackages = ["t3code-bin", "basecamp-cli", "hey-cli", "hermes-desktop"]\n'
             'aur = ["aur-override"]\n',
         )
@@ -2724,15 +2744,15 @@ assert "dropbox" in {r["name"] for r in apps.inventory({}, "all")}
 
     def test_custom_launcher_remove_inheritance_and_absent_regional_webapps(self):
         self.write(
-            ".config/dotfiles/config.toml",
+            ".config/omasync/config.toml",
             '[webapps]\nremove = ["Regional WebApp"]\n\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\nstate = "remove"\n',
         )
         self.write(
-            ".config/dotfiles/profiles/laptop.toml",
+            ".config/omasync/profiles/laptop.toml",
             '[[launchers.web]]\nname = "Docs"\nurl = "https://laptop.example/"\n',
         )
-        self.write(".config/dotfiles/local.toml", '[machine]\nprofile = "laptop"\n')
+        self.write(".config/omasync/local.toml", '[machine]\nprofile = "laptop"\n')
         self.py("""
 import apps, configuration as c
 apps.OM = apps.HOME / "stock"
@@ -2764,7 +2784,7 @@ assert c.load(c.SHARED).get("webapps", {}).get("remove", []) == []
 """)
 
     def test_installed_aur_installer_kind(self):
-        self.write(".local/state/dotfiles/aur.json", json.dumps(["sample-aur"]))
+        self.write(".local/state/omasync/aur.json", json.dumps(["sample-aur"]))
         self.write(
             ".cache/yay/completion.cache",
             "other-pkg\tAUR\ncompletion-aur\tAUR\nabsent-aur\tAUR\nrepo-pkg\textra\n",
@@ -2959,9 +2979,9 @@ assert LOCAL.read_text() == (
     '[machine]\\nprofile = "desktop"\\n\\n# Local app overrides\\n[apps]\\nignore = ["foo"]\\n'
 ), repr(LOCAL.read_text())
 """)
-        self.write(".config/dotfiles/local.toml", 'version = 1\n\n[machine]\nprofile = "shared"\n')
+        self.write(".config/omasync/local.toml", 'version = 1\n\n[machine]\nprofile = "shared"\n')
         self.cli("validate")
-        self.write(".config/dotfiles/local.toml", 'version = 2\n\n[machine]\nprofile = "shared"\n')
+        self.write(".config/omasync/local.toml", 'version = 2\n\n[machine]\nprofile = "shared"\n')
         self.cli("validate", fail=True)
 
 

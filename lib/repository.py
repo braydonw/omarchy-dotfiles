@@ -33,28 +33,31 @@ PRIVATE = (
     ".gnupg",
     ".secrets.env",
     ".config/gh/hosts.yml",
+    ".config/omasync/local.toml",
     ".config/dotfiles/local.toml",
     ".config/opencode/service.json",
+    ".local/state/omasync",
     ".local/state/dotfiles",
-    ".config/omarchy/plugins/dotfiles",
-    ".local/bin/dotfiles",
-    ".config/systemd/user/dotfiles.timer",
-    ".config/systemd/user/dotfiles.service",
-    ".config/systemd/user/timers.target.wants/dotfiles.timer",
+    ".config/mise/conf.d/dotfiles-bitwarden.toml",
+    ".config/omarchy/plugins/braydonw.omasync",
+    ".local/bin/omasync",
+    ".config/systemd/user/omasync.timer",
+    ".config/systemd/user/omasync.service",
+    ".config/systemd/user/timers.target.wants/omasync.timer",
     ".config/hypr/input-local.lua",
-    ".agents/skills/dotfiles",
+    ".agents/skills/omasync",
     ".aws",
     ".git-credentials",
 )
 EXCLUDES = (
     str(BW_MISE.relative_to(HOME)),
-    ".config/dotfiles/local.toml",
-    ".config/omarchy/plugins/dotfiles",
-    ".local/bin/dotfiles",
-    ".local/state/dotfiles/",
-    ".agents/skills/dotfiles",
-    ".config/systemd/user/dotfiles.*",
-    ".config/systemd/user/timers.target.wants/dotfiles.timer",
+    ".config/omasync/local.toml",
+    ".config/omarchy/plugins/braydonw.omasync",
+    ".local/bin/omasync",
+    ".local/state/omasync/",
+    ".agents/skills/omasync",
+    ".config/systemd/user/omasync.*",
+    ".config/systemd/user/timers.target.wants/omasync.timer",
     ".config/hypr/input-local.lua",
 )
 
@@ -254,7 +257,7 @@ class Repo:
         return (self.path / "HEAD").is_file()
 
     def prepare(self):
-        require(self.exists(), "Run dotfiles setup first.")
+        require(self.exists(), "Run omasync setup first.")
         self.git("config", "--local", "status.showUntrackedFiles", "no")
         exclude = self.path / "info/exclude"
         old = read(exclude)
@@ -314,7 +317,7 @@ class Repo:
             row for row in rows if row.get("folder") and not row.get("partial") and "rule" not in row
         ]
         if missing_dirs:
-            probes = {row["name"] + "__dotfiles_probe__": row for row in missing_dirs}
+            probes = {row["name"] + "__omasync_probe__": row for row in missing_dirs}
             data = "".join(p + "\0" for p in probes).encode()
             rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))
             for source, num, pattern, path in zip(rules, rules, rules, rules):
@@ -322,13 +325,13 @@ class Repo:
                     probes[path]["rule"] = f"{source}:{num}  {pattern}"
 
     def _dir_rule(self, folder):
-        probes = [folder, folder + "/__dotfiles_probe__"]
+        probes = [folder, folder + "/__omasync_probe__"]
         data = "".join(p + "\0" for p in probes).encode()
         rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))
         found = {}
         for source, num, pattern, path in zip(rules, rules, rules, rules):
             found[path] = f"{source}:{num}  {pattern}"
-        return found.get(folder) or found.get(folder + "/__dotfiles_probe__", "")
+        return found.get(folder) or found.get(folder + "/__omasync_probe__", "")
 
     def _status_ignored_and_untracked(self, paths):
         raw = iter(
@@ -833,7 +836,7 @@ class Repo:
             return p.is_dir() and not p.is_symlink()
 
         def probe(path, is_dir):
-            return path + "/__dotfiles_probe__" if is_dir else path
+            return path + "/__omasync_probe__" if is_dir else path
 
         def rule(path):
             return "/" + re.sub(r"([\\?*\[\] ])", r"\\\1", path)

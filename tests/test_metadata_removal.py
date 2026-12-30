@@ -2,15 +2,15 @@
 
 import unittest
 
-import test_dotfiles
+import test_omasync
 
 
 class TestMetadataRemoval(unittest.TestCase):
-    setUp = test_dotfiles.Dotfiles.setUp
-    cmd = test_dotfiles.Dotfiles.cmd
-    cli = test_dotfiles.Dotfiles.cli
-    py = test_dotfiles.Dotfiles.py
-    write = test_dotfiles.Dotfiles.write
+    setUp = test_omasync.Omasync.setUp
+    cmd = test_omasync.Omasync.cmd
+    cli = test_omasync.Omasync.cli
+    py = test_omasync.Omasync.py
+    write = test_omasync.Omasync.write
 
     def git(self, *args):
         return self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, *args)

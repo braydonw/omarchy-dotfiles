@@ -28,4 +28,4 @@ remote_changes = true
 uncommitted_after = "24h"
 unpushed_after = "4h"
 
-# Dotfiles appends [[launchers.web]] and [[launchers.tui]] entries below.
+# Omasync appends [[launchers.web]] and [[launchers.tui]] entries below.

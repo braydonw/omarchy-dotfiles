@@ -1,8 +1,8 @@
 """Plan and run reviewed local setup tasks without shell interpolation.
 
-A task directory under ~/.config/dotfiles/setup/<name>/ has an executable
+A task directory under ~/.config/omasync/setup/<name>/ has an executable
 install, optional packages (Arch names), and optional services (literal
-systemd .service units). Receipts in ~/.local/state/dotfiles/tasks.json cover
+systemd .service units). Receipts in ~/.local/state/omasync/tasks.json cover
 all files by digest. Plans never execute task code.
 """
 

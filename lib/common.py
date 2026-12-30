@@ -15,11 +15,11 @@ from pathlib import Path
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parents[1]
 OM = Path(os.getenv("OMARCHY_PATH", "/usr/share/omarchy"))
-CONFIG = HOME / ".config/dotfiles"
+CONFIG = HOME / ".config/omasync"
 LOCAL = CONFIG / "local.toml"
 SHARED = CONFIG / "config.toml"
-STATE = HOME / ".local/state/dotfiles"
-BW_MISE = HOME / ".config/mise/conf.d/dotfiles-bitwarden.toml"
+STATE = HOME / ".local/state/omasync"
+BW_MISE = HOME / ".config/mise/conf.d/omasync-bitwarden.toml"
 NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,100}")
 
 
@@ -102,7 +102,7 @@ def lock():
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Another Dotfiles operation is running.") from None
+            raise ValueError("Another Omasync operation is running.") from None
         yield
 
 

@@ -7,11 +7,11 @@ import qs.Ui
 
 Panel {
   id: root
-  moduleName: "dotfiles"
-  ipcTarget: "dotfiles"
+  moduleName: "braydonw.omasync"
+  ipcTarget: "braydonw.omasync"
   implicitWidth: icon.implicitWidth
   implicitHeight: icon.implicitHeight
-  readonly property string executable: decodeURIComponent(String(Qt.resolvedUrl("bin/dotfiles")).replace(/^file:\/\//, ""))
+  readonly property string executable: decodeURIComponent(String(Qt.resolvedUrl("bin/omasync")).replace(/^file:\/\//, ""))
   property var summary: ({ files: [] })
   property string preview: ""
   property bool fetching: false
@@ -62,7 +62,7 @@ Panel {
     stdout: StdioCollector { onStreamFinished: root.accept(text) }
   }
   FileView {
-    path: Quickshell.env("HOME") + "/.local/state/dotfiles/status.json"
+    path: Quickshell.env("HOME") + "/.local/state/omasync/status.json"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()

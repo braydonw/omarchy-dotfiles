@@ -33,12 +33,12 @@ def link(src, dest):
 
 
 def integrate():
-    link(ROOT / "bin/dotfiles", HOME / ".local/bin/dotfiles")
-    link(ROOT / "skills/dotfiles", HOME / ".agents/skills/dotfiles")
+    link(ROOT / "bin/omasync", HOME / ".local/bin/omasync")
+    link(ROOT / "skills/omasync", HOME / ".agents/skills/omasync")
     for p in (ROOT / "systemd").iterdir():
         link(p, HOME / ".config/systemd/user" / p.name)
     run("systemctl", "--user", "daemon-reload")
-    run("systemctl", "--user", "enable", "--now", "dotfiles.timer")
+    run("systemctl", "--user", "enable", "--now", "omasync.timer")
 
 
 def choice(prompt, options):
@@ -269,9 +269,9 @@ def checkout(repo, confirm):
         require(
             not path.startswith(
                 (
-                    ".config/dotfiles/local.toml",
-                    ".config/systemd/user/dotfiles.",
-                    ".config/omarchy/plugins/dotfiles/",
+                    ".config/omasync/local.toml",
+                    ".config/systemd/user/omasync.",
+                    ".config/omarchy/plugins/braydonw.omasync/",
                 )
             ),
             "Protected plugin configuration",
@@ -281,12 +281,12 @@ def checkout(repo, confirm):
     print(f"{len(files)} files, {len(conflicts)} conflicts. Review before trusting shell code.")
     for p in files:
         print("Back up +" if HOME / p in conflicts else "Restore  ", p)
-    if ".config/dotfiles/config.toml" in files:
+    if ".config/omasync/config.toml" in files:
         print(
             re.sub(
                 r"[\x00-\x09\x0b-\x1f]",
                 "?",
-                repo.git("show", "HEAD:.config/dotfiles/config.toml")[:16000],
+                repo.git("show", "HEAD:.config/omasync/config.toml")[:16000],
             )
         )
     confirm("Trust this repository and restore the listed files?")
@@ -351,10 +351,10 @@ def wizard(confirm, choose, recover=None):
         integrate()
     if not (HOME / ".secrets.env").exists() and yes("Create an empty private ~/.secrets.env?"):
         atomic(HOME / ".secrets.env", "# Machine-local secrets\n", 0o600)
-    if yes("Install interactive df shortcuts in Bash?"):
+    if yes("Install Bash tab completion for omasync?"):
         rc = HOME / ".bashrc"
-        line = '[ -r "$HOME/.config/omarchy/plugins/dotfiles/shell.bash" ] && source "$HOME/.config/omarchy/plugins/dotfiles/shell.bash"'
-        if line not in read(rc):
+        line = '[ -r "$HOME/.config/omarchy/plugins/braydonw.omasync/shell.bash" ] && source "$HOME/.config/omarchy/plugins/braydonw.omasync/shell.bash"'
+        if "plugins/braydonw.omasync/shell.bash" not in read(rc):
             backup([rc])
             atomic(rc, read(rc).rstrip() + "\n\n" + line + "\n")
     if not (CONFIG / "omarchy-baseline.json").exists():

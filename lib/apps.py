@@ -697,7 +697,7 @@ inventory._accepts_provenance = True
 
 
 def can_remove(row):
-    """Return True if Dotfiles has a safe executable removal path for this row."""
+    """Return True if Omasync has a safe executable removal path for this row."""
     if row.get("protected"):
         return False
     if row.get("custom"):
@@ -708,7 +708,7 @@ def can_remove(row):
 
 
 def can_install(row):
-    """Return True if Dotfiles has an executable installation path for this row."""
+    """Return True if Omasync has an executable installation path for this row."""
     if row.get("protected"):
         return False
     if row.get("manual") or row.get("aur"):

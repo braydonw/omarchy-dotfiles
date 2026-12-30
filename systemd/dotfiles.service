@@ -1,8 +1,0 @@
-[Unit]
-Description=Refresh the Dotfiles bar indicator
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/dotfiles tick
-TimeoutStartSec=90
-UMask=0077

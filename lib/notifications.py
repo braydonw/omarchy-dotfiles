@@ -1,4 +1,4 @@
-"""Periodic status checks and desktop reminders. The CLI holds the Dotfiles lock."""
+"""Periodic status checks and desktop reminders. The CLI holds the Omasync lock."""
 
 import json
 import subprocess
@@ -26,7 +26,7 @@ def send(title, body):
             body,
             "--exec",
             "omarchy-shell",
-            "dotfiles",
+            "braydonw.omasync",
             "open",
             timeout=5,
         )

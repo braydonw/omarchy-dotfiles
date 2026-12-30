@@ -1,5 +1,5 @@
 [Unit]
-Description=Check local dotfiles every two minutes and fetch origin when due
+Description=Check local repository changes every two minutes and fetch origin when due
 
 [Timer]
 OnActiveSec=15

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dotfiles: manage a bare Git work tree and the desired state of this machine."""
+"""Omasync: manage a bare Git work tree and the desired state of this machine."""
 
 import argparse
 import json
@@ -30,7 +30,7 @@ from common import (
 )
 from repository import Repo, relative, sensitive
 
-HELP = """Dotfiles · all paths are relative to $HOME, from any directory
+HELP = """Omasync · all paths are relative to $HOME, from any directory
   status | files [changed|tracked|ignored|untracked] [folder]
   diff [file] | add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard FILE ...
   checkpoint [message] [--staged] | history [file] | compare HASH [file]
@@ -72,7 +72,7 @@ def checkup(repo):
         if not shutil.which(binary):
             findings.append("Missing: " + binary)
     if not repo.exists():
-        findings.append("Run dotfiles setup.")
+        findings.append("Run omasync setup.")
     else:
         status = repo.status()
         if not status["upstream"]:
@@ -135,7 +135,7 @@ def main(o):
             if answer in ("r", "retry"):
                 return "retry"
             if answer in ("q", "quit", ""):
-                raise ValueError("Stopped. Run dotfiles apply to review remaining changes.")
+                raise ValueError("Stopped. Run omasync apply to review remaining changes.")
 
     recover = install_failed if sys.stdin.isatty() and not (o.yes or o.json) else None
     if op == "help":
@@ -241,7 +241,7 @@ def main(o):
         return apps.inventory(conf, arg or "all", provenance=prov)
     if op == "status":
         return repo.status()
-    require(repo.exists(), "Run dotfiles setup first.")
+    require(repo.exists(), "Run omasync setup first.")
     if op == "file-page":
         require(
             arg in ("tracked", "untracked", "ignored") and len(args) in (3, 4),
@@ -292,7 +292,7 @@ def main(o):
         if o.dry_run:
             return repo.sync_plan(op)
         return repo.sync(op, confirm, " ".join(args))
-    raise ValueError("Unknown command. Use dotfiles help.")
+    raise ValueError("Unknown command. Use omasync help.")
 
 
 def clean(text):
@@ -331,7 +331,7 @@ def show(value):
         return clean("\n".join(map(line, value)) or "No entries.")
     if isinstance(value, dict) and "branch" in value:
         if not value["ready"]:
-            return "Run dotfiles setup."
+            return "Run omasync setup."
         return clean(
             f"{value['branch']} → {value['upstream'] or 'no upstream'}   ↑{value['ahead']} ↓{value['behind']}   {value['profile']}\n"
             + (show(value["files"]) if value["files"] else "No tracked changes.")
@@ -393,7 +393,7 @@ def cli():
         if o.json:
             print(json.dumps({"failure": msg}))
         else:
-            print("Dotfiles:", msg, file=sys.stderr)
+            print("Omasync:", msg, file=sys.stderr)
         return 1
     finally:
         if o.terminal and sys.stdin.isatty():
