@@ -44,7 +44,7 @@ Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1
 
 - `omasync files [changed|tracked|ignored|untracked] [folder]` (folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
 - `omasync diff [FILE]`
-- `omasync history [FILE]` (`--json` includes `sync`: `synced`, `unpushed`, or `unpulled` for fetched incoming commits) and `omasync compare HASH [FILE]`
+- `omasync history [FILE]` (`--json` includes `sync`: `synced`, `unpushed`, `unpulled` for fetched incoming commits, or `local` when no `origin` remote is configured) and `omasync compare HASH [FILE]`
 - `omasync add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard PATH ...` (`ignore` and `unignore` accept whole or partial folders as well as files, and keep `~/.gitignore` tree-sorted under `# Global`, `# Home`, and `# Dotfiles` when no custom comments are present)
 - `omasync restore HASH [FILE ...]` (creates a new restore commit, preserving later history)
 

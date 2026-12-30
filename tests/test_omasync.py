@@ -685,8 +685,77 @@ with patch.object(subprocess, "Popen", side_effect=fake_popen):
     res = repo.ignored_page("", query="target")
 assert [r["name"] for r in res["rows"]] == [".config/hit/target.conf"], res
 assert res["more"] is False, res
+assert res["truncated"] is False, res
 """
         )
+
+    def test_ignored_search_reports_truncated_when_match_cap_reached(self):
+        self.write(".gitignore", "/.config/hit/\n")
+        self.write(".config/hit/target.conf", "ok\n")
+        self.py(
+            """
+import os
+import subprocess
+from unittest.mock import patch
+import repository
+
+class FakePipe:
+    def __init__(self, data):
+        self._r, self._w = os.pipe()
+        self.closed = False
+        import threading
+        def feed():
+            try:
+                view = memoryview(data)
+                for off in range(0, len(view), 65536):
+                    os.write(self._w, view[off:off + 65536])
+            except BrokenPipeError:
+                pass
+            finally:
+                os.close(self._w)
+        threading.Thread(target=feed, daemon=True).start()
+    def fileno(self):
+        return self._r
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            os.close(self._r)
+
+class FakeProc:
+    def __init__(self, data):
+        self.stdout = FakePipe(data)
+        self.stderr = FakePipe(b"")
+        self.pid = 999999
+    def poll(self):
+        return 0
+    def wait(self, timeout=None):
+        return 0
+
+payload = b"".join(f".config/hit/file-{i:04d}.conf\\0".encode() for i in range(5005))
+repo = repository.Repo()
+real_popen = subprocess.Popen
+def fake_popen(cmd, *args, **kwargs):
+    if "ls-files" in cmd:
+        return FakeProc(payload)
+    return real_popen(cmd, *args, **kwargs)
+
+with patch.object(subprocess, "Popen", side_effect=fake_popen):
+    res = repo.ignored_page("", query="hit")
+assert len(res["rows"]) == 250, len(res["rows"])
+assert res["more"] is True, res
+assert res["truncated"] is True, res
+assert res["total"] >= 5000, res["total"]
+"""
+        )
+        en = json.loads((ROOT / "i18n/en.json").read_text())
+        self.assertIn("tip.ignoredSearchTruncated", en)
+        self.assertIn("pageOf", en)
+        self.assertIn("pageOfMore", en)
+        dashboard_qml = (ROOT / "Dashboard.qml").read_text()
+        self.assertIn("searchTruncated", dashboard_qml)
+        self.assertIn("pageTotal", dashboard_qml)
+        self.assertIn("pageOfMore", dashboard_qml)
+        self.assertIn("tip.ignoredSearchTruncated", dashboard_qml)
 
     def test_gitignore_tree_sorting_and_custom_comments(self):
         self.write(".config/tool/keep.toml", "k")

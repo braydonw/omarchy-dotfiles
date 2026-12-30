@@ -96,6 +96,8 @@ Item {
   property bool stepUpAfterAction: false
   property int offset: 0
   property bool more: false
+  property int pageTotal: 0
+  property bool searchTruncated: false
   property var models: ({})
   property string detail: ""
   property string problem: ""
@@ -292,7 +294,7 @@ Item {
     review.error = ""
     folder=""; folderInfo=({}); folderForward=[]; appPath=[]; appPathHistory=[]; appForward=[]; settingsForward=""
     pendingAppFocusKey=""; preSearchAppKey=""; hadAppQuery=false; pagePreserveCursor=false
-    offset=0; more=false; clearProblem(); detail=""; selected=[]; searching=false; actionFocus=-1
+    offset=0; more=false; pageTotal=0; searchTruncated=false; clearProblem(); detail=""; selected=[]; searching=false; actionFocus=-1
     settings.group=""; search.text=""; search.pasteError=""; entries=[]; sub=filter
     tab=(n+tabs.length)%tabs.length
     clearCursor(tab)
@@ -359,7 +361,7 @@ Item {
       captureCursor(0)
       pagePreserveCursor=true
     }
-    offset=start; more=false; entries=[]; actionFocus=-1
+    offset=start; more=false; pageTotal=0; searchTruncated=false; entries=[]; actionFocus=-1
     const args=["file-page",filters[sub],String(offset),"--",query]
     if (sub>=1 && folder) args.push(folder)
     ask("page",args, { keepError })
@@ -508,6 +510,8 @@ Item {
       folderInfo = data.folder || ({})
       if (!data.rows.length && offset && !data.more) { loadPage(0, true, readKeepError); return }
       more = data.more
+      pageTotal = Math.max(0, Number(data.total) || 0)
+      searchTruncated = Boolean(data.truncated)
       entries = data.rows
       if (pagePreserveCursor) {
         pagePreserveCursor = false
@@ -545,9 +549,9 @@ Item {
         host.refresh()
       } else if (data.action === "push") {
         const description = data.dest_absent ?
-          strings.tn("confirmPushAbsent", data.ahead).arg(Commons.I18n.formatNumber(data.ahead), data.branch) :
+          strings.tn("confirmPushAbsent", data.ahead).arg(Commons.I18n.formatNumber(data.ahead)).arg(data.branch) :
           data.upstream ?
-            strings.tn("confirmPush",data.ahead).arg(Commons.I18n.formatNumber(data.ahead),data.branch,data.upstream) :
+            strings.tn("confirmPush",data.ahead).arg(Commons.I18n.formatNumber(data.ahead)).arg(data.branch).arg(data.upstream) :
             t("confirmPushNewBranch").arg(data.branch)
         setPending({
           args: ["--yes"].concat(reviewFlags, ["push"]),
@@ -565,7 +569,7 @@ Item {
           lockout: hasWarnings,
           warnings: warnList,
           notes: notesList,
-          description: t("confirmPull").arg(data.branch, data.files.join("\n"))
+          description: t("confirmPull").arg(data.branch).arg(data.files.join("\n"))
         })
         actionFocus = 0
       } else if (data.action === "restore") {
@@ -574,7 +578,7 @@ Item {
           lockout: true,
           warnings: warnList,
           notes: notesList,
-          description: t("confirmRestore").arg(data.oid.slice(0,10), data.files.join("\n"))
+          description: t("confirmRestore").arg(data.oid.slice(0,10)).arg(data.files.join("\n"))
         })
         actionFocus = 0
       } else if (data.action === "checkpoint-files") {
@@ -741,7 +745,8 @@ Item {
   function action(a) {
     if (a==="cancel" || a==="back") { back(); return }
     if (busy) return
-    if (a==="previous" || a==="next") { loadPage(offset+(a==="next"?250:-250), true); return }
+    if (a==="previous") { if (offset > 0) loadPage(Math.max(0, offset - 250), true); return }
+    if (a==="next") { if (more) loadPage(offset + 250, true); return }
     if (a==="commit") {
       composing=true
       const matches = sub===0 && query && !selected.length ? filterRows(s.files) : s.files
@@ -1015,7 +1020,7 @@ Item {
           page.clearCursor(page.tab)
           page.list.currentIndex=0
         }
-        if (page.paged) { page.entries=[]; page.more=false; page.offset=0; searchDelay.restart() }
+        if (page.paged) { page.entries=[]; page.more=false; page.pageTotal=0; page.searchTruncated=false; page.offset=0; searchDelay.restart() }
       }
       Keys.onReturnPressed: event => {event.accepted=true;page.forceActiveFocus()}
       Keys.onEnterPressed: event => {event.accepted=true;page.forceActiveFocus()}
@@ -1060,9 +1065,21 @@ Item {
       Layout.fillWidth: true
       text: page.searching && search.pasteError ? search.pasteError :
             page.selected.length ? page.count("selected",page.selected.length) :
-            page.paged && (page.more || page.offset) ? page.t("pageNumber").arg(Commons.I18n.formatNumber(1+page.offset/250)) :
+            page.paged && (page.more || page.offset) ? (
+              page.pageTotal > 0 ?
+                page.t(page.searchTruncated ? "pageOfMore" : "pageOf")
+                  .arg(Commons.I18n.formatNumber(1 + Math.floor(page.offset / 250)))
+                  .arg(Commons.I18n.formatNumber(
+                    page.searchTruncated
+                      ? Math.max(1, Math.floor(page.pageTotal / 250))
+                      : Math.max(1, Math.ceil(page.pageTotal / 250))
+                  )) :
+                page.t("pageNumber").arg(Commons.I18n.formatNumber(1 + Math.floor(page.offset / 250)))
+            ) :
             page.s.error || (page.s.checked ? page.t("checkTime").arg(page.date(page.s.checked)) : page.t("unknown"))
-      tip: truncated ? text : ""
+      tip: page.paged && (page.more || page.offset) && page.searchTruncated
+        ? page.t("tip.ignoredSearchTruncated")
+        : (truncated ? text : "")
       opacity: page.searching && search.pasteError ? 1.0 : 0.72
       font.pixelSize: Style.font.bodySmall
     }
@@ -1342,6 +1359,8 @@ Item {
             chosen: page.actionFocus===parent.index
             enabled: parent.modelData==="back" || parent.modelData==="cancel" ||
                      (!page.busy &&
+                      (parent.modelData!=="previous" || page.offset > 0) &&
+                      (parent.modelData!=="next" || page.more) &&
                       (!page.pending || !page.confirmLocked || !["confirm","acknowledgePush"].includes(parent.modelData)) &&
                       (!page.composing || parent.modelData==="cancel" || review.canSave))
             onClicked: page.action(parent.modelData)

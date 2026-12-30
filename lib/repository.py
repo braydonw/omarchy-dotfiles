@@ -718,6 +718,7 @@ class Repo:
                 return {
                     "rows": rows,
                     "more": len(page) > limit - 1,
+                    "total": len(matches),
                     "folder": folder_meta,
                 }
             prefix = root + "/" if root else ""
@@ -746,13 +747,19 @@ class Repo:
             return {
                 "rows": out_rows,
                 "more": len(page) > limit - 1,
+                "total": len(rows),
                 "folder": folder_meta,
             }
 
         # view == "untracked"
         paths = self._scan_paths(root or None)
         if not paths:
-            return {"rows": [], "more": False, "folder": {"path": root, "view": "untracked"}}
+            return {
+                "rows": [],
+                "more": False,
+                "total": 0,
+                "folder": {"path": root, "view": "untracked"},
+            }
         names = zlist(
             self.git("ls-files", "--others", "--exclude-standard", "-z", "--", *paths, literal=False)
         )
@@ -770,6 +777,7 @@ class Repo:
             return {
                 "rows": rows,
                 "more": len(page) > limit - 1,
+                "total": len(matches),
                 "folder": folder_meta,
             }
 
@@ -829,7 +837,12 @@ class Repo:
             "can_ignore": bool(root) and not self.is_sensitive(root) and root != ".config",
         }
         self._annotate_owner_only(out_rows, folder_meta)
-        return {"rows": out_rows, "more": len(page) > limit - 1, "folder": folder_meta}
+        return {
+            "rows": out_rows,
+            "more": len(page) > limit - 1,
+            "total": len(rows),
+            "folder": folder_meta,
+        }
 
     def _stream_ignored_matches(
         self,
@@ -955,7 +968,12 @@ class Repo:
             require(target_dir.is_dir() and not target_dir.is_symlink(), f"Not a folder: {root}")
         paths = self._scan_paths(root or None)
         if not paths:
-            return {"rows": [], "more": False, "folder": {"path": root, "view": "ignored"}}
+            return {
+                "rows": [],
+                "more": False,
+                "total": 0,
+                "folder": {"path": root, "view": "ignored"},
+            }
         internal = self._internal_paths()
         q = query.casefold()
         if q:
@@ -1000,6 +1018,8 @@ class Repo:
             return {
                 "rows": rows,
                 "more": len(page) > limit - 1 or matches_truncated,
+                "total": len(combined),
+                "truncated": bool(matches_truncated),
                 "folder": folder_meta,
             }
 
@@ -1049,7 +1069,12 @@ class Repo:
                 "rule": dir_rule,
                 "can_unignore": not self.is_sensitive(root),
             }
-            return {"rows": out, "more": len(page) > limit - 1, "folder": folder_meta}
+            return {
+                "rows": out,
+                "more": len(page) > limit - 1,
+                "total": len(rows),
+                "folder": folder_meta,
+            }
 
         non_ignored_parents = set()
         for p in (*tracked, *untracked):
@@ -1115,7 +1140,12 @@ class Repo:
             "rule": dir_rule,
             "can_unignore": bool(root and dir_rule and not self.is_sensitive(root)),
         }
-        return {"rows": out, "more": len(page) > limit - 1, "folder": folder_meta}
+        return {
+            "rows": out,
+            "more": len(page) > limit - 1,
+            "total": len(rows),
+            "folder": folder_meta,
+        }
 
     def status(self):
         result = {
@@ -1445,7 +1475,10 @@ class Repo:
 
     def history(self, path=None, limit=80):
         head = self.head_oid()
-        upstream_oid = self.git("rev-parse", "--verify", "@{u}", check=False, no_replace=True)
+        has_origin = bool(self.git("remote", "get-url", "origin", check=False, no_replace=True))
+        upstream_oid = (
+            self.git("rev-parse", "--verify", "@{u}", check=False, no_replace=True) if has_origin else ""
+        )
         if not head and not upstream_oid:
             return []
         args = ["--", relative(path)] if path else []
@@ -1484,7 +1517,8 @@ class Repo:
                     raw, lambda h: "unpushed" if h in unpushed_oids else "synced"
                 )
             else:
-                local = self._parse_history(raw, lambda _h: "unpushed")
+                state = "unpushed" if has_origin else "local"
+                local = self._parse_history(raw, lambda _h: state)
         return (incoming + local)[:limit]
 
     def _commit_record(self, oid):

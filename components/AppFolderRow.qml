@@ -46,7 +46,7 @@ EntryRow {
     opacity: 0.72
     font.pixelSize: Style.font.bodySmall
     tip: row.managedCount > 0
-      ? row.panel.t("tip.appFolderManaged").arg(row.panel.count("appCount", row.totalCount), row.panel.count("managedCount", row.managedCount))
+      ? row.panel.t("tip.appFolderManaged").arg(row.panel.count("appCount", row.totalCount)).arg(row.panel.count("managedCount", row.managedCount))
       : row.panel.count("appCount", row.totalCount)
   }
   Label {

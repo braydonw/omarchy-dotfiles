@@ -29,8 +29,7 @@ EntryList {
       if (panel.sub === 3 && panel.folderInfo.can_unignore) result.unshift("unignore-folder")
     }
     if (!panel.selected.length && panel.sub === 3) result.push("edit-gitignore")
-    if (panel.offset) result.push("previous")
-    if (panel.more) result.push("next")
+    if (panel.paged && (panel.offset > 0 || panel.more)) result.push("previous", "next")
     return result
   }
   delegate: FileRow {

@@ -4,6 +4,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- Added a dedicated `checks` job in `.github/workflows/tests.yml` running pinned `ruff==0.17.8` lint and format checks (`--line-length 105`) plus a tracked-file whitespace and conflict-marker check, and installed Qt 6 QML test packages on Python 3.14 with `QT_QPA_PLATFORM=offscreen` so the `qmltestrunner` suites run in CI (keeping the `quickshell` real-`FileView` test gracefully skipped when unavailable).
+- Distinguished pure local-only repositories (no `origin` remote configured) in `Repo.history()` with `sync: "local"` and a muted **Local** label and tooltip in `views/HistoryView.qml`, while keeping **Outgoing** (`sync: "unpushed"`) for branches without an upstream when `origin` is configured.
+- Added `"truncated"` reporting to `Repo.ignored_page()` search responses and inline `"Page X of Y+ (narrow search)"` status with tooltip when `_stream_ignored_matches()` hits its sliding lookahead limit.
+- Added `"total"` counts to all paginated `Repo.browse_page()` and `Repo.ignored_page()` responses so **Files → Tracked**, **Untracked**, and **Ignored** display `Page X of Y` at the top of multi-page views.
+
+### Changed
+
+- Kept both previous and next pagination buttons visible on multi-page **Files** views, graying out the unavailable direction on the first and last pages while hiding both on single-page views.
+- Refreshed `docs/screenshots/history.png` with invented data showcasing the current **Incoming**, **Outgoing**, and **Synced** history states and updated its alt text in `README.md`.
+
+### Fixed
+
+- Chained multi-argument QML `String.arg()` calls in `Dashboard.qml` and `components/AppFolderRow.qml` for compatibility with Qt 6.4 on Ubuntu 24.04.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added
@@ -249,7 +267,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/braydonw/omasync/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/braydonw/omasync/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/braydonw/omasync/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/braydonw/omasync/compare/v0.10.0...v0.11.0

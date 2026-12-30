@@ -183,6 +183,15 @@ class Phase3HistoryTests(unittest.TestCase):
             [(r["id"], r["sync"]) for r in rows], [(second, "unpushed"), (self.initial, "unpushed")]
         )
 
+    def test_local_only_repo_without_origin_marks_commits_local(self):
+        self.cmd("git", "--git-dir", self.repo, "remote", "remove", "origin")
+        self.write(self.home, ".config/foo", "two\n")
+        second = self.cli("checkpoint", "Second")["id"]
+        rows = self.cli("history")
+        self.assertEqual(
+            [(r["id"], r["sync"]) for r in rows], [(second, "local"), (self.initial, "local")]
+        )
+
     def test_synced_and_ahead_states(self):
         self.push_main()
         rows = self.cli("history")
@@ -266,8 +275,10 @@ class Phase3HistoryTests(unittest.TestCase):
         for key in (
             "history.unpushed",
             "history.unpulled",
+            "history.local",
             "history.unpushedShort",
             "history.unpulledShort",
+            "history.localShort",
         ):
             self.assertIn(key, en)
             self.assertTrue(en[key])
@@ -281,8 +292,11 @@ class Phase3HistoryTests(unittest.TestCase):
         self.assertIn("row.panel.warning", history_qml)
         self.assertIn("row.panel.accent", history_qml)
         self.assertIn("row.panel.ink", history_qml)
+        self.assertIn("isLocal", history_qml)
         self.assertIn("history.unpushedShort", history_qml)
         self.assertIn("history.unpulledShort", history_qml)
+        self.assertIn("history.localShort", history_qml)
+        self.assertIn("history.local", history_qml)
 
         dashboard_qml = (ROOT / "Dashboard.qml").read_text()
         self.assertIn(
