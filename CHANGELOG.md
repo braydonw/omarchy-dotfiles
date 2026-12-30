@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-29
+
+### Fixed
+
+- Fixed OpenCode commit message generation failing with `429` free-tier refusals by replacing the agent-level `permissions` deny-all block in the sandboxed `opencode.json` with a top-level `tool.use` hard-deny policy, keeping all tool execution blocked while allowing free models to succeed.
+- Added `--inter-hunk-context=0` to `dotfiles suggest` Git diffs so local `diff.interHunkContext` settings cannot leak unchanged lines between hunks.
+- Reduced false-positive sensitive-change rejections in `lib/suggestion.py` by scanning added and deleted hunk content separately from diff headers, matching credential keywords only within single lines, avoiding false matches on long Unix file paths and generated commit subjects such as `Update token handling`, and preserving credential, email, and high-entropy secret checks.
+- Expanded OpenCode catalog cold-start retries (~8 seconds total), distinguished catalog startup failures from catalogs with no free models, hardened JSON event and commit subject parsing (accepting balanced code fences and blank-line-separated bodies while rejecting ambiguous multiline output), and reported distinct errors for free-tier refusals, rate limits, unavailable models, subprocess failures, and invalid model output.
+- Preserved typed commit messages while still displaying generation errors in **Create checkpoint** if the user starts typing before OpenCode finishes.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
@@ -164,7 +174,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.7.0...v0.8.0

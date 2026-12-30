@@ -126,24 +126,98 @@ from unittest.mock import patch
 def run(cmd, **options):
     assert cmd[cmd.index("--model")+1] == "opencode/deepseek-v4.1-flash-free"
     assert "--standalone" in cmd and "--archived" in cmd
+    assert cmd[-1] == s.PROMPT
     assert options["input"] == b"+test" and "+test" not in cmd
     assert set(options["env"]) == {"PATH","HOME","LANG"}
     config = Path(cmd[cmd.index("/tmp/home/.config/opencode/opencode.json")-1])
-    agent = json.loads(config.read_text())["agents"]["subject"]
-    assert agent["permissions"] == [{"action":"*", "resource":"*", "effect":"deny"}]
-    return SimpleNamespace(returncode=0,stdout=json.dumps(event).encode())
+    settings = json.loads(config.read_text())
+    assert settings["policies"] == [{"action":"tool.use", "resource":"*", "effect":"deny"}]
+    agent = settings["agents"]["subject"]
+    assert agent == {"mode":"primary", "steps":1, "system":s.SYSTEM}
+    return SimpleNamespace(returncode=rc, stdout=stdout)
 with patch.object(s,"models",return_value={s.MODEL:"Free"}), patch.object(Path,"is_file",return_value=True):
     s.subprocess.run = run
-    event = {"type":"text","part":{"text":"Use dark theme"}}
-    assert s.generate("+test") == "Use dark theme"
-    event = {"type":"error","error":{"type":"provider.free-limit","status":429,"retryAfterMs":61000}}
+    rc = 0
+    for text, expected in [
+        ("Use dark theme", "Use dark theme"),
+        ("```\\nUse dark theme\\n```", "Use dark theme"),
+        ("```gitcommit\\nUse dark theme\\n\\nExplain why.\\n```", "Use dark theme"),
+        ("Use dark theme\\n\\nExtra body line.", "Use dark theme"),
+        ("Update token handling", "Update token handling"),
+        ('"Update users\\' defaults"', "Update users' defaults"),
+    ]:
+        stdout = (chr(10) + json.dumps({"type":"text","part":{"text":text}}) + chr(10)).encode()
+        assert s.generate("+test") == expected
+
+    stdout = json.dumps({"type":"error","error":{"type":"provider.free-limit","status":429,"retryAfterMs":61000}}).encode()
     try: s.generate("+test")
-    except ValueError as e: assert "Retry in 2 min" in str(e)
+    except ValueError as e: assert "Retry in 2 min." in str(e)
     else: raise AssertionError("expected rate limit")
-    for event in [{"type":"error","error":{"status":429}},{"type":"text","part":{"text":"bad"+chr(10)+"reply"}}]:
+
+    stdout = json.dumps({
+        "type":"error",
+        "error":{
+            "type":"provider.free-limit",
+            "status":429,
+            "message":"Free usage limit reached. Subscribe to OpenCode Go.",
+            "response":{"body":'{"url":"https://opencode.ai?utm_medium=refusal"}'},
+        },
+    }).encode()
+    try: s.generate("+test")
+    except ValueError as e: assert "refused" in str(e).lower()
+    else: raise AssertionError("expected refusal")
+
+    for bad_delay in [True, -5, 0, "60000"]:
+        stdout = json.dumps({"type":"error","error":{"status":429,"retryAfterMs":bad_delay}}).encode()
         try: s.generate("+test")
-        except ValueError: pass
-        else: raise AssertionError("expected generation failure")
+        except ValueError as e: assert "Try again later." in str(e)
+        else: raise AssertionError("expected fallback rate limit hint")
+
+    stdout = (
+        "not json\\n"
+        + json.dumps({"type":"text","part":{"text":"Ignored"}}) + "\\n"
+        + json.dumps({"type":"error","error":{"status":404}})
+    ).encode()
+    try: s.generate("+test")
+    except ValueError as e: assert "Model unavailable" in str(e)
+    else: raise AssertionError("expected 404 error")
+
+    stdout = json.dumps({"type":"error","error":{"status":500,"message":"raw secret trace"}}).encode()
+    try: s.generate("+test")
+    except ValueError as e: assert "raw secret trace" not in str(e) and "request failed" in str(e).lower()
+    else: raise AssertionError("expected generic provider error")
+
+    stdout = b"not json at all\\n"
+    try: s.generate("+test")
+    except ValueError as e: assert "parse" in str(e).lower()
+    else: raise AssertionError("expected parse error")
+
+    rc = 1
+    stdout = b""
+    try: s.generate("+test")
+    except ValueError as e: assert "exited with an error" in str(e).lower()
+    else: raise AssertionError("expected exit error")
+
+    rc = 0
+    for bad_text, needle in [
+        ("bad" + chr(10) + "reply", "multiline"),
+        ("```\\n\\nUse dark theme", "invalid"),
+        ("   ", "empty"),
+        ("a" * 73, "72"),
+        ("Use\\x07bell", "unsupported"),
+        ("Set password = hunter2", "sensitive"),
+        ("Update alice@example.com", "sensitive"),
+    ]:
+        stdout = json.dumps({"type":"text","part":{"text":bad_text}}).encode()
+        try: s.generate("+test")
+        except ValueError as e: assert needle in str(e).lower(), (bad_text, str(e))
+        else: raise AssertionError(f"expected failure for {bad_text!r}")
+
+    def fail_os(*a, **kw): raise OSError("missing")
+    s.subprocess.run = fail_os
+    try: s.generate("+test")
+    except ValueError as e: assert "start opencode" in str(e).lower()
+    else: raise AssertionError("expected start error")
 """)
 
     def test_model_list_handles_cold_start(self):
@@ -154,13 +228,30 @@ from unittest.mock import patch
 from pathlib import Path
 def response(data):
     return SimpleNamespace(stdout=json.dumps({"data":data}))
-with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep"), \
+with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep") as sleep, \
      patch.object(s.subprocess,"run",side_effect=[response([]),response(["sample"])]) as run, \
      patch.object(s,"free_models",return_value={"opencode/sample":"Sample"}) as free:
     assert s.models()=={"opencode/sample":"Sample"}
     free.assert_called_once_with(["sample"])
     assert run.call_count==2
+    assert sleep.call_count==1
     assert all(call.args[0][-1]=="/api/model" for call in run.call_args_list)
+
+with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep") as sleep, \
+     patch.object(s.subprocess,"run",return_value=response([])) as run:
+    try: s.models()
+    except ValueError as e: assert "did not load" in str(e).lower()
+    else: raise AssertionError("expected catalog startup failure")
+    assert run.call_count == len(s.CATALOG_DELAYS)
+    assert sleep.call_count == len(s.CATALOG_DELAYS) - 1
+
+paid = [{"id":"paid","modelID":"paid","providerID":"opencode","type":"chat","name":"Paid",
+         "enabled":True,"status":"active","cost":[{"input":1,"output":1,"cache":{"read":0,"write":0}}]}]
+with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep"), \
+     patch.object(s.subprocess,"run",return_value=response(paid)):
+    try: s.models()
+    except ValueError as e: assert "no free opencode models" in str(e).lower()
+    else: raise AssertionError("expected no free models error")
 """)
 
     def test_model_picker_requires_zero_cost_and_no_fallback(self):
@@ -278,6 +369,43 @@ assert "+selected" in diff and "unrelated" not in diff
         self.assertEqual(len(self.cli("status")["files"]), 2)
         self.write(".config/foo", 'password = "example"')
         self.assertIn("sensitive", self.cli("suggest", ".config/foo", fail=True)["failure"])
+
+    def test_suggestion_inter_hunk_privacy_and_secret_scanning(self):
+        self.write(".config/foo", "alpha\nunchanged-between-hunks\nbeta\n")
+        self.cli("checkpoint", "baseline")
+        long_path = (
+            ".config/omarchy/themes/catppuccin-mocha-lavender/"
+            "backgrounds/custom-wallpaper-configuration/settings.conf"
+        )
+        self.write(
+            long_path,
+            "exec = /home/alice/config/omarchy/themes/catppuccin-mocha/backgrounds/wallpaper-preset\n"
+            "token\n"
+            "ok\n",
+        )
+        self.cli("add", long_path)
+        self.write(".config/foo", "alpha-new\nunchanged-between-hunks\nbeta-new\n")
+        self.py(f"""
+import repository, suggestion
+repo = repository.Repo()
+repo.git("config", "--local", "diff.interHunkContext", "10")
+suggestion.generate = lambda diff: diff
+diff = suggestion.suggest(repo, [".config/foo"])
+assert "+alpha-new" in diff and "+beta-new" in diff
+assert "unchanged-between-hunks" not in diff
+
+long_diff = suggestion.suggest(repo, [{long_path!r}])
+assert "wallpaper-preset" in long_diff
+assert "+token" in long_diff
+""")
+        for secret_line in [
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7v8/9x+2kLmN3pQrStUvWxYz==",
+            "token example-secret-value",
+            "email = alice@example.com",
+        ]:
+            self.write(".config/foo", secret_line + "\n")
+            self.assertIn("sensitive", self.cli("suggest", ".config/foo", fail=True)["failure"])
 
     def test_app_categories(self):
         self.py("""

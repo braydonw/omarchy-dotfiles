@@ -67,11 +67,14 @@ ColumnLayout {
     id: generator
     stdout: StdioCollector {
       onStreamFinished: {
-        if (!review.validRequest || message.text !== review.startText) return
+        if (!review.validRequest) return
         try {
           const data = JSON.parse(text)
-          if (typeof data === "string") message.text = data
-          else review.error = data.failure || review.panel.t("failed")
+          if (typeof data === "string") {
+            if (message.text === review.startText) message.text = data
+          } else {
+            review.error = data.failure || review.panel.t("failed")
+          }
         } catch(e) { review.error = review.panel.t("failed") }
       }
     }
