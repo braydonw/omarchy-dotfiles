@@ -15,12 +15,17 @@ from common import (
     OM,
     STATE,
     backup,
+    copy_file_under,
     dump,
     load,
     name,
     read,
+    read_bytes_under,
+    read_json_under,
+    read_text_under,
     require,
     run,
+    unlink_under,
 )
 
 LAUNCHERS = HOME / ".local/share/applications"
@@ -212,10 +217,20 @@ def launchers():
 def launcher_type(path):
     """Read the primary desktop entry only. Never run its command or follow a wrapper script."""
     try:
-        if not path.is_file():
+        p = Path(path)
+        root = (
+            HOME
+            if p.is_relative_to(HOME)
+            else OM
+            if p.is_relative_to(OM)
+            else APPLICATIONS
+            if p.is_relative_to(APPLICATIONS)
+            else p.parent
+        )
+        raw = read_bytes_under(root, p, max_bytes=65536, default=None)
+        if raw is None:
             return "unknown"
-        with path.open("rb") as f:
-            text = f.read(65536).decode("utf-8-sig", errors="replace")
+        text = raw.decode("utf-8-sig", errors="replace")
         fields = {}
         active = False
         for line in text.splitlines():
@@ -284,7 +299,7 @@ def package_type(key, category, version=""):
     # Use the local package manifest. Do not execute a program to classify it.
     if version and "/" not in key + version and ".." not in key + version:
         raw_files = app_catalog.read_bounded(
-            LOCAL_DB / f"{key}-{version}" / "files", app_catalog.MAX_FILES_BYTES
+            LOCAL_DB / f"{key}-{version}" / "files", app_catalog.MAX_FILES_BYTES, root=LOCAL_DB
         )
         files = raw_files.decode("utf-8", errors="replace") if raw_files is not None else ""
         for entry in re.findall(r"^usr/share/applications/([^/\n]+\.desktop)$", files, re.MULTILINE):
@@ -320,9 +335,19 @@ def catalog():
         ):
             continue
         if route == ["ai", "cli"]:
+            ai_cli_path = OM / "bin/omarchy-install-ai-cli"
+            if ai_cli_path.is_symlink():
+                resolved = ai_cli_path.resolve()
+                ai_cli_text = (
+                    read_text_under(Path("/usr/bin"), resolved, max_bytes=256_000, default="")
+                    if resolved.is_relative_to(Path("/usr/bin"))
+                    else ""
+                )
+            else:
+                ai_cli_text = read_text_under(OM, ai_cli_path, max_bytes=256_000, default="")
             for agent, pkg in re.findall(
                 r"^([\w-]+)\) package=([\w.-]+) ;;",
-                read(OM / "bin/omarchy-install-ai-cli"),
+                ai_cli_text,
                 re.MULTILINE,
             ):
                 result[pkg] = ("AI CLI", [*route, agent], agent)
@@ -351,16 +376,22 @@ def _region():
     if not shutil.which("omarchy"):
         return "global"
     try:
-        result = subprocess.run(
-            ["omarchy", "region"],
+        result = run(
+            "omarchy",
+            "region",
             check=False,
-            capture_output=True,
-            text=True,
             timeout=5,
+            max_stdout=4096,
+            max_stderr=16_384,
+            return_result=True,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "global"
-    return result.stdout.strip() or "global" if result.returncode == 0 else "global"
+    return (
+        result.stdout.decode("utf-8", errors="replace").strip() or "global"
+        if result.returncode == 0
+        else "global"
+    )
 
 
 def enriched_catalog():
@@ -378,7 +409,7 @@ def _yay_aur_names(candidates):
     """Return the subset of candidates listed as AUR in yay's local completion cache."""
     if not candidates:
         return set()
-    raw = app_catalog.read_bounded(HOME / ".cache/yay/completion.cache", 16_000_000)
+    raw = app_catalog.read_bounded(HOME / ".cache/yay/completion.cache", 16_000_000, root=HOME)
     if raw is None:
         return set()
     wanted = set(candidates)
@@ -403,12 +434,19 @@ def inventory(cfg, view="all", provenance=None):
     # Some ISO entries are virtual packages, e.g. neovim provides nvim.
     missing = base - installed
     if missing:
-        result = subprocess.run(
-            ["pacman", "-T", *sorted(missing)], check=False, capture_output=True, text=True, timeout=10
+        result = run(
+            "pacman",
+            "-T",
+            *sorted(missing),
+            check=False,
+            timeout=10,
+            max_stdout=512_000,
+            max_stderr=65_536,
+            return_result=True,
         )
         require(result.returncode in (0, 127), "Could not resolve package providers")
-        installed |= missing - set(result.stdout.splitlines())
-    aur_known = set(json.loads(read(STATE / "aur.json", "[]")))
+        installed |= missing - set(result.stdout.decode("utf-8", errors="replace").splitlines())
+    aur_known = set(read_json_under(HOME, STATE / "aur.json", default=[]))
     wanted = cfg.get("apps", {})
     aur = set(wanted.get("aur", []))
     manual = set(wanted.get("packages", []))
@@ -858,13 +896,11 @@ def apply(row, action, confirm):
     confirm(shlex.join(cmd) + warning)
     if cmd[0] == "launcher":
         dest = LAUNCHERS / (cmd[2] + ".desktop")
-        require(not dest.is_symlink(), "Refusing to modify a symlink.")
         backup([dest])
         if action == "install":
-            LAUNCHERS.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(OM / "applications" / dest.name, dest)
+            copy_file_under(OM, OM / "applications" / dest.name, HOME, dest, max_bytes=65536, mode=0o644)
         else:
-            dest.unlink(missing_ok=True)
+            unlink_under(HOME, dest, missing_ok=True)
         run("update-desktop-database", LAUNCHERS, check=False)
     else:
         try:
@@ -882,6 +918,6 @@ def apply(row, action, confirm):
         if cmd[0] == "yay":
             dump(
                 STATE / "aur.json",
-                sorted(set(json.loads(read(STATE / "aur.json", "[]"))) | {row["name"]}),
+                sorted(set(read_json_under(HOME, STATE / "aur.json", default=[])) | {row["name"]}),
             )
     return {"action": action, "name": row["name"]}

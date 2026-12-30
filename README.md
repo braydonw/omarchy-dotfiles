@@ -114,7 +114,7 @@ Open a checkpoint in **History** to compare it with the latest commit or restore
 
 ## CLI
 
-Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview, and `--yes` only after review. The generic dry run reports the proposed command and current local state. `plan` and app installation dry runs give specific details.
+Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview (including a canonical `review_token` that can be passed back with `--expect-review`), and `--yes` only after review. Explicit overrides (`--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`) are required to bypass credential, binary/oversized, or GitHub repository visibility gates. See [SECURITY.md](SECURITY.md) for Omasync's trust boundaries and threat model.
 
 ```sh
 omasync status
@@ -179,7 +179,7 @@ omasync apply
 omasync doctor
 ```
 
-`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, and broken symlinks. It validates the active profile and its task files without changing files or running any tasks.
+`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, tracked owner-only (`0600`) files, and broken symlinks. It validates the active profile and its task files without changing files or running any tasks.
 
 To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes made in Omarchy appear in **Files → Changed**. Switching profiles leaves the layout alone. Widgets such as the battery indicator can hide when their hardware is absent. Keep Superwhisper preferences local because they include microphone choices and device counts.
 

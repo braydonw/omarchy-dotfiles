@@ -5,7 +5,7 @@ import subprocess
 import time
 
 import configuration as cfg
-from common import LOCAL, ROOT, STATE, dump, read, run
+from common import HOME, LOCAL, ROOT, STATE, dump, read, read_json_under, run
 
 TICK = STATE / "tick.json"
 LOCAL_REMINDERS = {"uncommitted": "files", "unpushed": "ahead"}
@@ -55,7 +55,7 @@ def dismiss(memo, labels, key):
 def clear_resolved(status, *, remote_off=False):
     """Retire resolved reminders immediately after a successful CLI operation."""
     try:
-        memo = json.loads(read(TICK, "{}"))
+        memo = read_json_under(HOME, TICK, default={})
         resolved = [key for key, field in LOCAL_REMINDERS.items() if key in memo and not status[field]]
         if "remote" in memo and (remote_off or not status["behind"]):
             resolved.append("remote")
@@ -114,7 +114,7 @@ def remote_notice(repo, status, enabled, memo, labels):
 def tick(repo):
     if not repo.exists() or not LOCAL.is_file():
         return
-    memo = json.loads(read(TICK, "{}"))
+    memo = read_json_under(HOME, TICK, default={})
     now = int(time.time())
     config = cfg.config()
     interval = cfg.seconds(cfg.check_interval(config))

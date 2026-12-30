@@ -36,13 +36,24 @@ class Omasync(unittest.TestCase):
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         self.cmd("git", "init", "--bare", "-b", "main", self.repo)
+        self.cmd("git", "--git-dir", self.repo, "config", "--local", "user.name", "Test")
+        self.cmd(
+            "git", "--git-dir", self.repo, "config", "--local", "user.email", "test@example.invalid"
+        )
         self.write(".config/foo", "one\n")
         self.cli("add", ".config/foo")
         self.initial = self.cli("checkpoint", "First")["id"]
 
     def cmd(self, *cmd, fail=False):
         p = subprocess.run(
-            cmd, check=False, cwd=self.base, env=self.env, text=True, capture_output=True, timeout=20
+            cmd,
+            check=False,
+            cwd=self.base,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=20,
         )
         self.assertEqual(bool(p.returncode), fail, p.stdout + p.stderr)
         return p.stdout
@@ -68,7 +79,10 @@ class Omasync(unittest.TestCase):
         self.assertIn("+two", self.cli("compare", self.initial))
         self.assertEqual(self.cli("history")[0]["name"], "<img src='bad'>")
         preview = self.cli("restore", self.initial, "--dry-run")
-        self.assertEqual(preview, {"action": "restore", "oid": self.initial, "files": [".config/foo"]})
+        self.assertEqual(preview["action"], "restore")
+        self.assertEqual(preview["oid"], self.initial)
+        self.assertEqual(preview["files"], [".config/foo"])
+        self.assertEqual(len(preview["review_token"]), 64)
         self.assertEqual(f.read_text(), "two")
         self.cli("restore", self.initial, "--yes")
         self.assertEqual(f.read_text(), "one\n")
@@ -123,20 +137,22 @@ import json, suggestion as s
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-def run(cmd, **options):
+def run(*cmd, **options):
     assert cmd[cmd.index("--model")+1] == "opencode/deepseek-v4.1-flash-free"
     assert "--standalone" in cmd and "--archived" in cmd
     assert cmd[-1] == s.PROMPT
-    assert options["input"] == b"+test" and "+test" not in cmd
+    assert options["data"] == b"<<< BEGIN UNTRUSTED DIFF\\n+test\\n<<< END UNTRUSTED DIFF\\n"
+    assert "+test" not in cmd
     assert set(options["env"]) == {"PATH","HOME","LANG"}
+    assert options.get("replace_env") is True
     config = Path(cmd[cmd.index("/tmp/home/.config/opencode/opencode.json")-1])
     settings = json.loads(config.read_text())
     assert settings["policies"] == [{"action":"tool.use", "resource":"*", "effect":"deny"}]
     agent = settings["agents"]["subject"]
     assert agent == {"mode":"primary", "steps":1, "system":s.SYSTEM}
-    return SimpleNamespace(returncode=rc, stdout=stdout)
+    return SimpleNamespace(returncode=rc, stdout=stdout, stderr=b"")
 with patch.object(s,"models",return_value={s.MODEL:"Free"}), patch.object(Path,"is_file",return_value=True):
-    s.subprocess.run = run
+    s.run = run
     rc = 0
     for text, expected in [
         ("Use dark theme", "Use dark theme"),
@@ -214,7 +230,7 @@ with patch.object(s,"models",return_value={s.MODEL:"Free"}), patch.object(Path,"
         else: raise AssertionError(f"expected failure for {bad_text!r}")
 
     def fail_os(*a, **kw): raise OSError("missing")
-    s.subprocess.run = fail_os
+    s.run = fail_os
     try: s.generate("+test")
     except ValueError as e: assert "start opencode" in str(e).lower()
     else: raise AssertionError("expected start error")
@@ -227,18 +243,18 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 def response(data):
-    return SimpleNamespace(stdout=json.dumps({"data":data}))
+    return SimpleNamespace(returncode=0, stdout=json.dumps({"data":data}).encode(), stderr=b"")
 with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep") as sleep, \
-     patch.object(s.subprocess,"run",side_effect=[response([]),response(["sample"])]) as run, \
+     patch.object(s,"run",side_effect=[response([]),response(["sample"])]) as run, \
      patch.object(s,"free_models",return_value={"opencode/sample":"Sample"}) as free:
     assert s.models()=={"opencode/sample":"Sample"}
     free.assert_called_once_with(["sample"])
     assert run.call_count==2
     assert sleep.call_count==1
-    assert all(call.args[0][-1]=="/api/model" for call in run.call_args_list)
+    assert all(call.args[-1]=="/api/model" for call in run.call_args_list)
 
 with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep") as sleep, \
-     patch.object(s.subprocess,"run",return_value=response([])) as run:
+     patch.object(s,"run",return_value=response([])) as run:
     try: s.models()
     except ValueError as e: assert "did not load" in str(e).lower()
     else: raise AssertionError("expected catalog startup failure")
@@ -248,7 +264,7 @@ with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep"
 paid = [{"id":"paid","modelID":"paid","providerID":"opencode","type":"chat","name":"Paid",
          "enabled":True,"status":"active","cost":[{"input":1,"output":1,"cache":{"read":0,"write":0}}]}]
 with patch.object(Path,"is_file",return_value=True), patch.object(s.time,"sleep"), \
-     patch.object(s.subprocess,"run",return_value=response(paid)):
+     patch.object(s,"run",return_value=response(paid)):
     try: s.models()
     except ValueError as e: assert "no free opencode models" in str(e).lower()
     else: raise AssertionError("expected no free models error")
@@ -916,8 +932,9 @@ def run(*cmd,**kw):
     commands.append(cmd)
     if cmd==("git","--exec-path"): return str(s.HOME/"helpers")
     if cmd[0]=="omarchy":return ""
-    assert cmd[:3]==("git","clone","--bare") and cmd[-2]=="https://github.com/example/dots.git"
-    return real(*cmd[:-2],s.HOME/".dotfiles",cmd[-1],**kw)
+    if "ls-remote" in cmd and "--get-url" in cmd: return cmd[-1]
+    assert cmd[:7]==("git","-c","protocol.allow=never","-c","protocol.https.allow=always","clone","--bare") and cmd[-2]=="https://github.com/example/dots.git", cmd
+    return real("git","clone","--bare",*cmd[7:-2],s.HOME/".dotfiles",cmd[-1],**kw)
 s.run=run
 repo=s.Repo(s.HOME/"other.git")
 s.clone(repo,lambda msg:None)
@@ -1071,10 +1088,13 @@ assert c.profile() == "desktop"
     @unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helper")
     def test_tooltip_text(self):
         helper = (ROOT / "components/Safe.js").read_text().removeprefix(".pragma library")
-        value = 'Install <img src="https://example.invalid/icon">\x01\n' + "x" * 400
+        value = 'Install & <img src="https://example.invalid/icon">\x01\x85\u202e\n' + "x" * 400
         result = self.cmd("node", "-e", helper + f"\nprocess.stdout.write(tipText({json.dumps(value)}))")
         self.assertEqual(len(result), 360)
-        self.assertTrue(result.startswith('Install ‹img src="https://example.invalid/icon"› \n'))
+        self.assertTrue(result.startswith('Install ＆ ‹img src="https://example.invalid/icon"›   \n'))
+        self.assertNotIn("&", result)
+        self.assertNotIn("\u202e", result)
+        self.assertNotIn("\x85", result)
 
     def test_protected_path_never_in_diff(self):
         self.write(".config/gh/hosts.yml", "example-credential")
@@ -1353,10 +1373,10 @@ import configuration as c,launchers as l
 from types import SimpleNamespace
 c.apps.launchers=lambda:set()
 calls=[]
-def fetch(args,**kw):
+def fetch(*args,**kw):
     calls.append(args[-1])
-    return SimpleNamespace(returncode=0,stdout=b"not an image")
-l.subprocess.run=fetch
+    return SimpleNamespace(returncode=0,stdout=b"not an image",stderr=b"")
+l.run=fetch
 assert l.favicon("https://example.org/path?query=private") is None
 assert len(calls)==3 and all(url.startswith("https://example.org/") and "private" not in url for url in calls)
 try: c.remember("launcher:Docs","install","shared")

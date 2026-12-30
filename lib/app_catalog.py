@@ -7,6 +7,8 @@ import re
 import shlex
 from pathlib import Path
 
+from common import HOME, OM, read_bytes_under
+
 MAX_JSONC_BYTES = 2_000_000
 MAX_DESKTOP_BYTES = 65_536
 MAX_FILES_BYTES = 512_000
@@ -603,18 +605,20 @@ def parse_jsonc(text: str) -> dict:
     return data
 
 
-def read_bounded(path: Path, limit: int = MAX_FILES_BYTES) -> bytes | None:
-    """Read at most `limit` bytes from a regular non-symlink file, or None if missing/oversized."""
+def read_bounded(path: Path, limit: int = MAX_FILES_BYTES, *, root: Path | None = None) -> bytes | None:
+    """Read at most `limit` bytes from a regular non-symlink file under a trusted root."""
+    p = Path(path)
+    if root is None:
+        if p.is_relative_to(HOME):
+            root = HOME
+        elif p.is_relative_to(OM):
+            root = OM
+        else:
+            root = p.parent
     try:
-        if not path.is_file() or path.is_symlink():
-            return None
-        with path.open("rb") as f:
-            raw = f.read(limit + 1)
-    except OSError:
+        return read_bytes_under(Path(root), p, max_bytes=limit, default=None)
+    except (OSError, ValueError):
         return None
-    if len(raw) > limit:
-        return None
-    return raw
 
 
 def is_x86(arch: str | None = None) -> bool:
@@ -800,7 +804,7 @@ def menu_entries(
 ) -> dict[str, dict]:
     """Read Omarchy's menu JSONC safely without executing shell expressions."""
     menu_file = Path(om_path) / "default/omarchy/omarchy-menu.jsonc"
-    raw = read_bounded(menu_file, MAX_JSONC_BYTES)
+    raw = read_bounded(menu_file, MAX_JSONC_BYTES, root=Path(om_path))
     if raw is None:
         return {}
     try:
@@ -1029,8 +1033,8 @@ _GAME_FLATPAKS = frozenset(
 )
 
 
-def _parse_desktop_fields(path: Path) -> dict[str, str] | None:
-    raw_desktop = read_bounded(path, MAX_DESKTOP_BYTES)
+def _parse_desktop_fields(path: Path, *, root: Path | None = None) -> dict[str, str] | None:
+    raw_desktop = read_bounded(path, MAX_DESKTOP_BYTES, root=root)
     if raw_desktop is None:
         return None
     text = raw_desktop.decode("utf-8-sig", errors="replace")
@@ -1099,13 +1103,13 @@ def _read_desktop_metadata(
     if not version or "/" in key or "/" in version or ".." in key or ".." in version:
         return None
     files_path = Path(local_db) / f"{key}-{version}" / "files"
-    raw_manifest = read_bounded(files_path, MAX_FILES_BYTES)
+    raw_manifest = read_bounded(files_path, MAX_FILES_BYTES, root=Path(local_db))
     if raw_manifest is None:
         return None
     manifest = raw_manifest.decode("utf-8", errors="replace")
 
     for entry in re.findall(r"^usr/share/applications/([^/\n]+\.desktop)$", manifest, re.MULTILINE):
-        fields = _parse_desktop_fields(Path(applications_dir) / entry)
+        fields = _parse_desktop_fields(Path(applications_dir) / entry, root=Path(applications_dir))
         if not fields:
             continue
         if fields.get("NoDisplay", "").lower() == "true" or fields.get("Hidden", "").lower() == "true":

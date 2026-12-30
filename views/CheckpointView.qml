@@ -117,9 +117,12 @@ ColumnLayout {
         id: message
         anchors.fill: parent
         anchors.margins: Style.space(6)
-        hint: review.panel.t("commitHint")
+        executable: review.panel.host.executable
+        strings: review.panel.strings
+        hint: generator.running ? review.panel.t("generating") : review.panel.t("commitHint")
         onActiveFocusChanged: if (activeFocus) review.panel.actionFocus = -1
         Keys.onPressed: event => {
+          if (event.accepted) return
           if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
             event.accepted = true
             if (!event.isAutoRepeat) review.panel.action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
@@ -140,10 +143,9 @@ ColumnLayout {
   }
   TipLabel {
     Layout.fillWidth: true
-    text: review.error || (generator.running ? review.panel.t("generating") : review.panel.t("generationNote")
-      .arg(review.panel.s.model || review.panel.t("defaultModel")))
-    tip: text
-    opacity: review.error ? 1 : 0.7
+    visible: !!(review.error || message.pasteError)
+    text: review.error || message.pasteError
+    tip: truncated ? text : ""
     font.pixelSize: Style.font.bodySmall
   }
 }

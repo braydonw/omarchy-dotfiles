@@ -4,6 +4,30 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- Backend-enforced reviewed-state tokens (`review_token` and `--expect-review`) binding previews to exact Git objects, destination tips, worktree digests, and `~/.gitignore` state across `pull`, `push`, `sync`, `restore`, `discard`, `ignore`, `unignore`, `untrack`, `untrack-ignore`, `checkpoint`, `commit`, `checkpoint-files`, and `checkpoint-push`.
+- Unified credential and binary blob scanner (`lib/secret_scan.py`) using raw-byte streaming `git cat-file --batch` with `--no-replace-objects`, per-object (2 MiB) and aggregate (16 MiB) scan budgets, full outgoing-history scanning on push (including root commits, merge commits, deleted historical secrets, and differing `pushurl` targets), a validated `~/.config/omasync/icons/*.png` icon exception (size `<= 512 KiB`, valid PNG chunk framing and CRCs, zero `tEXt`/`iTXt`/`zTXt`/`eXIf` chunks), and explicit CLI overrides (`--allow-secrets`, `--allow-binary`).
+- Three-state GitHub visibility gate on explicit `push`, `checkpoint-push`, and `sync` targeting `github.com`, blocking confirmed `PUBLIC` repositories unless `--allow-public` is passed and requiring explicit confirmation (`--allow-unknown-visibility`) for `INTERNAL` or unverified repositories.
+- High-risk incoming path warnings (symlinks, gitlinks, executables, shell startup files, Git config, Omarchy hooks, and AI-agent instruction/config files), `.config/omarchy/shell.json` `braydonw.omasync` bar-widget guard, and owner-only (`0600`) permission notices on file rows, checkpoint previews, and `omasync doctor`.
+- Bounded Wayland clipboard paste (`omasync paste`) wired into `components/Field.qml` (intercepting keyboard and middle-click paste while preserving native `TextInput` IME composition and selection), mouse Back/Forward folder navigation in the panel, and a dedicated [SECURITY.md](SECURITY.md) policy.
+
+### Changed
+
+- Hardened Git execution to strip all ambient `GIT_*` environment variables, protect non-default `[repository].path` directories under `$HOME` alongside `.dotfiles`, disable hooks (`core.hooksPath=/dev/null`) on read/fetch/merge/restore commands, enforce an offline positive transport allowlist on remote URLs, verify post-commit tree and complete parent lists after user hooks, and push exact reviewed commit OIDs guarded by `--force-with-lease` (`push.followTags=false`) with explicit upstream branch setup.
+- Upgraded configuration, state, lock, backup, setup-task, launcher, catalog, and baseline I/O to trusted-root `dir_fd` / `O_NOFOLLOW` traversal and durable `dir_fd` atomic writes, and upgraded non-interactive subprocess execution to a `selectors`-based engine with separate stdout/stderr byte budgets and process-group cleanup.
+- Framed untrusted diffs sent to OpenCode with `<<< BEGIN UNTRUSTED DIFF` / `<<< END UNTRUSTED DIFF` markers and updated **Create checkpoint** to show `Generating…` inline while OpenCode runs.
+- Extended `components/Safe.js` and CLI `clean()` to neutralize `&`, C1 control characters, and Unicode bidirectional override characters.
+
+### Fixed
+
+- Fixed unbound inline panel previews (`pull`, `push`, `restore`, `checkpoint-push`, and `setup.checkout()` local conflict revalidation) so execution materializes only the reviewed commit OID and conflict set.
+- Fixed `omasync push --dry-run` (and other structured previews) crashing terminal formatting with `KeyError: 'ready'` in `bin/omasync`.
+- Fixed `Repo.commit()` index contamination when a staged or dirty file fails credential scanning by building and validating candidate state in a temporary `GIT_INDEX_FILE` before reconciling the real index.
+- Fixed `Repo.restore()` to inspect and scan target blobs before mutating `$HOME` or the index, and added consistent `{id, ..., push_error}` partial-success reporting to `Repo.sync()`.
+
 ## [0.10.0] - 2026-12-29
 
 ### Changed
@@ -182,7 +206,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/braydonw/omasync/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/braydonw/omasync/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/braydonw/omasync/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/braydonw/omasync/compare/v0.8.1...v0.9.0

@@ -4,9 +4,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import configuration as cfg
+import secret_scan
 from common import (
     CONFIG,
     HOME,
@@ -15,13 +17,15 @@ from common import (
     SHARED,
     atomic,
     backup,
+    clean,
     name,
     read,
     require,
     run,
+    scrubbed_git_env,
     update,
 )
-from repository import Repo, check_file, sensitive, zlist
+from repository import Repo, _worktree_signature, zlist
 
 
 def link(src, dest):
@@ -147,7 +151,10 @@ def token_remote():
         "Enter owner/repo only.",
     )
     require(
-        (Path(run("git", "--exec-path")) / "git-credential-libsecret").is_file(),
+        (
+            Path(run("git", "--exec-path", env=scrubbed_git_env(), replace_env=True))
+            / "git-credential-libsecret"
+        ).is_file(),
         "Git's libsecret helper is unavailable. Choose GitHub CLI or a manual URL.",
     )
     page = "https://github.com/settings/personal-access-tokens"
@@ -212,9 +219,43 @@ def remote_choice(confirm):
     return "https://github.com/" + selected + ".git", "!gh auth git-credential"
 
 
+def _resolve_clone_url(url):
+    return run(
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "ls-remote",
+        "--get-url",
+        url,
+        env=scrubbed_git_env({"GIT_TERMINAL_PROMPT": "0"}),
+        replace_env=True,
+        max_stdout=4096,
+        timeout=5,
+    )
+
+
 def clone(repo, confirm):
     url, helper = remote_choice(confirm)
-    confirm(f"Clone {url} into {repo.path}?")
+    secret_scan.validate_remote_url(url)
+    eff_url = _resolve_clone_url(url)
+    info = secret_scan.validate_remote_url(eff_url)
+    require(
+        _resolve_clone_url(eff_url) == eff_url,
+        "Remote URL rewrite is ambiguous (chained insteadOf). Review Git url.*.insteadOf configuration.",
+    )
+    confirm(clean(f"Clone {secret_scan.redact_url(eff_url)} into {repo.path}?"))
+    # Revalidate effective URL after confirmation and lock clone to the approved transport protocol.
+    eff_after = _resolve_clone_url(url)
+    info_after = secret_scan.validate_remote_url(eff_after)
+    require(
+        eff_after == eff_url and info_after["identity"] == info["identity"],
+        "Remote URL changed after review. Retry setup.",
+    )
+    require(
+        _resolve_clone_url(eff_after) == eff_url,
+        "Remote URL rewrite changed after review. Retry setup.",
+    )
+    proto = "file" if info["kind"] == "local" else info["kind"]
     options = []
     if helper:
         # Reset inherited helpers for this host in the clone only, including the initial fetch.
@@ -222,7 +263,22 @@ def clone(repo, confirm):
         options = ["--config", prefix + "helper=", "--config", prefix + "helper=" + helper]
         if helper == "libsecret":
             options.extend(["--config", prefix + "useHttpPath=true"])
-    run("git", "clone", "--bare", *options, "--", url, repo.path, interactive=True)
+    run(
+        "git",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        f"protocol.{proto}.allow=always",
+        "clone",
+        "--bare",
+        *options,
+        "--",
+        eff_url,
+        repo.path,
+        env=scrubbed_git_env(),
+        replace_env=True,
+        interactive=True,
+    )
     repo.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     if repo.history(limit=1):
         repo.fetch()
@@ -254,18 +310,22 @@ def configure_hostname(confirm):
 
 
 def checkout(repo, confirm):
-    # A bare clone has no index. Materialize only reviewed paths, never Git's metadata.
-    if not repo.history(limit=1):
+    # A bare clone has no index. Materialize only reviewed paths from an immutable OID.
+    target_oid = repo.head_oid()
+    if not target_oid:
         return
-    tree = zlist(repo.git("ls-tree", "-rz", "HEAD"))
+    tree = zlist(repo.git("ls-tree", "-rz", target_oid, no_replace=True))
     require(len(tree) <= 10000, "Review this repository manually (over 10,000 entries).")
     files = []
+    risk_entries = []
+    shell_blob_oid = None
     for entry in tree:
         meta, path = entry.split("\t", 1)
-        if meta.startswith("160000") or sensitive(path):
-            print("Keep local:", repr(path))
+        mode, _, obj_oid = meta.split(" ", 2)
+        if mode == "160000" or repo.is_sensitive(path):
+            print("Keep local:", repr(clean(path)))
             continue
-        check_file(path)
+        repo.check_file(path)
         require(
             not path.startswith(
                 (
@@ -277,29 +337,78 @@ def checkout(repo, confirm):
             "Protected plugin configuration",
         )
         files.append(path)
-    conflicts = [HOME / p for p in files if (HOME / p).exists() or (HOME / p).is_symlink()]
+        risk_entries.append((path, mode))
+        if path == ".config/omarchy/shell.json":
+            shell_blob_oid = obj_oid
+
+    reviewed_sigs = {p: _worktree_signature(p) for p in files}
+    orig_index_sha = repo.index_sha256()
+    conflicts = [HOME / p for p in files if reviewed_sigs[p]["exists"]]
+    warnings = secret_scan.high_risk_incoming_warnings(risk_entries)
+    if shell_blob_oid is not None:
+        res = repo.read_blobs([shell_blob_oid])
+        if res["oversized"] or res["aggregate_exceeded"] or res["missing"] or res["non_blob"]:
+            warnings.append(
+                "Warning: incoming .config/omarchy/shell.json could not be inspected; "
+                "verify braydonw.omasync remains on your bar."
+            )
+        else:
+            shell_warn = secret_scan.check_shell_json_widget(res["blobs"].get(shell_blob_oid))
+            if shell_warn:
+                warnings.append(shell_warn)
+
     print(f"{len(files)} files, {len(conflicts)} conflicts. Review before trusting shell code.")
     for p in files:
-        print("Back up +" if HOME / p in conflicts else "Restore  ", p)
+        print("Back up +" if reviewed_sigs[p]["exists"] else "Restore  ", clean(p))
+    for w in warnings:
+        print(clean(w))
     if ".config/omasync/config.toml" in files:
         print(
-            re.sub(
-                r"[\x00-\x09\x0b-\x1f]",
-                "?",
-                repo.git("show", "HEAD:.config/omasync/config.toml")[:16000],
-            )
+            clean(repo.git("show", f"{target_oid}:.config/omasync/config.toml", no_replace=True)[:16000])
         )
     confirm("Trust this repository and restore the listed files?")
+
+    recheck_sigs = {p: _worktree_signature(p) for p in files}
+    require(
+        recheck_sigs == reviewed_sigs,
+        "Local destination files changed during review. Re-run setup to review conflicts again.",
+    )
     dest = backup(conflicts)
-    print("Backups:", dest)
-    repo.git("read-tree", "HEAD")
-    for entry in tree:
-        meta, path = entry.split("\t", 1)
-        if sensitive(path):
-            repo.git("update-index", "--skip-worktree", "--", path)
-    if files:
-        for start in range(0, len(files), 200):
-            repo.git("checkout-index", "-f", "--", *files[start : start + 200])
+    print("Backups:", clean(str(dest)))
+
+    existing_files = [p for p in files if reviewed_sigs[p]["exists"]]
+    new_files = [p for p in files if not reviewed_sigs[p]["exists"]]
+    with tempfile.TemporaryDirectory(dir=repo.path) as tmp:
+        priv_index = Path(tmp) / "index"
+        repo.git("read-tree", target_oid, index=priv_index, no_replace=True)
+        for entry in tree:
+            meta, path = entry.split("\t", 1)
+            if meta.startswith("160000") or repo.is_sensitive(path):
+                repo.git("update-index", "--skip-worktree", "--", path, index=priv_index)
+        require(
+            {p: _worktree_signature(p) for p in files} == reviewed_sigs,
+            "Local destination files changed before checkout. Re-run setup to review conflicts again.",
+        )
+        require(
+            repo.index_sha256() == orig_index_sha,
+            "Git index changed during setup review. Re-run setup.",
+        )
+        for start in range(0, len(new_files), 200):
+            batch = new_files[start : start + 200]
+            require(
+                all(_worktree_signature(p) == reviewed_sigs[p] for p in batch),
+                "Local destination files changed during checkout. Re-run setup to review conflicts again.",
+            )
+            # Never force-overwrite files that were reviewed as non-existent.
+            repo.git("checkout-index", "--", *batch, index=priv_index, no_replace=True)
+        for start in range(0, len(existing_files), 200):
+            batch = existing_files[start : start + 200]
+            require(
+                all(_worktree_signature(p) == reviewed_sigs[p] for p in batch),
+                "Local destination files changed during checkout. Re-run setup to review conflicts again.",
+            )
+            repo.git("checkout-index", "-f", "--", *batch, index=priv_index, no_replace=True)
+        repo.replace_real_index_if_unchanged(priv_index, expected_sha256=orig_index_sha)
 
 
 def wizard(confirm, choose, recover=None):
@@ -318,13 +427,30 @@ def wizard(confirm, choose, recover=None):
                 "The target folder already exists. Choose an existing bare repository.",
             )
             if action == "Start locally":
-                run("git", "init", "--bare", "-b", "main", repo.path)
+                run(
+                    "git",
+                    "init",
+                    "--bare",
+                    "-b",
+                    "main",
+                    repo.path,
+                    env=scrubbed_git_env(),
+                    replace_env=True,
+                )
             else:
                 clone(repo, confirm)
     else:
-        confirm("Adopt existing repository " + str(repo.path) + "?")
+        confirm(clean("Adopt existing repository " + str(repo.path) + "?"))
     require(
-        run("git", "--git-dir=" + str(repo.path), "rev-parse", "--is-bare-repository") == "true",
+        run(
+            "git",
+            "--git-dir=" + str(repo.path),
+            "rev-parse",
+            "--is-bare-repository",
+            env=scrubbed_git_env(),
+            replace_env=True,
+        )
+        == "true",
         "Expected a bare repository.",
     )
     if not (repo.path / "index").exists() and repo.history(limit=1):

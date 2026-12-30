@@ -1,7 +1,6 @@
 """Portable Omarchy web and terminal launchers. Never execute a captured Exec line."""
 
 import hashlib
-import os
 import re
 import shlex
 import subprocess
@@ -23,8 +22,10 @@ from common import (
     load,
     name,
     read,
+    read_bytes_under,
     require,
     run,
+    unlink_under,
 )
 
 DESKTOP = HOME / ".local/share/applications"
@@ -96,28 +97,23 @@ def png(data):
 
 
 def image(path):
-    require(safe_file(path).stat().st_size <= LIMIT, "Icon too large")
-    return png(path.read_bytes())
+    p = Path(path)
+    root = HOME if p.is_relative_to(HOME) else p.parent
+    return png(read_bytes_under(root, p, max_bytes=LIMIT))
 
 
 def save_image(path, data):
-    safe_file(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        try:
-            f.write(data)
-            f.flush()
-            os.replace(f.name, path)
-        finally:
-            Path(f.name).unlink(missing_ok=True)
+    p = Path(path)
+    root = HOME if p.is_relative_to(HOME) else p.parent
+    atomic(p, data, mode=0o644, root=root)
 
 
 def favicon(url):
     """Only used on explicit creation. Never send the URL path or query to an icon service."""
     origin = "https://" + urlsplit(url).netloc
     for path in ("/apple-touch-icon.png", "/favicon.png", "/favicon.ico"):
-        result = subprocess.run(
-            [
+        try:
+            result = run(
                 "curl",
                 "-q",
                 "-fs",
@@ -129,11 +125,15 @@ def favicon(url):
                 str(LIMIT),
                 "--",
                 origin + path,
-            ],
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
+                check=False,
+                timeout=8,
+                raw=True,
+                max_stdout=LIMIT,
+                max_stderr=65_536,
+                return_result=True,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
         if result.returncode == 0:
             data = result.stdout
             if data.startswith(b"\x00\x00\x01\x00"):
@@ -155,10 +155,10 @@ def inspect_entry(title):
     """Accept only simple launcher forms produced by Omarchy's installers."""
     try:
         slug(title)
-        path = safe_file(DESKTOP / (title + ".desktop"))
-        if not path.is_file() or path.stat().st_size > 65536:
+        raw = read_bytes_under(HOME, DESKTOP / (title + ".desktop"), max_bytes=65536, default=None)
+        if raw is None:
             return None
-        lines = path.read_text().strip().splitlines()
+        lines = raw.decode("utf-8").strip().splitlines()
         if not lines or lines[0] != "[Desktop Entry]":
             return None
         fields = {}
@@ -419,25 +419,26 @@ def apply(row, action, confirm):
     confirm(shlex.join(args))
     if action == "remove":
         backup([dest])
-        dest.unlink(missing_ok=True)
+        unlink_under(HOME, dest, missing_ok=True)
     else:
         _, entry = row["definition"]
         source = icon_source(entry)
         icon_dest = safe_file(ICONS / (slug(title) + ".png"))
         data = image(source) if source else None
-        if (
-            data
-            and icon_dest.exists()
-            and (icon_dest.stat().st_size > LIMIT or icon_dest.read_bytes() != data)
-        ):
+        existing_icon = (
+            read_bytes_under(HOME, icon_dest, max_bytes=LIMIT, default=None) if data else None
+        )
+        if data and icon_dest.exists() and (existing_icon is None or existing_icon != data):
             confirm(f"Replace existing icon {icon_dest}?")
         # Render using the native installer in isolation before replacing any live files.
         with tempfile.TemporaryDirectory() as tmp:
             run(*args, env={"HOME": tmp, "XDG_DATA_HOME": tmp + "/.local/share"}, cwd=tmp)
-            desktop = (Path(tmp) / ".local/share/applications" / dest.name).read_text()
+            desktop = read_bytes_under(
+                Path(tmp), Path(tmp) / ".local/share/applications" / dest.name, max_bytes=65536
+            ).decode("utf-8")
         backup([dest, icon_dest] if data else [dest])
         if data:
             save_image(icon_dest, data)
-        atomic(dest, desktop, 0o755)
+        atomic(dest, desktop, 0o755, root=HOME)
     run("update-desktop-database", DESKTOP, check=False)
     return {"action": action, "name": row["name"]}

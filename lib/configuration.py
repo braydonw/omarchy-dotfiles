@@ -1,8 +1,10 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
-import json
+import errno
+import os
 import re
 import shutil
+import stat
 
 import app_catalog
 import apps
@@ -19,8 +21,10 @@ from common import (
     layer,
     load,
     name,
+    open_dir_chain,
     profile,
-    read,
+    read_json_under,
+    read_text_under,
     require,
     run,
     update,
@@ -321,13 +325,37 @@ def remember(key, action, scope):
 
 
 def read_json(p):
-    require(not p.is_symlink() and (not p.exists() or p.stat().st_size < 2_000_000), f"Review {p}")
-    return json.loads(read(p, "{}"))
+    root = OM if p.is_relative_to(OM) else HOME if p.is_relative_to(HOME) else p.parent
+    try:
+        return read_json_under(root, p, max_bytes=1_999_999, default={})
+    except (OSError, ValueError):
+        raise ValueError(f"Review {p}") from None
 
 
 def plan(which=None):
     cfg, prov = config_with_provenance(which)
     return operations(cfg, provenance=prov)
+
+
+def _installed_plugin_configs():
+    plugins_dir = HOME / ".config/omarchy/plugins"
+    configs = []
+    if not plugins_dir.is_dir():
+        return configs
+    for entry in sorted(plugins_dir.iterdir()):
+        try:
+            # Linked development checkouts may be symlinks at the plugin folder level.
+            root = entry.resolve(strict=True) if entry.is_symlink() else entry
+            if not root.is_dir():
+                continue
+            cfg_text = read_text_under(
+                root, root / ".git/config", max_bytes=262_144, default="", errors="replace"
+            )
+            if cfg_text:
+                configs.append(cfg_text)
+        except (OSError, ValueError):
+            continue
+    return configs
 
 
 def operations(cfg, provenance=None):
@@ -357,28 +385,56 @@ def operations(cfg, provenance=None):
         resets = any(item["kind"] == "install" and item["app"]["category"] == k for item in result)
         if current != v or resets:
             result.append({"kind": "default", "name": k, "value": v, "current": current})
+    plugin_configs = _installed_plugin_configs()
     for url in cfg.get("plugins", {}).get("install", []):
-        if not any(
-            url.removesuffix(".git") in read(f)
-            for f in (HOME / ".config/omarchy/plugins").glob("*/.git/config")
-        ):
+        if not any(url.removesuffix(".git") in text for text in plugin_configs):
             result.append({"kind": "plugin", "name": url})
     return sorted(result, key=lambda r: r["kind"] == "remove")
 
 
+def _has_custom_icon_files(dir_fd, depth=0):
+    if depth > 8:
+        return False
+    for entry_name in os.listdir(dir_fd):
+        try:
+            st = os.lstat(entry_name, dir_fd=dir_fd)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                child_fd = os.open(
+                    entry_name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=dir_fd,
+                )
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EACCES):
+                    continue
+                raise
+            try:
+                if _has_custom_icon_files(child_fd, depth + 1):
+                    return True
+            finally:
+                os.close(child_fd)
+        elif stat.S_ISREG(st.st_mode) and entry_name.endswith((".svg", ".svg.tpl")):
+            return True
+    return False
+
+
 def refresh_custom_icons():
-    icons_dir = HOME / ".config/omarchy/icons"
-    if (
-        icons_dir.is_dir()
-        and not icons_dir.is_symlink()
-        and shutil.which("omarchy-theme-set-icons")
-        and any(
-            p.is_file()
-            and not p.is_symlink()
-            and (p.name.endswith(".svg") or p.name.endswith(".svg.tpl"))
-            for p in icons_dir.rglob("*")
-        )
-    ):
+    if not shutil.which("omarchy-theme-set-icons"):
+        return
+    try:
+        icons_fd = open_dir_chain(HOME, (".config", "omarchy", "icons"), create=False)
+    except (FileNotFoundError, ValueError, OSError):
+        return
+    try:
+        found = _has_custom_icon_files(icons_fd)
+    finally:
+        os.close(icons_fd)
+    if found:
         run("omarchy-theme-set-icons", check=False)
 
 
@@ -434,13 +490,28 @@ def apply(which, confirm, choose, recover=None):
 
 
 def baseline():
+    bindings = {}
+    try:
+        b_fd = open_dir_chain(OM, ("default", "hypr", "bindings"), create=False)
+    except (FileNotFoundError, ValueError, OSError):
+        b_fd = None
+    if b_fd is not None:
+        try:
+            for entry_name in sorted(os.listdir(b_fd)):
+                if not entry_name.endswith(".lua"):
+                    continue
+                bindings[entry_name] = read_text_under(
+                    OM, OM / "default/hypr/bindings" / entry_name, max_bytes=2_000_000, default=""
+                )
+        finally:
+            os.close(b_fd)
     return {
         "version": run("omarchy", "version"),
         "packages": sorted(apps.defaults()),
         "launchers": sorted(apps.launchers()),
         "catalog": sorted(apps.catalog()),
         "shell": read_json(OM / "config/omarchy/shell.json"),
-        "bindings": {p.name: read(p) for p in (OM / "default/hypr/bindings").glob("*.lua")},
+        "bindings": bindings,
     }
 
 

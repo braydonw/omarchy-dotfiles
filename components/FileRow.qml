@@ -50,7 +50,7 @@ EntryRow {
     opacity: 0.72
     text: {
       if (row.entry.note) return row.entry.note
-      if (!row.entry.folder) return ""
+      if (!row.entry.folder) return row.entry.owner_only ? "0600" : ""
       if (row.entry.protected) return row.panel.t("protected")
       if (!row.entry.count) return ""
       if (row.entry.code === "tracked") return row.panel.count("trackedCount", row.entry.count)
@@ -58,6 +58,6 @@ EntryRow {
       if (row.entry.partial) return row.panel.count("ignoredCount", row.entry.count)
       return ""
     }
-    tip: truncated ? text : ""
+    tip: !row.entry.folder && row.entry.owner_only ? row.panel.t("tip.ownerOnly") : (truncated ? text : "")
   }
 }

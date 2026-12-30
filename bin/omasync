@@ -17,18 +17,21 @@ import launchers
 import notifications
 import setup
 from common import (
+    BIDI_AND_C1,
     HOME,
     SHARED,
     STATE,
+    clean,
     dump,
     layer,
     load,
     lock,
     profile,
     require,
+    run,
     update,
 )
-from repository import Repo, relative, sensitive
+from repository import Repo, owner_only_warning, relative
 
 HELP = """Omasync · all paths are relative to $HOME, from any directory
   status | files [changed|tracked|ignored|untracked] [folder]
@@ -43,7 +46,9 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   apps install|remove NAME | apps remember NAME install|remove|ignore|forget [SCOPE]
   apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
   settings [checks off|30m|1h|4h] | audit [save] | edit FILE
-Options: --json, --dry-run, --yes (review before using), --staged"""
+Options: --json, --dry-run, --yes (review before using), --staged,
+  --expect-review TOKEN, --allow-secrets, --allow-binary,
+  --allow-public, --allow-unknown-visibility"""
 READ = {
     "status",
     "files",
@@ -61,9 +66,60 @@ READ = {
     "doctor",
     "info",
     "edit",
+    "paste",
     "help",
 }
 FILE_ACTIONS = {"add", "stage", "unstage", "untrack", "untrack-ignore", "ignore", "unignore", "discard"}
+PREVIEWABLE_MUTATIONS = {
+    "restore",
+    "push",
+    "pull",
+    "sync",
+    "checkpoint",
+    "commit",
+    "checkpoint-files",
+    "checkpoint-push",
+    "discard",
+    "untrack",
+    "untrack-ignore",
+    "ignore",
+    "unignore",
+}
+
+
+def read_clipboard(primary=False, max_bytes=2048, max_chars=200):
+    """Read bounded, strict UTF-8 single-line text from wl-paste without shell pipelines."""
+    require(1 <= max_bytes <= 16_384, "Invalid max-bytes limit.")
+    require(1 <= max_chars <= 4096, "Invalid max-chars limit.")
+    require(shutil.which("wl-paste"), "wl-paste is unavailable.")
+    cmd = ["wl-paste", "--no-newline"]
+    if primary:
+        cmd.append("--primary")
+    try:
+        res = run(
+            *cmd,
+            check=False,
+            timeout=2,
+            raw=True,
+            max_stdout=max_bytes,
+            max_stderr=8192,
+            return_result=True,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError("Clipboard read timed out.") from None
+    except ValueError:
+        raise ValueError("Clipboard content exceeds paste byte limit.") from None
+    require(res.returncode == 0, "Clipboard is empty or unavailable.")
+    try:
+        text = res.stdout.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise ValueError("Clipboard content is not valid UTF-8 text.") from None
+    require(
+        not any(ord(c) < 32 or ord(c) == 127 for c in text) and not BIDI_AND_C1.search(text),
+        "Clipboard contains unsupported control characters.",
+    )
+    require(len(text) <= max_chars, "Clipboard text exceeds field capacity.")
+    return {"text": text}
 
 
 def checkup(repo):
@@ -81,26 +137,37 @@ def checkup(repo):
             findings.append("Resolve Git conflicts.")
         if status["error"]:
             findings.append(status["error"])
+        tracked_names = []
         for row in repo.files("tracked"):
             key = row["name"]
-            if sensitive(key):
+            tracked_names.append(key)
+            if repo.is_sensitive(key):
                 findings.append("Review sensitive tracked path: " + key)
             if (HOME / key).is_symlink() and not (HOME / key).exists():
                 findings.append("Broken link: " + key)
+        o_warn = owner_only_warning(tracked_names)
+        if o_warn:
+            findings.append(o_warn)
     cfg.validate()
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
 
 def main(o):
-    repo = Repo()
     op = o.command
     args = o.args
     arg = args[0] if args else ""
 
+    if op == "help":
+        return HELP
+    if op == "paste":
+        return read_clipboard(primary=o.primary, max_bytes=o.max_bytes, max_chars=o.max_chars)
+
+    repo = Repo()
+
     def confirm(message):
         if not o.yes:
             require(
-                sys.stdin.isatty() and setup.yes(message),
+                sys.stdin.isatty() and setup.yes(clean(message)),
                 "Canceled. Review first, then use --yes for noninteractive commands.",
             )
 
@@ -110,7 +177,7 @@ def main(o):
         if not items or o.yes:
             return items
         for i, item in enumerate(items, 1):
-            print(i, item["kind"], repr(item["name"]), repr(item.get("value", "")))
+            print(i, clean(item["kind"]), repr(clean(item["name"])), repr(clean(item.get("value", ""))))
             if "diff" in item:
                 print(clean(item["diff"]))
         answer = input("Select numbers separated by spaces, 'all', or Enter to cancel: ").split()
@@ -124,7 +191,7 @@ def main(o):
         print(clean(error), file=sys.stderr)
         while True:
             answer = (
-                input(f"{key}: [s]kip once, [i]gnore on this machine, [r]etry, or [q]uit: ")
+                input(f"{clean(key)}: [s]kip once, [i]gnore on this machine, [r]etry, or [q]uit: ")
                 .strip()
                 .lower()
             )
@@ -138,14 +205,12 @@ def main(o):
                 raise ValueError("Stopped. Run omasync apply to review remaining changes.")
 
     recover = install_failed if sys.stdin.isatty() and not (o.yes or o.json) else None
-    if op == "help":
-        return HELP
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
         conf, prov = cfg.config_with_provenance()
         return apps.command(apps.lookup(apps.inventory(conf, provenance=prov), args[1]), arg)
-    if o.dry_run and op not in READ and op not in ("restore", "push", "pull", "sync"):
+    if o.dry_run and op not in READ and op not in PREVIEWABLE_MUTATIONS:
         return {
             "preview": [op, *args],
             "status": repo.status(),
@@ -229,7 +294,7 @@ def main(o):
                 and not repo.git("ls-files", "--", icon)
                 and not o.json
                 and sys.stdin.isatty()
-                and setup.yes(f"Stage {icon} for your next checkpoint?")
+                and setup.yes(clean(f"Stage {icon} for your next checkpoint?"))
             ):
                 repo.file_action("add", [icon])
             return result
@@ -262,26 +327,128 @@ def main(o):
     if op == "diff":
         return repo.diff(arg)
     if op == "restore":
-        require(not repo.files(), "Checkpoint your changes before restoring.")
-        oid = repo.revision(arg)
-        changed = repo.incoming(oid, args[1:])
-        require(changed, "No changes to restore.")
         if o.dry_run:
-            return {"action": "restore", "oid": oid, "files": changed}
-        confirm("Create a restore commit for: " + ", ".join(changed))
-        return repo.restore(oid, args[1:])
+            return repo.preview_restore(
+                arg,
+                args[1:],
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+            )
+        preview = repo.preview_restore(
+            arg,
+            args[1:],
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+        )
+        expected = o.expect_review
+        if expected is not None:
+            require(
+                preview["review_token"] == expected,
+                "Repository state changed after review. Preview again.",
+            )
+        warn = ("\n" + "\n".join(preview["warnings"])) if preview["warnings"] else ""
+        confirm("Create a restore commit for: " + ", ".join(preview["files"]) + warn)
+        return repo.restore(
+            arg,
+            args[1:],
+            expect_review=expected or preview["review_token"],
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+        )
     if op in FILE_ACTIONS:
+        if o.dry_run and op in PREVIEWABLE_MUTATIONS:
+            return repo.preview_file_action(op, args)
+        expected = o.expect_review
         if op == "discard":
+            preview = repo.preview_file_action(op, args)
+            if expected is not None:
+                require(
+                    preview["review_token"] == expected,
+                    "Files changed after review. Preview again.",
+                )
             confirm("Restore selected files from HEAD? Local copies will be backed up.")
-        return repo.file_action(op, args)
+            expected = expected or preview["review_token"]
+        return repo.file_action(
+            op,
+            args,
+            expect_review=expected,
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+        )
     if op in ("checkpoint", "commit"):
-        return repo.commit(" ".join(args), o.staged)
+        if o.dry_run:
+            return repo.preview_checkpoint(
+                None,
+                " ".join(args),
+                staged=o.staged,
+                action=op,
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+            )
+        return repo.commit(
+            " ".join(args),
+            o.staged,
+            expect_review=o.expect_review,
+            action=op,
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+        )
     if op == "checkpoint-files":
-        return repo.commit_files(args[1:], arg)
+        require(len(args) > 1, "Select at least one file.")
+        if o.dry_run:
+            return repo.preview_checkpoint(
+                args[1:],
+                arg,
+                staged=False,
+                action="checkpoint-files",
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+            )
+        return repo.commit_files(
+            args[1:],
+            arg,
+            expect_review=o.expect_review,
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+        )
     if op == "checkpoint-push":
         require(len(args) > 1, "Select at least one file.")
-        confirm("Create a checkpoint and push all outgoing commits to origin?")
-        return repo.checkpoint_push(args[1:], arg)
+        if o.dry_run:
+            return repo.preview_checkpoint_push(
+                args[1:],
+                arg,
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+                allow_public=o.allow_public,
+                allow_unknown_visibility=o.allow_unknown_visibility,
+            )
+        expected = o.expect_review
+        if not o.yes:
+            preview = repo.preview_checkpoint_push(
+                args[1:],
+                arg,
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+                allow_public=o.allow_public,
+                allow_unknown_visibility=o.allow_unknown_visibility,
+            )
+            if expected is not None:
+                require(
+                    preview["review_token"] == expected,
+                    "Selection or remote state changed after review. Preview again.",
+                )
+            warn = ("\n" + "\n".join(preview["warnings"])) if preview["warnings"] else ""
+            confirm("Create a checkpoint and push all outgoing commits to origin?" + warn)
+            expected = expected or preview["review_token"]
+        return repo.checkpoint_push(
+            args[1:],
+            arg,
+            expect_review=expected,
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+            allow_public=o.allow_public,
+            allow_unknown_visibility=o.allow_unknown_visibility,
+        )
     if op == "suggest":
         from suggestion import suggest
 
@@ -290,16 +457,66 @@ def main(o):
         return repo.fetch()
     if op in ("sync", "push", "pull"):
         if o.dry_run:
-            return repo.sync_plan(op)
-        return repo.sync(op, confirm, " ".join(args))
+            return repo.sync_plan(
+                op,
+                allow_secrets=o.allow_secrets,
+                allow_binary=o.allow_binary,
+                allow_public=o.allow_public,
+                allow_unknown_visibility=o.allow_unknown_visibility,
+                for_preview=True,
+            )
+        return repo.sync(
+            op,
+            confirm,
+            " ".join(args),
+            expect_review=o.expect_review,
+            allow_secrets=o.allow_secrets,
+            allow_binary=o.allow_binary,
+            allow_public=o.allow_public,
+            allow_unknown_visibility=o.allow_unknown_visibility,
+        )
     raise ValueError("Unknown command. Use omasync help.")
 
 
-def clean(text):
-    return "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text)
+def _show_preview(value):
+    action = value["action"]
+    lines = []
+    if action == "noop":
+        upstream = (value.get("status") or {}).get("upstream") or "origin"
+        lines.append(f"Already up to date with {upstream}.")
+    elif action == "push":
+        ahead = value.get("ahead", 0)
+        branch = value.get("branch", "")
+        upstream = value.get("upstream", "")
+        if value.get("dest_absent"):
+            lines.append(f"Publish {branch} to origin ({ahead} commit(s); remote branch absent).")
+        elif not ahead and upstream:
+            lines.append(f"Already up to date with {upstream}.")
+        else:
+            dest = upstream or "origin"
+            lines.append(f"Push {ahead} commit(s) on {branch} to {dest}.")
+    elif action == "pull":
+        lines.append(f"Fast-forward {value.get('branch', '')} to {str(value.get('oid', ''))[:10]}:")
+        lines.extend("  " + f for f in value.get("files", []))
+    elif action == "restore":
+        lines.append(f"Restore from {str(value.get('oid', ''))[:10]}:")
+        lines.extend("  " + f for f in value.get("files", []))
+    elif action in ("sync", "checkpoint-push", "checkpoint", "commit", "checkpoint-files"):
+        resolved = value.get("resolved_action") or action
+        header = f"{action} ({resolved})" if resolved != action else action
+        lines.append(f"Preview {header} on {value.get('branch', '')}:")
+        lines.extend("  " + f for f in value.get("files", []))
+    else:
+        lines.append(f"Preview {action}:")
+        lines.extend("  " + f for f in value.get("files", []))
+    for note in value.get("notes", []):
+        lines.append("Note: " + note)
+    for warn in value.get("warnings", []):
+        lines.append("Warning: " + warn if not warn.startswith("Warning:") else warn)
+    return clean("\n".join(lines))
 
 
-def show(value):
+def show(value, *, preview=False):
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
@@ -329,7 +546,14 @@ def show(value):
             )
 
         return clean("\n".join(map(line, value)) or "No entries.")
-    if isinstance(value, dict) and "branch" in value:
+    if preview and isinstance(value, dict) and "action" in value:
+        return _show_preview(value)
+    if isinstance(value, dict) and "action" in value and not preview:
+        if "files" in value:
+            return clean(f"{value['action']}: {', '.join(value['files'])}")
+        if "name" in value:
+            return clean(f"{value['action']}: {value['name']}")
+    if isinstance(value, dict) and "branch" in value and "ready" in value:
         if not value["ready"]:
             return "Run omasync setup."
         return clean(
@@ -345,8 +569,22 @@ def cli():
     parser = argparse.ArgumentParser(
         description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    for flag in ("json", "yes", "staged", "dry-run", "terminal"):
+    for flag in (
+        "json",
+        "yes",
+        "staged",
+        "dry-run",
+        "terminal",
+        "allow-secrets",
+        "allow-binary",
+        "allow-public",
+        "allow-unknown-visibility",
+        "primary",
+    ):
         parser.add_argument("--" + flag, action="store_true")
+    parser.add_argument("--expect-review", default=None)
+    parser.add_argument("--max-bytes", type=int, default=2048)
+    parser.add_argument("--max-chars", type=int, default=200)
     parser.add_argument("command", nargs="?", default="help")
     parser.add_argument("args", nargs="*")
     o = parser.parse_intermixed_args()
@@ -354,7 +592,7 @@ def cli():
         if (
             o.command in READ
             or o.command == "suggest"
-            or (o.dry_run and o.command not in ("push", "pull", "sync"))
+            or (o.dry_run and o.command not in ("push", "pull", "sync", "checkpoint-push"))
             or (
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
@@ -373,9 +611,9 @@ def cli():
             if o.json:
                 if isinstance(value, str):
                     value = value[:128000]
-                print(json.dumps(value))
+                print(json.dumps(value, ensure_ascii=(o.command == "paste")))
             else:
-                print(show(value))
+                print(show(value, preview=o.dry_run))
         if isinstance(value, dict) and "push_error" in value:
             return 1
         return 0
@@ -391,7 +629,7 @@ def cli():
     ) as e:
         msg = clean(str(e) or "Canceled.")
         if o.json:
-            print(json.dumps({"failure": msg}))
+            print(json.dumps({"failure": msg}, ensure_ascii=(o.command == "paste")))
         else:
             print("Omasync:", msg, file=sys.stderr)
         return 1

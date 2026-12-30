@@ -6,14 +6,25 @@ systemd .service units). Receipts in ~/.local/state/omasync/tasks.json cover
 all files by digest. Plans never execute task code.
 """
 
+import errno
 import hashlib
-import json
 import os
 import re
 import stat
 from pathlib import Path
 
-from common import CONFIG, NAME, STATE, dump, require, run
+from common import (
+    CONFIG,
+    HOME,
+    NAME,
+    STATE,
+    clean,
+    dump,
+    open_dir_chain,
+    read_json_under,
+    require,
+    run,
+)
 
 TASKS, RECEIPTS = CONFIG / "setup", STATE / "tasks.json"
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9@._+-]{0,99}")
@@ -22,56 +33,98 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_FILES, MAX_FILE, MAX_TOTAL, MAX_PATH = 256, 512_000, 2_000_000, 1024
 
 
-def _optional(directory, files, name, task, pattern):
-    target = directory / name
-    if not target.exists():
+def _optional(files, name, task, pattern):
+    if name not in files:
         return ()
-    require(stat.S_ISREG(target.lstat().st_mode), f"Setup task {name} must be a regular file: {task}")
+    mode, raw = files[name]
+    require(stat.S_ISREG(mode), f"Setup task {name} must be a regular file: {task}")
     try:
-        lines = files[name][1].decode("utf-8").splitlines()
-    except (KeyError, UnicodeDecodeError):
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
         raise ValueError(f"Review setup task {name} file: {task}") from None
-    entries = [line for raw in lines if (line := raw.strip()) and not line.startswith("#")]
+    entries = [line for raw_line in lines if (line := raw_line.strip()) and not line.startswith("#")]
     for line in entries:
         require(pattern.fullmatch(line), f"Invalid {name[:-1]} in setup task {task}: {line!r}")
     return tuple(sorted(set(entries)))
 
 
-def _collect(directory, prefix, files, total):
-    for entry in sorted(directory.iterdir(), key=lambda p: p.name):
-        rel = f"{prefix}/{entry.name}" if prefix else entry.name
-        require(not entry.name.startswith("."), f"Hidden setup task path: {rel}")
-        require(NAME.fullmatch(entry.name), f"Unsafe setup task filename: {entry.name!r}")
+def _collect_fd(dir_fd, prefix, files, total):
+    names = sorted(os.listdir(dir_fd))
+    for entry_name in names:
+        rel = f"{prefix}/{entry_name}" if prefix else entry_name
+        require(not entry_name.startswith("."), f"Hidden setup task path: {rel}")
+        require(NAME.fullmatch(entry_name), f"Unsafe setup task filename: {entry_name!r}")
         require(len(rel.encode("utf-8")) <= MAX_PATH, f"Setup task path too long: {rel}")
-        info = entry.lstat()
+        info = os.lstat(entry_name, dir_fd=dir_fd)
         require(not stat.S_ISLNK(info.st_mode), f"Refusing symlink in setup task: {rel}")
         if stat.S_ISDIR(info.st_mode):
-            _collect(entry, rel, files, total)
+            try:
+                child_fd = os.open(
+                    entry_name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=dir_fd,
+                )
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise ValueError(f"Refusing symlink in setup task: {rel}") from None
+                raise
+            try:
+                _collect_fd(child_fd, rel, files, total)
+            finally:
+                os.close(child_fd)
             continue
         require(stat.S_ISREG(info.st_mode), f"Unsupported file type in setup task: {rel}")
         require(len(files) < MAX_FILES, "Too many files in setup task")
         require(info.st_size <= MAX_FILE, f"Setup task file too large: {rel}")
         require(total[0] + info.st_size <= MAX_TOTAL, "Setup task files too large")
-        with entry.open("rb") as handle:
-            data = handle.read(MAX_FILE + 1)
-        require(len(data) <= MAX_FILE, f"Setup task file too large: {rel}")
+        try:
+            fd = os.open(
+                entry_name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                dir_fd=dir_fd,
+            )
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"Refusing symlink in setup task: {rel}") from None
+            raise
+        try:
+            fd_info = os.fstat(fd)
+            require(stat.S_ISREG(fd_info.st_mode), f"Unsupported file type in setup task: {rel}")
+            require(fd_info.st_size <= MAX_FILE, f"Setup task file too large: {rel}")
+            chunks = []
+            size = 0
+            while True:
+                chunk = os.read(fd, min(65536, MAX_FILE - size + 1))
+                if not chunk:
+                    break
+                size += len(chunk)
+                require(size <= MAX_FILE, f"Setup task file too large: {rel}")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
         require(total[0] + len(data) <= MAX_TOTAL, "Setup task files too large")
         total[0] += len(data)
-        files[rel] = (info.st_mode, data)
+        files[rel] = (fd_info.st_mode, data)
 
 
 def snapshot(task):
     """Validate one task and return its executable, packages, services, and digest."""
     require(isinstance(task, str) and NAME.fullmatch(task), f"Invalid setup task name: {task!r}")
-    for path in (TASKS, TASKS / task):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            raise ValueError(f"Setup task not found: {task}") from None
-        require(not stat.S_ISLNK(info.st_mode), f"Refusing symlink: {path}")
-        require(stat.S_ISDIR(info.st_mode), f"Expected a directory: {path}")
-    directory, files = TASKS / task, {}
-    _collect(directory, "", files, [0])
+    directory = TASKS / task
+    try:
+        rel_parts = directory.relative_to(HOME).parts
+    except ValueError:
+        raise ValueError(f"Setup task outside home: {task}") from None
+    try:
+        dir_fd = open_dir_chain(HOME, rel_parts, create=False, path_label=str(directory))
+    except FileNotFoundError:
+        raise ValueError(f"Setup task not found: {task}") from None
+    files = {}
+    try:
+        _collect_fd(dir_fd, "", files, [0])
+    finally:
+        os.close(dir_fd)
     require("install" in files, f"Setup task needs a regular install file: {task}")
     require(stat.S_IMODE(files["install"][0]) & 0o111, f"Setup task install is not executable: {task}")
     base = Path(os.path.abspath(directory))
@@ -84,8 +137,8 @@ def snapshot(task):
         "name": task,
         "dir": base,
         "install": base / "install",
-        "packages": _optional(directory, files, "packages", task, PACKAGE),
-        "services": _optional(directory, files, "services", task, SERVICE),
+        "packages": _optional(files, "packages", task, PACKAGE),
+        "services": _optional(files, "services", task, SERVICE),
         "digest": digest.hexdigest(),
         "files": sorted(files),
     }
@@ -93,14 +146,10 @@ def snapshot(task):
 
 def receipts():
     try:
-        info = RECEIPTS.lstat()
-    except FileNotFoundError:
-        return {}
-    require(not stat.S_ISLNK(info.st_mode), f"Refusing symlink: {RECEIPTS}")
-    require(stat.S_ISREG(info.st_mode) and info.st_size < 2_000_000, f"Review {RECEIPTS}")
-    try:
-        data = json.loads(RECEIPTS.read_text())
-    except (OSError, ValueError):
+        data = read_json_under(HOME, RECEIPTS, max_bytes=1_999_999, default={})
+    except (OSError, ValueError) as exc:
+        if "Refusing symlink" in str(exc):
+            raise
         raise ValueError(f"Review {RECEIPTS}") from None
     require(isinstance(data, dict), f"Review {RECEIPTS}")
     for key, value in data.items():
@@ -172,7 +221,7 @@ def plan(names, installing=()):
             {
                 "kind": "setup",
                 "name": task,
-                "value": value,
+                "value": clean(value),
                 "digest": info["digest"],
                 "install": str(info["install"]),
                 "packages": list(info["packages"]),
@@ -186,7 +235,9 @@ def plan(names, installing=()):
 def execute(item, confirm):
     current = verify(item)
     _check_packages(current)
-    confirm(f"Run setup task {current['name']}? {current['install']} runs as your user; review it.")
+    confirm(
+        clean(f"Run setup task {current['name']}? {current['install']} runs as your user; review it.")
+    )
     current = verify(item)
     _check_packages(current)
     data = receipts()

@@ -27,7 +27,7 @@ omasync plan --json
 - Never stage the whole home directory, force-push, or reset the `$HOME` work tree.
 - Never dump credential files, and keep secrets, backups, and machine identifiers out of public repos, screenshots, and reports.
 - Keep `local.toml`, `~/.local/state/omasync/`, and the plugin checkout outside the Git index.
-- Preview mutating commands with `--dry-run`. Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`).
+- Preview mutating commands with `--dry-run` (which returns a canonical `review_token` that can be revalidated with `--expect-review`). Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`). Standalone `--yes` never bypasses credential (`--allow-secrets`), binary/oversized (`--allow-binary`), or GitHub visibility (`--allow-public`, `--allow-unknown-visibility`) gates.
 - Never run `omasync suggest` unless the user explicitly asks to send the selected diff to the free OpenCode model. Check `omasync models` for free choices. Model selection stays local.
 - Pulls are fast-forward only. On branch divergence, show both sides and agree on an integration plan first.
 - Preserve the existing user timer state and remote interval unless asked to change them. With the timer installed, local checks run every two minutes and `origin` is fetched every 30 minutes by default. Fetches never apply changes.
@@ -38,7 +38,7 @@ omasync plan --json
 
 ## CLI reference
 
-Common flags: `--json` (structured output), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), and `--yes` (noninteractive confirmation after review).
+Common flags: `--json` (structured output), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 
