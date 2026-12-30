@@ -25,6 +25,7 @@ EntryList {
       if (panel.sub === 2 && panel.folderInfo.can_ignore) result.unshift("ignore-folder")
       if (panel.sub === 3 && panel.folderInfo.can_unignore) result.unshift("unignore-folder")
     }
+    if (!panel.selected.length && panel.sub === 3) result.push("edit-gitignore")
     if (panel.offset) result.push("previous")
     if (panel.more) result.push("next")
     return result

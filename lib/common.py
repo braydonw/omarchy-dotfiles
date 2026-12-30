@@ -126,6 +126,8 @@ def update(path, section, changes, *, insert_before=()):
         lines[-1] += "\n"
     head = f"[{name(section)}]"
     start = next((i + 1 for i, s in enumerate(lines) if s.split("#")[0].strip() == head), None)
+    if start is None and all(v is None for v in changes.values()):
+        return
     tail = []
     if start is None:
         pos = next(
@@ -137,7 +139,9 @@ def update(path, section, changes, *, insert_before=()):
         if pos < len(lines):
             tail = ["\n", *lines[pos:]]
             lines = lines[:pos]
-        if lines and lines[-1].strip():
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines:
             lines.append("\n")
         lines.append(head + "\n")
         start = len(lines)
@@ -159,8 +163,36 @@ def update(path, section, changes, *, insert_before=()):
             lines[pos:stop] = []
             before.setdefault(section, {}).pop(key, None)
         else:
+            if pos == end:
+                if end < len(lines):
+                    comment = end
+                    while comment > start and lines[comment - 1].lstrip().startswith("#"):
+                        comment -= 1
+                    if comment > start and not lines[comment - 1].strip():
+                        pos = comment
+                while pos > start and not lines[pos - 1].strip():
+                    pos -= 1
+                stop = pos
             lines[pos:stop] = [f"{key} = {fmt(value)}\n"]
             before.setdefault(section, {})[key] = value
+    end = next((i for i in range(start, len(lines)) if re.match(r"^\s*\[\[?\w", lines[i])), len(lines))
+    content_end = end
+    if end < len(lines):
+        comment = end
+        while comment > start and lines[comment - 1].lstrip().startswith("#"):
+            comment -= 1
+        if comment > start and not lines[comment - 1].strip():
+            content_end = comment
+    if (
+        lines[start - 1].strip() == head
+        and not any(s.strip() for s in lines[start:content_end])
+        and not before.get(section)
+    ):
+        head_idx = start - 1
+        while head_idx > 0 and not lines[head_idx - 1].strip():
+            head_idx -= 1
+        lines[head_idx:content_end] = ["\n"] if head_idx > 0 and content_end < len(lines) else []
+        before.pop(section, None)
     result = "".join(lines + tail)
     require(tomllib.loads(result) == before, f"Edit {path} manually to preserve its formatting.")
     atomic(path, result)

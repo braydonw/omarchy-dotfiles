@@ -6,7 +6,7 @@ function icons(rtl) {
   previous:rtl ? "\u{F0054}" : "\u{F004D}", next:rtl ? "\u{F004D}" : "\u{F0054}",
   commit:"\u{F0818}", compare:"\u{F1492}", restore:"\u{F006F}",
   back:rtl ? "\u{F0054}" : "\u{F004D}",
-  edit:"\u{F0CB6}", diff:"\u{F08AA}", history:"\u{F02DA}",
+  edit:"\u{F0CB6}", "edit-gitignore":"\u{F0CB6}", diff:"\u{F08AA}", history:"\u{F02DA}",
   "untrack-ignore":"\u{F06D1}", stage:"\u{F0412}", unstage:"\u{F0410}", discard:"\u{F103C}",
   add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
   "ignore-folder":"\u{F06D1}", "unignore-folder":"\u{F06D0}",

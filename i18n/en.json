@@ -89,6 +89,7 @@
   "reviewCancel": "Esc Cancel",
   "diff": "View diff",
   "edit": "Open in editor",
+  "editGitignore": "Open .gitignore in editor",
   "stage": "Stage",
   "scope": "Applies to",
   "appActions": "Install and Uninstall affect this machine now. Keep installed and Keep removed save a preference for the next setup or apply.",

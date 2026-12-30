@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 
 import app_catalog
 import apps
@@ -155,7 +156,7 @@ def _layers(which=None):
     data = [("shared", load(SHARED))]
     if which != "shared":
         data.append((which, load(layer(which))))
-    local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA}
+    local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA or k == "version"}
     data.append(("local", local_layer))
     return data, local_layer
 
@@ -365,6 +366,22 @@ def operations(cfg, provenance=None):
     return sorted(result, key=lambda r: r["kind"] == "remove")
 
 
+def refresh_custom_icons():
+    icons_dir = HOME / ".config/omarchy/icons"
+    if (
+        icons_dir.is_dir()
+        and not icons_dir.is_symlink()
+        and shutil.which("omarchy-theme-set-icons")
+        and any(
+            p.is_file()
+            and not p.is_symlink()
+            and (p.name.endswith(".svg") or p.name.endswith(".svg.tpl"))
+            for p in icons_dir.rglob("*")
+        )
+    ):
+        run("omarchy-theme-set-icons", check=False)
+
+
 def apply(which, confirm, choose, recover=None):
     cfg, prov = config_with_provenance(which)
     selected = choose(operations(cfg, provenance=prov))
@@ -409,6 +426,7 @@ def apply(which, confirm, choose, recover=None):
                     break
     if which and which != profile():
         update(LOCAL, "machine", {"profile": which})
+    refresh_custom_icons()
     result = {"profile": profile(), "applied": len(selected) - len(skipped)}
     if skipped:
         result["skipped"] = skipped

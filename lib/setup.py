@@ -340,6 +340,8 @@ def wizard(confirm, choose, recover=None):
     which = choice(
         "Machine profile", sorted(cfg.profiles(), key=lambda p: p != ("laptop" if laptop else "desktop"))
     )
+    if not LOCAL.exists():
+        atomic(LOCAL, "version = 1\n")
     if repo.path != HOME / ".dotfiles":
         update(LOCAL, "repository", {"path": str(repo.path)})
     update(LOCAL, "machine", {"profile": which})

@@ -91,6 +91,7 @@ Item {
     if (key === "confirm" && pending?.terminal) return t("apply")
     if (key === "ignore-folder") return t(folderInfo.partial ? "ignoreUntrackedFolder" : "ignoreFolder")
     if (key === "unignore-folder") return t("unignoreFolder")
+    if (key === "edit-gitignore") return t("editGitignore")
     return t(key)
   }
 
@@ -382,6 +383,7 @@ Item {
     if (a==="restore") { ask("preview",["restore",item.id,"--dry-run"]); return }
     if (a==="compare") { ask("show",["compare",item.id]); return }
     if (["diff","history","edit"].includes(a)) { ask(a==="edit"?"done":"show",[a,"--",item.name]); return }
+    if (a==="edit-gitignore") { ask("done",["edit","--",".gitignore"]); return }
     if (a==="ignore-folder") {
       const description=folderInfo.partial ? t("confirmIgnorePartial").arg(folder+"/") : "ignore -- "+folder+"/"
       pending={args:["--yes","ignore","--",folder],description,stepUp:true}

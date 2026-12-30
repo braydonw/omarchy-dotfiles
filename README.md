@@ -225,7 +225,7 @@ dotfiles apps remember firefox forget desktop
 
 In **Apps**, select **Create launcher** to open the terminal wizard. For an existing launcher, open **Custom**, search for `custom`, and select **Keep installed**. Review the target and choose a scope. The panel offers to stage a captured PNG. Track the configuration file too if it's new.
 
-To give a custom launcher an icon that automatically matches Omarchy's active theme (like built-in Papercraft or Arcade icons), save an SVG template using Omarchy's palette placeholders (`{{ icon_main }}`, `{{ icon_main_end }}`, `{{ icon_mark }}`, `{{ icon_shadow }}`) to `~/.config/omarchy/icons/<set>/<slug>.svg.tpl` (check your active set with `omarchy-icons-current`), run `omarchy-theme-set-icons`, reference the theme icon name without `.png` (`icon = "<slug>"`) in `[[launchers.web]]` or `[[launchers.tui]]`, and track the `.svg.tpl` file in your dotfiles.
+To give a custom launcher an icon that automatically matches Omarchy's active theme (like built-in Papercraft or Arcade icons), save an SVG template using Omarchy's palette placeholders (`{{ icon_main }}`, `{{ icon_main_end }}`, `{{ icon_mark }}`, `{{ icon_shadow }}`) to `~/.config/omarchy/icons/<set>/<slug>.svg.tpl` (check your active set with `omarchy-icons-current`), run `omarchy-theme-set-icons`, reference the theme icon name without `.png` (`icon = "<slug>"`) in `[[launchers.web]]` or `[[launchers.tui]]`, and track the `.svg.tpl` file in your dotfiles. On fresh setups and applies, `dotfiles setup` and `dotfiles apply` automatically run `omarchy-theme-set-icons` whenever custom `.svg` or `.svg.tpl` files exist under `~/.config/omarchy/icons/`.
 
 ```sh
 dotfiles apps create

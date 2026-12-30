@@ -234,7 +234,8 @@ assert calls[-1] == ("systemctl","--user","enable","--now","dotfiles.timer")
 assert (HOME / ".config/systemd/user/dotfiles.service").is_file()
 assert (HOME / ".agents/skills/dotfiles/SKILL.md").is_file()
 assert "plugins/dotfiles/shell.bash" in (HOME/".bashrc").read_text()
-assert load(LOCAL) == {"machine":{"profile":"laptop"}}
+assert load(LOCAL) == {"version": 1, "machine": {"profile": "laptop"}}
+assert LOCAL.read_text() == 'version = 1\\n\\n[machine]\\nprofile = "laptop"\\n'
 assert load(cfg.SHARED)["sync"] == {"check_interval":"30m"}
 assert load(cfg.SHARED)["notifications"] == {
     "remote_changes": True, "uncommitted_after": "24h", "unpushed_after": "4h",
@@ -2761,6 +2762,79 @@ else:
     raise AssertionError("expected invalid hostname rejection")
 assert calls == []
 """)
+
+    def test_apply_refreshes_custom_icons(self):
+        self.py("""
+import configuration as c
+from common import HOME
+
+calls = []
+c.apps.inventory = lambda config, provenance=None: []
+c.shutil.which = lambda cmd: "/usr/bin/omarchy-theme-set-icons" if cmd == "omarchy-theme-set-icons" else None
+orig_run = c.run
+def fake_run(*args, **kw):
+    if args == ("omarchy-theme-set-icons",):
+        calls.append(args)
+        return ""
+    return orig_run(*args, **kw)
+c.run = fake_run
+
+# No custom icons yet -> skipped.
+c.apply("shared", lambda msg: None, lambda items: items)
+assert calls == [], calls
+
+# Custom .svg.tpl present -> refreshed automatically after apply/setup.
+tpl = HOME / ".config/omarchy/icons/papercraft/sample.svg.tpl"
+tpl.parent.mkdir(parents=True, exist_ok=True)
+tpl.write_text("<svg/>")
+c.apply("shared", lambda msg: None, lambda items: items)
+assert calls == [("omarchy-theme-set-icons",)], calls
+""")
+
+    def test_toml_update_normalizes_spacing_and_prunes_empty_sections(self):
+        self.py("""
+from common import LOCAL, update
+
+# Appending a section collapses extra trailing blank lines to one.
+LOCAL.parent.mkdir(parents=True, exist_ok=True)
+LOCAL.write_text('[machine]\\nprofile = "desktop"\\n\\n\\n')
+update(LOCAL, "checkpoints", {"model": "opencode/sample"})
+assert LOCAL.read_text() == (
+    '[machine]\\nprofile = "desktop"\\n\\n[checkpoints]\\nmodel = "opencode/sample"\\n'
+), repr(LOCAL.read_text())
+
+# Removing the last key drops the empty section and its leading blank line.
+update(LOCAL, "checkpoints", {"model": None})
+assert LOCAL.read_text() == '[machine]\\nprofile = "desktop"\\n', repr(LOCAL.read_text())
+
+# Removing a key from a nonexistent section is a no-op.
+update(LOCAL, "checkpoints", {"model": None})
+assert LOCAL.read_text() == '[machine]\\nprofile = "desktop"\\n', repr(LOCAL.read_text())
+
+# Inserting a new key stays above the blank line and any comment attached to the next section.
+LOCAL.write_text(
+    '[machine]\\nprofile = "desktop"\\n\\n# Local app overrides\\n[apps]\\nignore = ["foo"]\\n'
+)
+update(LOCAL, "machine", {"role": "primary"})
+assert LOCAL.read_text() == (
+    '[machine]\\nprofile = "desktop"\\nrole = "primary"\\n\\n'
+    '# Local app overrides\\n[apps]\\nignore = ["foo"]\\n'
+), repr(LOCAL.read_text())
+
+# Dropping a middle section preserves a single blank line and the next section's comment.
+LOCAL.write_text(
+    '[machine]\\nprofile = "desktop"\\n\\n[checkpoints]\\nmodel = "opencode/sample"\\n\\n'
+    '# Local app overrides\\n[apps]\\nignore = ["foo"]\\n'
+)
+update(LOCAL, "checkpoints", {"model": None})
+assert LOCAL.read_text() == (
+    '[machine]\\nprofile = "desktop"\\n\\n# Local app overrides\\n[apps]\\nignore = ["foo"]\\n'
+), repr(LOCAL.read_text())
+""")
+        self.write(".config/dotfiles/local.toml", 'version = 1\n\n[machine]\nprofile = "shared"\n')
+        self.cli("validate")
+        self.write(".config/dotfiles/local.toml", 'version = 2\n\n[machine]\nprofile = "shared"\n')
+        self.cli("validate", fail=True)
 
 
 if __name__ == "__main__":

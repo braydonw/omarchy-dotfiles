@@ -4,6 +4,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- Automatic `omarchy-theme-set-icons` refresh at the end of `dotfiles apply` and `dotfiles setup` whenever custom `.svg` or `.svg.tpl` icon templates exist under `~/.config/omarchy/icons/`.
+- Added an **Open .gitignore in editor** action button in **Files → Ignored**.
+
+### Fixed
+
+- Normalized blank lines when updating TOML sections in `lib/common.py`, kept newly inserted keys above trailing blank lines and following section comments, pruned empty sections when removing their last override (such as resetting `[checkpoints].model` to the default), wrote `version = 1` when `dotfiles setup` creates `local.toml`, and validated `version` in `local.toml`.
+
 ## [0.8.1] - 2026-12-29
 
 ### Changed
@@ -153,7 +164,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/braydonw/omarchy-dotfiles/compare/v0.6.0...v0.7.0
