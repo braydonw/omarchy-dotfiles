@@ -20,7 +20,7 @@ omasync plan --json
 
 - Shared configuration lives in `~/.config/omasync/`. Machine-local settings live in `~/.config/omasync/local.toml`, and local state and backups live in `~/.local/state/omasync/` (backups under `~/.local/state/omasync/backups/`).
 - Configuration merges shared, profile, and local layers in that order. Local settings win.
-- `omasync doctor` checks required commands, upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, and configuration validity without modifying files.
+- `omasync doctor` checks required commands, upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, and configuration validity without modifying files. Pass `omasync doctor --permissions` to list all tracked owner-only (`0600`) files without truncation.
 
 ## Safety rules
 
@@ -38,7 +38,7 @@ omasync plan --json
 
 ## CLI reference
 
-Common flags: `--json` (structured output), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
+Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 

@@ -4,6 +4,27 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+### Added
+
+- Versioned ASCII-only `--panel` wire envelope (`v: 1`) in `bin/omasync` with strict byte budgets, explicit `truncated` / `omitted_bytes` metadata for string (`diff`, `compare`, `suggest`) and array (`history`, `apps`) payloads, fail-closed limits on confirmation and selection lists, partial-success `push_error` envelopes, and structured `{what, todo, details}` errors with `failure` fallback.
+- `components/BoundedProcess.qml` using bounded `SplitParser` streaming, non-ASCII rejection, `FailedToStart` detection (`onRunningChanged` + `Qt.callLater` + startup watchdog), guarded `processId > 0` signalling, monotonic request IDs for exactly-once settlement (`cancelled`, `startup_failed`, `output_overflow`, `unknown_outcome`), and `non_cancellable()` backend boundaries (`SIGTERM` deferral + stderr `@omasync` events) so commits and writes cannot be marked cancelled while continuing in the background.
+- Coalesced watch-only `FileView` (`preload: false`) in `Omasync.qml` paired with `bar.moduleWidgets("braydonw.omasync")` summary broadcasting across multi-monitor bars without spawning duplicate `status` processes.
+- Background timer health check (`systemctl --user show omasync.timer omasync.service`) surfaced as a clickable 2 px warning banner on **Files → Changed** when background checks or local reminders are enabled and the timer/service is inactive (`omasync timer enable`), missing (`omasync setup`), or failed (`systemctl --user status`), while keeping **Settings → Synchronization** focused on **Check remote for updates** without calling `timer_status()` on `info`, a compact 2 px left-rule warning/error block in the panel, and a 600 ms anti-double-activation lockout on destructive confirmations (`restore`, `discard`, `untrack-ignore`, and warning-flagged pushes or pulls) without an auto-disarm timer.
+- `omasync doctor --permissions` to report all tracked owner-only (`0600`) files with no truncation cap, while keeping `0600` notices out of default `omasync doctor` / **Check Repository** once reviewed files are committed (retaining preview warnings on new or modified `0600` files).
+
+### Changed
+
+- Separated `Dashboard.qml` read/browse requests (`readWorker`) from mutating operations (`mutationWorker`) so background refreshes queued during a mutation never discard `push_error`, `track_icon`, or failure responses, while preserving active errors (`keepError`) until dismissed, superseded, or reopened (`reopenPanel()`).
+- Extended identity-tracked cursor restoration and missing-row recovery across all four panel tabs (**Files** `entry.name` including **Changed** via `summaryAboutToChange`, **Apps** `AppGroups.rowKey()`, **History** full commit OID `entry.id`, and **Settings** `(group, key, name)`) and across 5-minute `reopenPanel()` reloads.
+- Replaced all `StdioCollector` blocks across `Omasync.qml`, `Dashboard.qml`, and `views/CheckpointView.qml` with `BoundedProcess`.
+
+### Fixed
+
+- `omasync tick` now exits cleanly (`0`) when another Omasync operation (such as a checkpoint or push) holds `~/.local/state/omasync/lock`, preventing `systemd` (`omasync.service`) from entering `failed` state during routine lock overlap.
+- `timer_status()` now reads systemd's numeric `ExecMainStatus` when `Result=exit-code`, reporting specific failures such as `exit 1` instead of `(exit-code)`.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
@@ -206,7 +227,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/braydonw/omasync/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/braydonw/omasync/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/braydonw/omasync/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/braydonw/omasync/compare/v0.9.0...v0.9.1

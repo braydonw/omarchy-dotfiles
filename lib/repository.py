@@ -19,11 +19,15 @@ from common import (
     HOME,
     LOCAL,
     STATE,
+    OperationCanceled,
     atomic,
     backup,
+    cancel_requested,
     clean,
     dump,
+    emit_panel_event,
     local,
+    non_cancellable,
     open_dir_chain,
     preflight_unlink_under,
     profile,
@@ -267,13 +271,15 @@ def owner_only_regular(path):
     return stat.S_ISREG(st.st_mode) and (st.st_mode & 0o077) == 0
 
 
-def owner_only_warning(paths):
+def owner_only_warning(paths, *, limit=6):
     flagged = [clean(p) for p in paths if owner_only_regular(p)]
     if not flagged:
         return None
-    shown = ", ".join(flagged[:6])
-    if len(flagged) > 6:
-        shown += f" (+{len(flagged) - 6} more)"
+    if limit is None:
+        return OWNER_ONLY_NOTE.rstrip() + "\n  " + "\n  ".join(flagged)
+    shown = ", ".join(flagged[:limit])
+    if len(flagged) > limit:
+        shown += f" (+{len(flagged) - limit} more)"
     return OWNER_ONLY_NOTE + shown
 
 
@@ -1292,6 +1298,7 @@ class Repo:
 
     def fetch(self):
         saved = STATE / "network.json"
+        emit_panel_event({"event": "progress", "stage": "fetch"})
         try:
             remote_info = self.resolve_remote("origin")
             proto_flags = self._protocol_flags(remote_info["fetch"]["kind"])
@@ -1616,14 +1623,16 @@ class Repo:
                 )
         unique_files = list(dict.fromkeys(files))
         if action in ("stage", "add"):
-            self._stage_validated_to_real_index(
-                unique_files, allow_secrets=allow_secrets, allow_binary=allow_binary
-            )
+            with non_cancellable(action):
+                self._stage_validated_to_real_index(
+                    unique_files, allow_secrets=allow_secrets, allow_binary=allow_binary
+                )
         elif action == "unstage":
-            if self.history(limit=1):
-                self.git("restore", "--staged", "--", *unique_files)
-            else:
-                self.git("rm", "--cached", "--", *unique_files)
+            with non_cancellable("unstage"):
+                if self.history(limit=1):
+                    self.git("restore", "--staged", "--", *unique_files)
+                else:
+                    self.git("rm", "--cached", "--", *unique_files)
         elif action == "untrack":
             snap = initial_preview or self._preview_file_action_internal(action, paths)
             reviewed_branch = snap["_branch"]
@@ -1647,15 +1656,16 @@ class Repo:
                 )
 
             _check_untrack_wt()
-            self._atomic_update_real_index(
-                unique_files,
-                {},
-                expected_real_index=expected_index,
-                expected_df_conflicts=expected_df,
-                require_all_unchanged=True,
-                use_git_rm_cached=True,
-                pre_publish=_check_untrack_wt,
-            )
+            with non_cancellable("untrack"):
+                self._atomic_update_real_index(
+                    unique_files,
+                    {},
+                    expected_real_index=expected_index,
+                    expected_df_conflicts=expected_df,
+                    require_all_unchanged=True,
+                    use_git_rm_cached=True,
+                    pre_publish=_check_untrack_wt,
+                )
         elif action == "discard":
             snap = initial_preview or self._preview_file_action_internal(action, paths)
             reviewed_branch = snap["_branch"]
@@ -1701,23 +1711,24 @@ class Repo:
                         "Selected files changed before discard. Preview again.",
                     )
 
-                self._atomic_update_real_index(
-                    unique_files,
-                    target_entries,
-                    expected_real_index=expected_index,
-                    expected_df_conflicts=expected_df,
-                    require_all_unchanged=True,
-                    pre_publish=_check_discard_boundary,
-                )
-                _check_discard_boundary()
-                self.git(
-                    "checkout-index",
-                    "-f",
-                    "--",
-                    *unique_files,
-                    index=priv_index,
-                    no_replace=True,
-                )
+                with non_cancellable("discard"):
+                    self._atomic_update_real_index(
+                        unique_files,
+                        target_entries,
+                        expected_real_index=expected_index,
+                        expected_df_conflicts=expected_df,
+                        require_all_unchanged=True,
+                        pre_publish=_check_discard_boundary,
+                    )
+                    _check_discard_boundary()
+                    self.git(
+                        "checkout-index",
+                        "-f",
+                        "--",
+                        *unique_files,
+                        index=priv_index,
+                        no_replace=True,
+                    )
         elif action in ("ignore", "unignore", "untrack-ignore"):
             self.ignore_files(files, action, expect_review=expect_review, raw_paths=paths)
         else:
@@ -1809,123 +1820,124 @@ class Repo:
                 last_existed = True
 
         try:
-            text = original
-            checked = []
-            for path in dict.fromkeys(files):
-                is_dir = is_dir_entry(path)
-                checked.append((path, is_dir))
-                p_rule = rule(path)
-                if action == "ignore":
-                    tracked_here = zlist(self.git("ls-files", "-z", "--", path))
-                    if is_dir and tracked_here:
-                        require(path != ".config", "Ignore specific folders inside .config instead.")
-                        text = drop_lines(text, {p_rule, p_rule + "/", f"!{p_rule}/", f"!{p_rule}"})
-                        additions = [f"{p_rule}/*"]
-                        for tracked_file in tracked_here:
-                            rel_parents = []
-                            cur = Path(tracked_file).parent
-                            while cur != Path(path) and cur != Path("."):
-                                rel_parents.append(str(cur))
-                                cur = cur.parent
-                            for parent in reversed(rel_parents):
-                                pr = rule(parent)
-                                additions.append(f"!{pr}/")
-                                additions.append(f"{pr}/*")
-                            additions.append(f"!{rule(tracked_file)}")
-                        text = text.rstrip("\n") + "\n" + "\n".join(dict.fromkeys(additions)) + "\n"
-                        write_text(text)
-                        continue
-                    require(not tracked_here, "Untrack the file before ignoring it.")
-                if action == "unignore":
-                    if not ignored(probe(path, is_dir)):
-                        continue
-                    removable = {p_rule, p_rule + "/", p_rule + "/*"} if is_dir else {p_rule}
-                    text = drop_lines(text, removable)
-                    write_text(text)
-                    if is_dir and not ignored(probe(path, is_dir)):
-                        neg_prefix = f"!{p_rule}/"
-                        for line in list(text.splitlines()):
-                            stripped = line.rstrip("\r\n")
-                            if not stripped.startswith(neg_prefix):
-                                continue
-                            candidate = drop_lines(text, {stripped})
-                            write_text(candidate)
-                            target_rel = _unescape_ignore(stripped[2:]).rstrip("/")
-                            if not ignored(target_rel):
-                                text = candidate
-                            else:
-                                write_text(text)
-                    if ignored(probe(path, is_dir)):
-                        for parent in reversed(Path(path).parents):
-                            if parent != Path(".") and ignored(str(parent)):
-                                prefix = rule(str(parent))
-                                without_dir = drop_lines(text, {prefix + "/", prefix})
-                                write_text(without_dir)
-                                if not ignored(str(parent)):
-                                    text = without_dir.rstrip("\n") + f"\n{prefix}/*\n"
-                                else:
-                                    text = text.rstrip("\n") + f"\n!{prefix}/\n{prefix}/*\n"
-                                write_text(text)
-                        entry_neg = f"!{p_rule}/" if is_dir else f"!{p_rule}"
-                        text = text.rstrip("\n") + "\n" + entry_neg + "\n"
-                else:
-                    if not ignored(probe(path, is_dir)):
-                        neg_candidates = {f"!{p_rule}/", f"!{p_rule}"} if is_dir else {f"!{p_rule}"}
-                        without_neg = drop_lines(text, neg_candidates)
-                        if without_neg != text:
-                            text = without_neg
+            with non_cancellable(action):
+                text = original
+                checked = []
+                for path in dict.fromkeys(files):
+                    is_dir = is_dir_entry(path)
+                    checked.append((path, is_dir))
+                    p_rule = rule(path)
+                    if action == "ignore":
+                        tracked_here = zlist(self.git("ls-files", "-z", "--", path))
+                        if is_dir and tracked_here:
+                            require(path != ".config", "Ignore specific folders inside .config instead.")
+                            text = drop_lines(text, {p_rule, p_rule + "/", f"!{p_rule}/", f"!{p_rule}"})
+                            additions = [f"{p_rule}/*"]
+                            for tracked_file in tracked_here:
+                                rel_parents = []
+                                cur = Path(tracked_file).parent
+                                while cur != Path(path) and cur != Path("."):
+                                    rel_parents.append(str(cur))
+                                    cur = cur.parent
+                                for parent in reversed(rel_parents):
+                                    pr = rule(parent)
+                                    additions.append(f"!{pr}/")
+                                    additions.append(f"{pr}/*")
+                                additions.append(f"!{rule(tracked_file)}")
+                            text = text.rstrip("\n") + "\n" + "\n".join(dict.fromkeys(additions)) + "\n"
                             write_text(text)
+                            continue
+                        require(not tracked_here, "Untrack the file before ignoring it.")
+                    if action == "unignore":
                         if not ignored(probe(path, is_dir)):
-                            entry = f"{p_rule}/" if is_dir else p_rule
-                            text = text.rstrip("\n") + "\n" + entry + "\n"
-                write_text(text)
-            if not keep_custom:
-                text = format_gitignore(text)
-                write_text(text)
-            for path, is_dir in checked:
-                require(
-                    ignored(probe(path, is_dir)) == (action != "unignore"),
-                    f"Another ignore rule takes precedence. Review git check-ignore -v: {path}",
-                )
-            if action == "untrack-ignore":
-                missing_tracked = [p for p in files if untrack_expected_index.get(p) is None]
-                if missing_tracked:
-                    raise ValueError(f"Path is not tracked in Git: {clean(missing_tracked[0])}")
+                            continue
+                        removable = {p_rule, p_rule + "/", p_rule + "/*"} if is_dir else {p_rule}
+                        text = drop_lines(text, removable)
+                        write_text(text)
+                        if is_dir and not ignored(probe(path, is_dir)):
+                            neg_prefix = f"!{p_rule}/"
+                            for line in list(text.splitlines()):
+                                stripped = line.rstrip("\r\n")
+                                if not stripped.startswith(neg_prefix):
+                                    continue
+                                candidate = drop_lines(text, {stripped})
+                                write_text(candidate)
+                                target_rel = _unescape_ignore(stripped[2:]).rstrip("/")
+                                if not ignored(target_rel):
+                                    text = candidate
+                                else:
+                                    write_text(text)
+                        if ignored(probe(path, is_dir)):
+                            for parent in reversed(Path(path).parents):
+                                if parent != Path(".") and ignored(str(parent)):
+                                    prefix = rule(str(parent))
+                                    without_dir = drop_lines(text, {prefix + "/", prefix})
+                                    write_text(without_dir)
+                                    if not ignored(str(parent)):
+                                        text = without_dir.rstrip("\n") + f"\n{prefix}/*\n"
+                                    else:
+                                        text = text.rstrip("\n") + f"\n!{prefix}/\n{prefix}/*\n"
+                                    write_text(text)
+                            entry_neg = f"!{p_rule}/" if is_dir else f"!{p_rule}"
+                            text = text.rstrip("\n") + "\n" + entry_neg + "\n"
+                    else:
+                        if not ignored(probe(path, is_dir)):
+                            neg_candidates = {f"!{p_rule}/", f"!{p_rule}"} if is_dir else {f"!{p_rule}"}
+                            without_neg = drop_lines(text, neg_candidates)
+                            if without_neg != text:
+                                text = without_neg
+                                write_text(text)
+                            if not ignored(probe(path, is_dir)):
+                                entry = f"{p_rule}/" if is_dir else p_rule
+                                text = text.rstrip("\n") + "\n" + entry + "\n"
+                    write_text(text)
+                if not keep_custom:
+                    text = format_gitignore(text)
+                    write_text(text)
+                for path, is_dir in checked:
+                    require(
+                        ignored(probe(path, is_dir)) == (action != "unignore"),
+                        f"Another ignore rule takes precedence. Review git check-ignore -v: {path}",
+                    )
+                if action == "untrack-ignore":
+                    missing_tracked = [p for p in files if untrack_expected_index.get(p) is None]
+                    if missing_tracked:
+                        raise ValueError(f"Path is not tracked in Git: {clean(missing_tracked[0])}")
 
-                def _check_untrack_ignore_wt():
-                    require(
-                        self.git("symbolic-ref", "--short", "HEAD", check=False)
-                        == untrack_expected_branch
-                        and self.head_oid() == untrack_expected_head,
-                        "Branch or HEAD changed during untrack-ignore. Preview again.",
-                    )
-                    require(
-                        {p: _worktree_signature(p) for p in files} == untrack_expected_wt,
-                        "Selected files changed during untrack-ignore. Preview again.",
-                    )
-                    cur_gi = read_bytes_under(HOME, target, max_bytes=2_000_000, default=b"")
-                    require(
-                        target.exists() == last_existed
-                        and hashlib.sha256(cur_gi).hexdigest() == last_sha,
-                        ".gitignore changed concurrently during untrack-ignore. Preview again.",
-                    )
-                    for path, is_dir in checked:
+                    def _check_untrack_ignore_wt():
                         require(
-                            ignored(probe(path, is_dir)),
-                            f"Ignore rules changed during untrack-ignore: {path}",
+                            self.git("symbolic-ref", "--short", "HEAD", check=False)
+                            == untrack_expected_branch
+                            and self.head_oid() == untrack_expected_head,
+                            "Branch or HEAD changed during untrack-ignore. Preview again.",
                         )
+                        require(
+                            {p: _worktree_signature(p) for p in files} == untrack_expected_wt,
+                            "Selected files changed during untrack-ignore. Preview again.",
+                        )
+                        cur_gi = read_bytes_under(HOME, target, max_bytes=2_000_000, default=b"")
+                        require(
+                            target.exists() == last_existed
+                            and hashlib.sha256(cur_gi).hexdigest() == last_sha,
+                            ".gitignore changed concurrently during untrack-ignore. Preview again.",
+                        )
+                        for path, is_dir in checked:
+                            require(
+                                ignored(probe(path, is_dir)),
+                                f"Ignore rules changed during untrack-ignore: {path}",
+                            )
 
-                _check_untrack_ignore_wt()
-                self._atomic_update_real_index(
-                    files,
-                    {},
-                    expected_real_index=untrack_expected_index,
-                    expected_df_conflicts=untrack_expected_df,
-                    require_all_unchanged=True,
-                    use_git_rm_cached=True,
-                    pre_publish=_check_untrack_ignore_wt,
-                )
-        except (Exception, KeyboardInterrupt):
+                    _check_untrack_ignore_wt()
+                    self._atomic_update_real_index(
+                        files,
+                        {},
+                        expected_real_index=untrack_expected_index,
+                        expected_df_conflicts=untrack_expected_df,
+                        require_all_unchanged=True,
+                        use_git_rm_cached=True,
+                        pre_publish=_check_untrack_ignore_wt,
+                    )
+        except (Exception, KeyboardInterrupt, OperationCanceled):
             cur_bytes = read_bytes_under(HOME, target, max_bytes=2_000_000, default=b"")
             if target.exists() == last_existed and hashlib.sha256(cur_bytes).hexdigest() == last_sha:
                 if existed:
@@ -2442,33 +2454,34 @@ class Repo:
                     )
         expected_parents = [exp_parent] if exp_parent else []
         expected_tree = cand["candidate_tree"]
-        self.git(
-            "commit",
-            "-m",
-            message.strip() or subject(cand["files"]),
-            "-m",
-            "Profile: " + profile(),
-            index=cand["index"],
-            no_hooks=False,
-            no_replace=True,
-        )
-        new_oid = self.git("rev-parse", "--verify", "HEAD", no_replace=True)
-        actual_tree = self.git("rev-parse", "--verify", f"{new_oid}^{{tree}}", no_replace=True)
-        parents_raw = self.git("show", "-s", "--format=%P", new_oid, no_replace=True).strip()
-        actual_parents = parents_raw.split() if parents_raw else []
-        if actual_tree != expected_tree or actual_parents != expected_parents:
-            raise CommitIntegrityError(
-                new_oid,
-                f"A Git hook altered commit {new_oid[:10]} (tree or parent mismatch). "
-                "Review local history manually; nothing was pushed.",
+        with non_cancellable("commit"):
+            self.git(
+                "commit",
+                "-m",
+                message.strip() or subject(cand["files"]),
+                "-m",
+                "Profile: " + profile(),
+                index=cand["index"],
+                no_hooks=False,
+                no_replace=True,
             )
-        self._reconcile_real_index_to_commit(
-            new_oid,
-            cand["committed_paths"],
-            expected_real_index=reconcile_expected,
-            expected_df_conflicts=cand.get("df_conflict_snapshot"),
-        )
-        return self._commit_record(new_oid)
+            new_oid = self.git("rev-parse", "--verify", "HEAD", no_replace=True)
+            actual_tree = self.git("rev-parse", "--verify", f"{new_oid}^{{tree}}", no_replace=True)
+            parents_raw = self.git("show", "-s", "--format=%P", new_oid, no_replace=True).strip()
+            actual_parents = parents_raw.split() if parents_raw else []
+            if actual_tree != expected_tree or actual_parents != expected_parents:
+                raise CommitIntegrityError(
+                    new_oid,
+                    f"A Git hook altered commit {new_oid[:10]} (tree or parent mismatch). "
+                    "Review local history manually; nothing was pushed.",
+                )
+            self._reconcile_real_index_to_commit(
+                new_oid,
+                cand["committed_paths"],
+                expected_real_index=reconcile_expected,
+                expected_df_conflicts=cand.get("df_conflict_snapshot"),
+            )
+            return self._commit_record(new_oid)
 
     def preview_checkpoint(
         self,
@@ -2645,24 +2658,28 @@ class Repo:
         lease = f"--force-with-lease=refs/heads/{branch}:{expected_dest_oid}"
         proto_flags = self._protocol_flags(push_ctx["push_info"]["kind"])
         synth, synth_cfg = self._synthetic_remote(push_url, for_push=True)
-        self.git(
-            *proto_flags,
-            "-c",
-            "push.followTags=false",
-            *synth_cfg,
-            "push",
-            "--no-follow-tags",
-            lease,
-            synth,
-            f"{oid}:refs/heads/{branch}",
-            no_hooks=False,
-            no_replace=True,
-            timeout=60,
-        )
-        if cur_remote["same_identity"]:
-            self.git("update-ref", f"refs/remotes/origin/{branch}", oid)
-            if not self.git("config", "--get", f"branch.{branch}.remote", check=False):
-                self.git("branch", "--set-upstream-to=origin/" + branch, branch)
+        emit_panel_event({"event": "progress", "stage": "push"})
+        if cancel_requested():
+            raise OperationCanceled("Canceled before push.")
+        with non_cancellable("push"):
+            self.git(
+                *proto_flags,
+                "-c",
+                "push.followTags=false",
+                *synth_cfg,
+                "push",
+                "--no-follow-tags",
+                lease,
+                synth,
+                f"{oid}:refs/heads/{branch}",
+                no_hooks=False,
+                no_replace=True,
+                timeout=60,
+            )
+            if cur_remote["same_identity"]:
+                self.git("update-ref", f"refs/remotes/origin/{branch}", oid)
+                if not self.git("config", "--get", f"branch.{branch}.remote", check=False):
+                    self.git("branch", "--set-upstream-to=origin/" + branch, branch)
 
     def preview_checkpoint_push(
         self,
@@ -2775,6 +2792,9 @@ class Repo:
             checkpoint = self._commit_verified(
                 cand, message, expected_branch=branch, expected_parent=local_head
             )
+        if cancel_requested():
+            checkpoint["push_error"] = "Canceled before push."
+            return checkpoint
         try:
             self._push_oid(
                 checkpoint["id"],
@@ -2785,7 +2805,7 @@ class Repo:
                 allow_public=allow_public,
                 allow_unknown_visibility=allow_unknown_visibility,
             )
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, subprocess.SubprocessError, OperationCanceled) as error:
             checkpoint["push_error"] = str(error)
         return checkpoint
 
@@ -2994,80 +3014,81 @@ class Repo:
                     "Branch or HEAD changed before restore mutation. Preview again.",
                 )
 
-            _check_restore_head()
-            for p in absent_paths:
-                f = HOME / p
-                require(not (f.exists() or f.is_symlink()), f"Local file would be overwritten: {p}")
+            with non_cancellable("restore"):
+                _check_restore_head()
+                for p in absent_paths:
+                    f = HOME / p
+                    require(not (f.exists() or f.is_symlink()), f"Local file would be overwritten: {p}")
 
-            def _do_deletes():
-                for item in deleted_items:
-                    p = item["path"]
-                    _check_restore_head()
-                    require(
-                        _worktree_signature(p) == reviewed_wt[p],
-                        f"Local file changed during restore before deletion: {p}",
-                    )
-                    unlink_under(
-                        HOME,
-                        HOME / p,
-                        missing_ok=True,
-                        allow_symlink=(item["old_mode"] == "120000"),
-                    )
+                def _do_deletes():
+                    for item in deleted_items:
+                        p = item["path"]
+                        _check_restore_head()
+                        require(
+                            _worktree_signature(p) == reviewed_wt[p],
+                            f"Local file changed during restore before deletion: {p}",
+                        )
+                        unlink_under(
+                            HOME,
+                            HOME / p,
+                            missing_ok=True,
+                            allow_symlink=(item["old_mode"] == "120000"),
+                        )
 
-            def _do_absent():
-                for start in range(0, len(absent_paths), 200):
-                    batch = absent_paths[start : start + 200]
+                def _do_absent():
+                    for start in range(0, len(absent_paths), 200):
+                        batch = absent_paths[start : start + 200]
+                        _check_restore_head()
+                        require(
+                            all(_worktree_signature(p) == reviewed_wt[p] for p in batch),
+                            "Local destination files changed during restore. Preview again.",
+                        )
+                        self.git(
+                            "checkout-index",
+                            "--",
+                            *batch,
+                            index=priv_index,
+                            no_replace=True,
+                        )
+
+                deleted_prefixes = tuple(d + "/" for d in deleted_paths)
+                needs_delete_first = any(p.startswith(deleted_prefixes) for p in absent_paths)
+                if needs_delete_first:
+                    _do_deletes()
+                    _do_absent()
+                else:
+                    _do_absent()
+                    _do_deletes()
+                for start in range(0, len(existing_paths), 200):
+                    batch = existing_paths[start : start + 200]
                     _check_restore_head()
                     require(
                         all(_worktree_signature(p) == reviewed_wt[p] for p in batch),
-                        "Local destination files changed during restore. Preview again.",
+                        "Local files changed during restore before overwrite. Preview again.",
                     )
                     self.git(
                         "checkout-index",
+                        "-f",
                         "--",
                         *batch,
                         index=priv_index,
                         no_replace=True,
                     )
-
-            deleted_prefixes = tuple(d + "/" for d in deleted_paths)
-            needs_delete_first = any(p.startswith(deleted_prefixes) for p in absent_paths)
-            if needs_delete_first:
-                _do_deletes()
-                _do_absent()
-            else:
-                _do_absent()
-                _do_deletes()
-            for start in range(0, len(existing_paths), 200):
-                batch = existing_paths[start : start + 200]
-                _check_restore_head()
-                require(
-                    all(_worktree_signature(p) == reviewed_wt[p] for p in batch),
-                    "Local files changed during restore before overwrite. Preview again.",
+                cand = {
+                    "branch": preview["branch"],
+                    "local_head": preview["local_head"],
+                    "index": priv_index,
+                    "committed_paths": committed_paths,
+                    "reconcile_real_index_snapshot": restore_real_index,
+                    "files": changed,
+                    "candidate_tree": candidate_tree,
+                }
+                return self._commit_verified(
+                    cand,
+                    "Restore " + oid[:10],
+                    expected_branch=preview["branch"],
+                    expected_parent=preview["local_head"],
                 )
-                self.git(
-                    "checkout-index",
-                    "-f",
-                    "--",
-                    *batch,
-                    index=priv_index,
-                    no_replace=True,
-                )
-            cand = {
-                "branch": preview["branch"],
-                "local_head": preview["local_head"],
-                "index": priv_index,
-                "committed_paths": committed_paths,
-                "reconcile_real_index_snapshot": restore_real_index,
-                "files": changed,
-                "candidate_tree": candidate_tree,
-            }
-            return self._commit_verified(
-                cand,
-                "Restore " + oid[:10],
-                expected_branch=preview["branch"],
-                expected_parent=preview["local_head"],
-            )
 
     def _sync_plan_internal(
         self,
@@ -3311,7 +3332,9 @@ class Repo:
                 recheck2.get("review_token") == reviewed_token,
                 "Repository state changed during backup. Review again.",
             )
-            self.git("merge", "--ff-only", reviewed_oid, no_replace=True)
+            emit_panel_event({"event": "progress", "stage": "pull"})
+            with non_cancellable("pull"):
+                self.git("merge", "--ff-only", reviewed_oid, no_replace=True)
             return self.status()
 
         if resolved == "checkpoint-push":
@@ -3354,6 +3377,9 @@ class Repo:
                 checkpoint = self._commit_verified(
                     cand, message, expected_branch=reviewed_branch, expected_parent=cand_head
                 )
+            if cancel_requested():
+                checkpoint["push_error"] = "Canceled before push."
+                return checkpoint
             try:
                 self._push_oid(
                     checkpoint["id"],
@@ -3364,7 +3390,7 @@ class Repo:
                     allow_public=allow_public,
                     allow_unknown_visibility=allow_unknown_visibility,
                 )
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except (OSError, ValueError, subprocess.SubprocessError, OperationCanceled) as error:
                 checkpoint["push_error"] = str(error)
                 return checkpoint
             return self.status()

@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import "components"
@@ -16,8 +15,28 @@ Item {
   readonly property color ink: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
   readonly property color warning: Commons.Color.warning
+  readonly property color urgent: Commons.Color.urgent
   readonly property color selectedFill: Style.selectedFillFor(ink, accent)
   readonly property var s: host.summary
+  readonly property bool hasStatusError: !!(s && (s.statusError || (!s.ready && s.error)))
+  readonly property bool hasTimerWarning: !!(ready && !hasStatusError && s.timer && (s.timer.state === "inactive" || s.timer.state === "error"))
+  readonly property string timerWarnHeadline: {
+    const tm = s && s.timer
+    if (!tm || !hasTimerWarning) return ""
+    if (tm.state === "error") {
+      const detailText = tm.result || tm.active_state || "failed"
+      return tm.reason === "timer_failed"
+        ? t("timerWarnTimerFailed").arg(detailText)
+        : t("timerWarnServiceFailed").arg(detailText)
+    }
+    return tm.active_state === "not-found" ? t("timerWarnMissing") : t("timerWarnInactive")
+  }
+  readonly property string timerWarnTodo: {
+    const tm = s && s.timer
+    if (!tm || !hasTimerWarning) return ""
+    if (tm.state === "error") return t("timerTodoInspect")
+    return tm.active_state === "not-found" ? t("timerTodoMissing") : t("timerTodoEnable")
+  }
   readonly property bool ready: !!s.ready && !!s.configured
   readonly property var tabs: ["files","apps","history","settings"]
   readonly property string tabName: tabs[tab]
@@ -27,7 +46,7 @@ Item {
   readonly property var list: [files,apps,history,settings][tab]
   readonly property bool browsing: !item && !detail && !problem && !modal
   readonly property bool modal: !!pending || composing
-  readonly property bool busy: worker.running
+  readonly property bool busy: mutationWorker.running || readWorker.running
   readonly property string query: searching ? search.text.trim().toLowerCase() : ""
   readonly property bool paged: tab===0 && sub>=1
   readonly property bool browsingFolder: browsing && tab===0 && sub>=1 && !!folder
@@ -42,6 +61,7 @@ Item {
   property var info: ({})
   property var item: null
   property var pending: null
+  property bool confirmLocked: false
   property var previewContext: null
   property string scope: "shared"
   property string folder: ""
@@ -54,6 +74,10 @@ Item {
   property string pendingAppFocusKey: ""
   property string preSearchAppKey: ""
   property bool hadAppQuery: false
+  property var tabFocusKeys: ({})
+  property var tabFocusIndices: ({})
+  property bool pagePreserveCursor: false
+  property bool restoringSelection: false
   onQueryChanged: {
     if (tab !== 1) {
       hadAppQuery = false
@@ -75,12 +99,19 @@ Item {
   property var models: ({})
   property string detail: ""
   property string problem: ""
+  property var problemInfo: null
+  readonly property string reviewError: review.error
   property bool composing: false
   property bool searching: false
   property bool helpOpen: false
   property int actionFocus: -1
-  property string request: ""
-  property var queued: null
+  property string readRequest: ""
+  property bool readKeepError: false
+  property int readEpoch: 0
+  property int activeReadEpoch: 0
+  property int listOmittedBytes: 0
+  property var queuedRead: null
+  property bool pendingRefreshAfterMutation: false
   readonly property var actions: {
     if (composing) return ["cancel","confirm","publish"]
     if (pending) return pending.requiresVisibilityAck ? ["cancel","acknowledgePush"] : ["cancel","confirm"]
@@ -127,19 +158,144 @@ Item {
     return !query ? rows : rows.filter(r => [r.name,r.category,r.source,r.rule,r.desired,r.change,
       appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(query))
   }
+
+  function rowIdentityFor(tabIdx, r) {
+    if (!r) return ""
+    if (tabIdx === 0) return r.name ? "file:" + String(r.name) : (r.key ? "key:" + String(r.key) : "")
+    if (tabIdx === 1) return AppGroups.rowKey(r)
+    if (tabIdx === 2) return r.id ? "commit:" + String(r.id) : ""
+    if (tabIdx === 3) return "settings:" + String(settings.group || "") + ":" + String(r.key || "") + ":" + String(r.name || "")
+    return ""
+  }
+
+  function captureCursor(tabIdx) {
+    const lst = [files, apps, history, settings][tabIdx]
+    if (!lst) return
+    const targetRow = (tabIdx === tab && item) ? item : lst.current
+    if (!targetRow && !lst.count) return
+    const key = rowIdentityFor(tabIdx, targetRow)
+    const idx = Math.max(0, lst.currentIndex)
+    const nextKeys = Object.assign({}, tabFocusKeys)
+    const nextIndices = Object.assign({}, tabFocusIndices)
+    if (key) nextKeys[tabIdx] = key
+    else delete nextKeys[tabIdx]
+    nextIndices[tabIdx] = idx
+    tabFocusKeys = nextKeys
+    tabFocusIndices = nextIndices
+    if (tabIdx === 1 && !pendingAppFocusKey && key) pendingAppFocusKey = key
+  }
+
+  function clearCursor(tabIdx) {
+    const nextKeys = Object.assign({}, tabFocusKeys)
+    const nextIndices = Object.assign({}, tabFocusIndices)
+    delete nextKeys[tabIdx]
+    nextIndices[tabIdx] = 0
+    tabFocusKeys = nextKeys
+    tabFocusIndices = nextIndices
+  }
+
+  function restoreCursor(tabIdx) {
+    if (tab !== tabIdx) return
+    if (tabIdx === 1) {
+      const focusKey = pendingAppFocusKey || ""
+      pendingAppFocusKey = ""
+      restoreAppSelection(focusKey)
+      return
+    }
+    const lst = [files, apps, history, settings][tabIdx]
+    if (!lst) return
+    const rows = lst.model || []
+    const rowCount = rows.length || 0
+    if (!rowCount) {
+      lst.currentIndex = -1
+      return
+    }
+    const key = tabFocusKeys[tabIdx] || ""
+    const prevIdx = Number(tabFocusIndices[tabIdx] || 0)
+    let idx = -1
+    if (key) {
+      for (let i = 0; i < rowCount; i++) {
+        if (rowIdentityFor(tabIdx, rows[i]) === key) {
+          idx = i
+          break
+        }
+      }
+    }
+    if (idx < 0) idx = Math.min(Math.max(0, prevIdx), rowCount - 1)
+    restoringSelection = true
+    lst.currentIndex = idx
+    lst.positionViewAtIndex(idx, ListView.Contain)
+    restoringSelection = false
+  }
+
+  function setPending(obj) {
+    pending = obj
+    if (obj && obj.lockout) {
+      confirmLocked = true
+      confirmLockTimer.restart()
+    } else {
+      confirmLockTimer.stop()
+      confirmLocked = false
+    }
+  }
+
+  function clearProblem() {
+    problemInfo = null
+    problem = ""
+  }
+
+  function setProblem(errOrMsg) {
+    if (!errOrMsg) {
+      clearProblem()
+      return
+    }
+    if (typeof errOrMsg === "string") {
+      problemInfo = { what: errOrMsg, todo: "", details: "", failure: errOrMsg }
+      problem = errOrMsg
+      return
+    }
+    const headline = errOrMsg.what || errOrMsg.failure || t("failed")
+    problemInfo = {
+      what: headline,
+      todo: errOrMsg.todo || "",
+      details: errOrMsg.details || "",
+      failure: errOrMsg.failure || headline
+    }
+    problem = headline
+  }
+
   function resetPanel() { switchTab(0) }
   function reopenPanel() {
-    pending=null; problem=""; detail=""; actionFocus=-1
+    captureCursor(tab)
+    readEpoch += 1
+    queuedRead = null
+    previewContext = null
+    listOmittedBytes = 0
+    if (readWorker.running) readWorker.cancel()
+    if (!mutationWorker.running) pendingRefreshAfterMutation = false
+    setPending(null)
+    clearProblem()
+    review.error = ""
+    detail = ""
+    actionFocus = -1
     forceActiveFocus()
-    refresh()
+    refresh(true)
   }
   function switchTab(n, filter=0) {
-    helpOpen=false; item=null; pending=null; composing=false; stepUpAfterAction=false
+    readEpoch += 1
+    queuedRead = null
+    previewContext = null
+    listOmittedBytes = 0
+    if (readWorker.running) readWorker.cancel()
+    if (!mutationWorker.running) pendingRefreshAfterMutation = false
+    helpOpen=false; item=null; setPending(null); composing=false; stepUpAfterAction=false
+    review.error = ""
     folder=""; folderInfo=({}); folderForward=[]; appPath=[]; appPathHistory=[]; appForward=[]; settingsForward=""
-    pendingAppFocusKey=""; preSearchAppKey=""; hadAppQuery=false
-    offset=0; more=false; problem=""; detail=""; selected=[]; searching=false; actionFocus=-1
+    pendingAppFocusKey=""; preSearchAppKey=""; hadAppQuery=false; pagePreserveCursor=false
+    offset=0; more=false; clearProblem(); detail=""; selected=[]; searching=false; actionFocus=-1
     settings.group=""; search.text=""; search.pasteError=""; entries=[]; sub=filter
     tab=(n+tabs.length)%tabs.length
+    clearCursor(tab)
     list.currentIndex=0
     searchDelay.stop()
     forceActiveFocus()
@@ -147,19 +303,19 @@ Item {
   }
   function showProfiles() { switchTab(3); settings.show("profiles") }
   function toggleHelp() { helpOpen=!helpOpen; forceActiveFocus() }
-  function refresh() {
+  function refresh(keepError=false) {
+    captureCursor(tab)
     host.refresh()
     if (tab===0 && (sub===0 || !ready)) {
-      if (busy) queued=["ignore",[]]
-    } else if (paged) loadPage(offset)
-    else if (tab===0) ask("list",["files",filters[sub]])
+      if (mutationWorker.running) pendingRefreshAfterMutation = true
+    } else if (paged) loadPage(offset, false, keepError)
+    else if (tab===0) ask("list",["files",filters[sub]], { keepError })
     else if (tab===1) {
       if (!pendingAppFocusKey)
         pendingAppFocusKey = item ? AppGroups.rowKey(item) : AppGroups.rowKey(list.current)
-      ask("list",["apps",filters[sub]])
-    } else if (tab===2) ask("list",["history"])
-    else ask("info",["info"])
-    if (tab!==1) list.currentIndex=0
+      ask("list",["apps",filters[sub]], { keepError })
+    } else if (tab===2) ask("list",["history"], { keepError })
+    else ask("info",["info"], { keepError })
   }
   function openAppFolder(path, keepForward=false) {
     if (!keepForward) appForward=[]
@@ -194,18 +350,26 @@ Item {
       list.currentIndex=Math.min(Math.max(0, list.currentIndex), Math.max(0, rows.length-1))
     }
   }
-  function loadPage(start) {
+  function loadPage(start, resetCursor=true, keepError=false) {
+    if (resetCursor) {
+      clearCursor(0)
+      pagePreserveCursor=false
+      listOmittedBytes=0
+    } else {
+      captureCursor(0)
+      pagePreserveCursor=true
+    }
     offset=start; more=false; entries=[]; actionFocus=-1
     const args=["file-page",filters[sub],String(offset),"--",query]
     if (sub>=1 && folder) args.push(folder)
-    ask("page",args)
+    ask("page",args, { keepError })
   }
   function openFolder(path, keepForward=false) {
     if (!keepForward) folderForward=[]
     folder=String(path || "").replace(/\/+$/,"")
     searching=false; search.text=""; search.pasteError=""; searchDelay.stop()
     selected=[]; offset=0; actionFocus=-1
-    loadPage(0)
+    loadPage(0, true)
   }
   function parentFolder(recordForward=false) {
     if (!folder) return
@@ -213,11 +377,19 @@ Item {
     const idx=folder.lastIndexOf("/")
     openFolder(idx>=0 ? folder.slice(0,idx) : "", true)
   }
+  function _dismissModal() {
+    setPending(null)
+    composing = false
+    if (pendingRefreshAfterMutation && !mutationWorker.running) {
+      pendingRefreshAfterMutation = false
+      Qt.callLater(() => page.refresh(true))
+    }
+  }
   function navigateBack() {
     if (helpOpen) { toggleHelp(); return }
     if (composing && busy) return
-    if (modal) { pending=null; composing=false }
-    else if (detail || problem) { detail=""; problem="" }
+    if (modal) { _dismissModal() }
+    else if (detail || problem) { detail=""; clearProblem() }
     else if (item) item=null
     else if (tab===3 && settings.group) { settingsForward=settings.group; settings.show("") }
     else if (searching) {
@@ -252,10 +424,25 @@ Item {
       settings.show(next)
     }
   }
+  Connections {
+    target: host
+    function onSummaryAboutToChange() {
+      if (page.tab === 0 && page.sub === 0) page.captureCursor(0)
+    }
+    function onSummaryChanged() {
+      if (page.tab === 0 && page.sub === 0) Qt.callLater(() => page.restoreCursor(0))
+    }
+  }
+  Timer {
+    id: confirmLockTimer
+    interval: 600
+    repeat: false
+    onTriggered: page.confirmLocked = false
+  }
   Timer {
     id: searchDelay
     interval: 180
-    onTriggered: if (page.paged) page.loadPage(0)
+    onTriggered: if (page.paged) page.loadPage(0, true)
   }
   function isNetworkArgs(args) {
     for (let i = 0; i < args.length; i++) {
@@ -264,145 +451,246 @@ Item {
     }
     return false
   }
-  function ask(kind,args) {
-    if (busy) { queued=[kind,args]; return }
-    if (kind==="ignore") return
-    request=kind; problem=""
-    host.fetching=isNetworkArgs(args)
-    worker.command=[host.executable,"--json"].concat(args)
-    worker.running=true
+  function ask(kind, args, options) {
+    const opts = options || ({})
+    const keepError = !!opts.keepError
+    if (kind === "ignore") return
+    if (kind === "done") {
+      if (mutationWorker.running) return
+      readEpoch += 1
+      if (readWorker.running) {
+        queuedRead = null
+        readWorker.cancel()
+      }
+      clearProblem()
+      host.fetching = isNetworkArgs(args)
+      mutationWorker.start([host.executable, "--panel"].concat(args), {
+        expectedType: "object",
+        maxStdoutBytes: 513 * 1024,
+        cancellable: true
+      })
+      return
+    }
+    if (mutationWorker.running) {
+      if (["list","page","info"].includes(kind)) pendingRefreshAfterMutation = true
+      return
+    }
+    if (readWorker.running) {
+      queuedRead = { kind: kind, args: args, keepError: keepError, epoch: readEpoch }
+      readWorker.cancel()
+      return
+    }
+    if (!keepError) clearProblem()
+    readRequest = kind
+    readKeepError = keepError
+    activeReadEpoch = readEpoch
+    host.fetching = isNetworkArgs(args)
+    let expType = ""
+    if (["page","info","models","preview"].includes(kind)) expType = "object"
+    else if (kind === "list") expType = "array"
+    else if (kind === "show") {
+      const subCmd = args[0] || ""
+      if (subCmd === "diff" || subCmd === "compare") expType = "string"
+      else if (subCmd === "history" || subCmd === "plan") expType = "array"
+      else if (subCmd === "doctor" || subCmd === "audit") expType = "object"
+    }
+    const budget = (kind === "list" && args[0] === "apps") ? 1025 * 1024 : 513 * 1024
+    readWorker.start([host.executable, "--panel"].concat(args), {
+      expectedType: expType,
+      maxStdoutBytes: budget,
+      cancellable: true
+    })
   }
-  function receive(raw) {
-    if (queued) return
-    try {
-      const data=JSON.parse(raw)
-      if (data?.failure) {
-        if (composing) review.error=data.failure
-        else { problem=data.failure; actionFocus=0 }
+  function handleReadSuccess(data, meta) {
+    if (queuedRead) return
+    if (readRequest === "page") {
+      if (searchDelay.running) return
+      folderInfo = data.folder || ({})
+      if (!data.rows.length && offset && !data.more) { loadPage(0, true, readKeepError); return }
+      more = data.more
+      entries = data.rows
+      if (pagePreserveCursor) {
+        pagePreserveCursor = false
+        Qt.callLater(() => restoreCursor(0))
+      } else {
+        list.currentIndex = 0
+        list.positionViewAtBeginning()
+      }
+    } else if (readRequest === "models") {
+      models = data
+      settings.show("models")
+    } else if (readRequest === "info") {
+      captureCursor(3)
+      info = data
+      Qt.callLater(() => restoreCursor(3))
+    } else if (readRequest === "preview") {
+      const ctx = previewContext || ({})
+      previewContext = null
+      const notesList = [].concat(data.notes || [])
+      const warnList = [].concat(data.warnings || [])
+      const requiresVisAck = !!data.visibility?.requires_ack
+      const hasWarnings = warnList.length > 0 || requiresVisAck
+      const isNoop = data.action === "noop" || data.resolved_action === "noop"
+      const hasReviewToken = typeof data.review_token === "string" && data.review_token.length > 0
+      if (!isNoop && !hasReviewToken) {
+        const tokenErr = t("missingReviewToken")
+        if (composing) review.error = tokenErr
+        else { setProblem(tokenErr); actionFocus = 0 }
         return
       }
-      if (request==="page") {
-        if (searchDelay.running) return
-        folderInfo=data.folder || ({})
-        if (!data.rows.length && offset && !data.more) { loadPage(0); return }
-        more=data.more; entries=data.rows; list.currentIndex=0; list.positionViewAtBeginning()
-      } else if (request==="models") {
-        models=data; settings.show("models")
-      } else if (request==="info") {
-        info=data
-        if (settings.group==="profiles") settings.show("profiles")
-      } else if (request==="preview") {
-        const ctx = previewContext || ({})
-        previewContext = null
-        const extraLines = [].concat(data.notes || [], data.warnings || [])
-        const extraBlock = extraLines.length ? "\n\n" + extraLines.join("\n") : ""
-        const requiresVisAck = !!data.visibility?.requires_ack
-        const reviewFlags = data.review_token ? ["--expect-review", data.review_token] : []
-        if (data.action==="noop" || data.resolved_action==="noop") {
-          detail=t("upToDate").arg(data.upstream || data.status?.upstream || "origin")
-          actionFocus=0
-          host.refresh()
-        } else if (data.action==="push") {
-          const description = (data.dest_absent ?
-            strings.tn("confirmPushAbsent", data.ahead).arg(Commons.I18n.formatNumber(data.ahead), data.branch) :
-            data.upstream ?
-              strings.tn("confirmPush",data.ahead).arg(Commons.I18n.formatNumber(data.ahead),data.branch,data.upstream) :
-              t("confirmPushNewBranch").arg(data.branch)) + extraBlock
-          pending={
-            args:["--yes"].concat(reviewFlags, ["push"]),
-            ackArgs:["--yes"].concat(reviewFlags, ["--allow-unknown-visibility", "push"]),
-            requiresVisibilityAck:requiresVisAck,
-            description
-          }
-          actionFocus=0
-        } else if (data.action==="pull") {
-          pending={
-            args:["--yes"].concat(reviewFlags, ["pull"]),
-            description:t("confirmPull").arg(data.branch,data.files.join("\n")) + extraBlock
-          }
-          actionFocus=0
-        } else if (data.action==="restore") {
-          pending={
-            args:["--yes"].concat(reviewFlags, ["restore",data.oid]),
-            description:t("confirmRestore").arg(data.oid.slice(0,10),data.files.join("\n")) + extraBlock
-          }
-          actionFocus=0
-        } else if (data.action==="checkpoint-files") {
-          const targetArgs = reviewFlags.concat(["checkpoint-files","--",ctx.subject || ""], ctx.picked || data.files)
-          if (!extraLines.length && ctx.autoConfirm) {
-            Qt.callLater(() => page.ask("done", targetArgs))
-          } else {
-            const description = t("confirmCheckpointFiles").arg(data.files.join("\n")) + extraBlock
-            pending={args:targetArgs, description}
-            composing=false
-            actionFocus=0
-          }
-        } else if (data.action==="checkpoint-push") {
-          const description = strings.tn("confirmCheckpointPush", data.ahead)
-            .arg(Commons.I18n.formatNumber(data.ahead), data.branch)
-            + "\n\n" + data.files.join("\n") + extraBlock
-          const tail = ["checkpoint-push","--",ctx.subject || ""].concat(ctx.picked || data.files)
-          pending={
-            args:["--yes"].concat(reviewFlags, tail),
-            ackArgs:["--yes"].concat(reviewFlags, ["--allow-unknown-visibility"], tail),
-            requiresVisibilityAck:requiresVisAck,
-            description
-          }
-          composing=false
-          actionFocus=0
+      const reviewFlags = hasReviewToken ? ["--expect-review", data.review_token] : []
+      if (isNoop) {
+        detail = t("upToDate").arg(data.upstream || data.status?.upstream || "origin")
+        actionFocus = 0
+        host.refresh()
+      } else if (data.action === "push") {
+        const description = data.dest_absent ?
+          strings.tn("confirmPushAbsent", data.ahead).arg(Commons.I18n.formatNumber(data.ahead), data.branch) :
+          data.upstream ?
+            strings.tn("confirmPush",data.ahead).arg(Commons.I18n.formatNumber(data.ahead),data.branch,data.upstream) :
+            t("confirmPushNewBranch").arg(data.branch)
+        setPending({
+          args: ["--yes"].concat(reviewFlags, ["push"]),
+          ackArgs: ["--yes"].concat(reviewFlags, ["--allow-unknown-visibility", "push"]),
+          requiresVisibilityAck: requiresVisAck,
+          lockout: hasWarnings,
+          warnings: warnList,
+          notes: notesList,
+          description: description
+        })
+        actionFocus = 0
+      } else if (data.action === "pull") {
+        setPending({
+          args: ["--yes"].concat(reviewFlags, ["pull"]),
+          lockout: hasWarnings,
+          warnings: warnList,
+          notes: notesList,
+          description: t("confirmPull").arg(data.branch, data.files.join("\n"))
+        })
+        actionFocus = 0
+      } else if (data.action === "restore") {
+        setPending({
+          args: ["--yes"].concat(reviewFlags, ["restore", data.oid]),
+          lockout: true,
+          warnings: warnList,
+          notes: notesList,
+          description: t("confirmRestore").arg(data.oid.slice(0,10), data.files.join("\n"))
+        })
+        actionFocus = 0
+      } else if (data.action === "checkpoint-files") {
+        const targetArgs = reviewFlags.concat(["checkpoint-files","--",ctx.subject || ""], ctx.picked || data.files)
+        if (!notesList.length && !warnList.length && ctx.autoConfirm) {
+          Qt.callLater(() => page.ask("done", targetArgs))
         } else {
-          const baseDesc = ctx.description || (data.action + " -- " + data.files.join(" "))
-          pending={
-            args:["--yes"].concat(reviewFlags, [data.action,"--"], data.files),
-            description:baseDesc + extraBlock,
-            stepUp:!!ctx.stepUp
-          }
-          actionFocus=0
+          setPending({
+            args: targetArgs,
+            lockout: hasWarnings,
+            warnings: warnList,
+            notes: notesList,
+            description: t("confirmCheckpointFiles").arg(data.files.join("\n"))
+          })
+          composing = false
+          actionFocus = 0
         }
-      } else if (request==="list") {
-        entries=data
-        if (tab===1) {
-          if (item) {
-            const updated=data.find(r => r.name===item.name)
-            item=updated || null
-          }
-          const nextPath=AppGroups.validPath(entries, appPath)
-          if (nextPath.length!==appPath.length) {
-            appPath=nextPath
-            appPathHistory=appPathHistory.slice(0, nextPath.length)
-          }
-          const focusKey=pendingAppFocusKey
-          pendingAppFocusKey=""
-          Qt.callLater(() => restoreAppSelection(focusKey))
-        }
-      }
-      else if (request==="show") {
-        actionFocus=0
-        if (typeof data==="string") detail=data || t("noDiff")
-        else if (Array.isArray(data)) detail=data.map(r => r.id ? date(r.time)+"  "+r.name :
-          [r.kind,r.name,r.value].filter(Boolean).join("  ")+(r.diff?"\n"+r.diff:"")).join("\n\n") || t("noDiff")
-        else if (data.findings) detail=data.findings.join("\n") || t("healthy")
-        else detail=JSON.stringify(data,null,2)
+      } else if (data.action === "checkpoint-push") {
+        const description = strings.tn("confirmCheckpointPush", data.ahead)
+          .arg(Commons.I18n.formatNumber(data.ahead), data.branch)
+          + "\n\n" + data.files.join("\n")
+        const tail = ["checkpoint-push","--",ctx.subject || ""].concat(ctx.picked || data.files)
+        setPending({
+          args: ["--yes"].concat(reviewFlags, tail),
+          ackArgs: ["--yes"].concat(reviewFlags, ["--allow-unknown-visibility"], tail),
+          requiresVisibilityAck: requiresVisAck,
+          lockout: hasWarnings,
+          warnings: warnList,
+          notes: notesList,
+          description: description
+        })
+        composing = false
+        actionFocus = 0
       } else {
-        if (tab===1 && item) pendingAppFocusKey = AppGroups.rowKey(item)
-        composing=false; item=null; selected=[]; actionFocus=-1
-        const stepUp=stepUpAfterAction
-        stepUpAfterAction=false
-        if (data?.push_error) {
-          problem=t("pushFailed").arg(data.id.slice(0,10))+"\n\n"+data.push_error
-          host.refresh()
-        } else if (data?.track_icon) {
-          pending={args:["add","--",data.track_icon],description:t("stageIcon").arg(data.track_icon)}
-          actionFocus=0
-        } else if (stepUp && folder) {
-          host.refresh()
-          Qt.callLater(page.parentFolder)
-        } else Qt.callLater(page.refresh)
+        const baseDesc = ctx.description || (data.action + " -- " + data.files.join(" "))
+        setPending({
+          args: ["--yes"].concat(reviewFlags, [data.action,"--"], data.files),
+          description: baseDesc,
+          warnings: warnList,
+          notes: notesList,
+          lockout: data.action === "discard" || data.action === "untrack-ignore" || hasWarnings,
+          stepUp: !!ctx.stepUp
+        })
+        actionFocus = 0
       }
-    } catch(e) {
-      if (composing) review.error=t("failed")
-      else problem=t("failed")
+    } else if (readRequest === "list") {
+      listOmittedBytes = (meta && meta.truncated && meta.omittedBytes > 0) ? meta.omittedBytes : 0
+      if (tab === 1) {
+        entries = data
+        if (item) {
+          const updated = data.find(r => r.name === item.name)
+          item = updated || null
+        }
+        const nextPath = AppGroups.validPath(entries, appPath)
+        if (nextPath.length !== appPath.length) {
+          appPath = nextPath
+          appPathHistory = appPathHistory.slice(0, nextPath.length)
+        }
+        const focusKey = pendingAppFocusKey
+        pendingAppFocusKey = ""
+        Qt.callLater(() => restoreAppSelection(focusKey))
+      } else {
+        entries = data
+        if (tab === 0 || tab === 2) Qt.callLater(() => restoreCursor(tab))
+      }
+    } else if (readRequest === "show") {
+      actionFocus = 0
+      let textOut = ""
+      if (typeof data === "string") textOut = data || t("noDiff")
+      else if (Array.isArray(data)) textOut = data.map(r => r.id ? date(r.time)+"  "+r.name :
+        [r.kind,r.name,r.value].filter(Boolean).join("  ")+(r.diff?"\n"+r.diff:"")).join("\n\n") || t("noDiff")
+      else if (data.findings) textOut = data.findings.join("\n") || t("healthy")
+      else textOut = JSON.stringify(data,null,2)
+      if (meta && meta.truncated && meta.omittedBytes > 0) {
+        textOut += "\n\n" + t("outputTruncated").arg(Commons.I18n.formatNumber(meta.omittedBytes))
+      }
+      detail = textOut
     }
+  }
+  function handleMutationSuccess(data) {
+    if (tab === 1 && item) pendingAppFocusKey = AppGroups.rowKey(item)
+    else captureCursor(tab)
+    composing = false; item = null; selected = []; actionFocus = -1
+    const stepUp = stepUpAfterAction
+    stepUpAfterAction = false
+    if (data?.push_error) {
+      setProblem({
+        what: t("pushFailed").arg(String(data.id || "").slice(0,10)),
+        todo: "",
+        details: data.push_error,
+        failure: t("pushFailed").arg(String(data.id || "").slice(0,10)) + "\n\n" + data.push_error
+      })
+      actionFocus = 0
+      pendingRefreshAfterMutation = false
+      host.refresh()
+    } else if (data?.track_icon) {
+      setPending({ args: ["add","--",data.track_icon], description: t("stageIcon").arg(data.track_icon) })
+      pendingRefreshAfterMutation = true
+      actionFocus = 0
+      host.refresh()
+    } else if (stepUp && folder) {
+      pendingRefreshAfterMutation = false
+      host.refresh()
+      Qt.callLater(page.parentFolder)
+    } else {
+      pendingRefreshAfterMutation = false
+      Qt.callLater(() => page.refresh(true))
+    }
+  }
+  function activateTimerWarning() {
+    if (!hasTimerWarning || busy) return
+    const tm = s && s.timer
+    if (!tm) return
+    if (tm.state === "error") terminal(["timer", "status"])
+    else if (tm.active_state === "not-found") terminal(["setup"])
+    else ask("done", ["timer", "enable"])
   }
   function terminal(args) {
     Quickshell.execDetached(["xdg-terminal-exec","-e",host.executable,"--terminal"].concat(args))
@@ -411,8 +699,8 @@ Item {
   function back() {
     if (helpOpen) { toggleHelp(); return }
     if (composing && busy) return
-    if (modal) { pending=null; composing=false }
-    else if (detail || problem) { detail=""; problem="" }
+    if (modal) { _dismissModal() }
+    else if (detail || problem) { detail=""; clearProblem() }
     else if (item) item=null
     else if (tab===3 && settings.group) settings.show("")
     else if (searching) {
@@ -453,7 +741,7 @@ Item {
   function action(a) {
     if (a==="cancel" || a==="back") { back(); return }
     if (busy) return
-    if (a==="previous" || a==="next") { loadPage(offset+(a==="next"?250:-250)); return }
+    if (a==="previous" || a==="next") { loadPage(offset+(a==="next"?250:-250), true); return }
     if (a==="commit") {
       composing=true
       const matches = sub===0 && query && !selected.length ? filterRows(s.files) : s.files
@@ -471,11 +759,12 @@ Item {
           ask("preview", ["checkpoint-files","--dry-run","--",review.subject].concat(review.picked))
         }
       } else if (pending) {
+        if (page.confirmLocked) return
         if (pending.terminal) { terminal(pending.args); return }
         if (pending.requiresVisibilityAck && a !== "acknowledgePush") return
         const args = a === "acknowledgePush" && pending.ackArgs ? pending.ackArgs : pending.args
         stepUpAfterAction=!!pending.stepUp
-        pending=null; actionFocus=-1
+        setPending(null); actionFocus=-1
         ask("done",args)
       }
       return
@@ -513,7 +802,7 @@ Item {
       ask("preview",[a,"--dry-run","--"].concat(args.slice(2)))
       return
     }
-    pending={args:["--yes"].concat(args),description}
+    setPending({args:["--yes"].concat(args),description})
     actionFocus=0
   }
   Keys.onPressed: function(event) {
@@ -582,16 +871,86 @@ Item {
       else if (mouse.button === Qt.ForwardButton) page.navigateForward()
     }
   }
-  Process {
-    id: worker
-    stdout: StdioCollector { onStreamFinished: page.receive(text) }
-    onExited: {
-      page.host.fetching=false
-      if (page.queued) {
-        const next=page.queued
-        page.queued=null
-        Qt.callLater(()=>page.ask(next[0],next[1]))
+  BoundedProcess {
+    id: readWorker
+    maxStdoutBytes: 513 * 1024
+    onSucceeded: function(data, meta) {
+      if (!mutationWorker.running) page.host.fetching = false
+      if (page.queuedRead) {
+        const next = page.queuedRead
+        page.queuedRead = null
+        Qt.callLater(() => {
+          if (next.epoch === page.readEpoch) {
+            page.ask(next.kind, next.args, { keepError: next.keepError })
+          }
+        })
+        return
       }
+      if (page.activeReadEpoch !== page.readEpoch || mutationWorker.running) return
+      page.handleReadSuccess(data, meta)
+    }
+    onFailed: function(err) {
+      if (!mutationWorker.running) page.host.fetching = false
+      if (page.queuedRead) {
+        const next = page.queuedRead
+        page.queuedRead = null
+        Qt.callLater(() => {
+          if (next.epoch === page.readEpoch) {
+            page.ask(next.kind, next.args, { keepError: next.keepError })
+          }
+        })
+        return
+      }
+      if (err && err.outcome === "cancelled") return
+      if (page.activeReadEpoch !== page.readEpoch) return
+      if (page.readRequest === "preview") page.previewContext = null
+      if (page.composing) {
+        if (page.readRequest === "preview" || !page.readKeepError || !review.error) {
+          review.error = (err && (err.failure || err.what)) || page.t("failed")
+        }
+        return
+      }
+      if (!page.readKeepError || !page.problem) {
+        page.setProblem(err)
+        page.actionFocus = 0
+      }
+    }
+  }
+  BoundedProcess {
+    id: mutationWorker
+    maxStdoutBytes: 513 * 1024
+    onSucceeded: function(data) {
+      page.host.fetching = false
+      page.handleMutationSuccess(data)
+    }
+    onFailed: function(err) {
+      page.host.fetching = false
+      page.stepUpAfterAction = false
+      if (err && err.outcome === "cancelled") {
+        if (page.pendingRefreshAfterMutation) {
+          page.pendingRefreshAfterMutation = false
+          Qt.callLater(() => page.refresh(true))
+        }
+        return
+      }
+      if (err && err.data && err.data.push_error) {
+        page.composing = false
+        page.item = null
+        page.selected = []
+        page.actionFocus = 0
+        page.setProblem(err)
+        page.pendingRefreshAfterMutation = false
+        Qt.callLater(() => page.refresh(true))
+        return
+      }
+      page.pendingRefreshAfterMutation = false
+      if (page.composing) {
+        review.error = (err && (err.failure || err.what)) || page.t("failed")
+      } else {
+        page.setProblem(err)
+        page.actionFocus = 0
+      }
+      Qt.callLater(() => page.refresh(true))
     }
   }
   HelpView { id: help; panel: page; anchors.fill: parent; visible: page.helpOpen }
@@ -653,6 +1012,7 @@ Item {
             page.preSearchAppKey=AppGroups.rowKey(page.list.current)
           if (hasQuery) page.list.currentIndex=0
         } else if (page.list) {
+          page.clearCursor(page.tab)
           page.list.currentIndex=0
         }
         if (page.paged) { page.entries=[]; page.more=false; page.offset=0; searchDelay.restart() }
@@ -706,6 +1066,62 @@ Item {
       opacity: page.searching && search.pasteError ? 1.0 : 0.72
       font.pixelSize: Style.font.bodySmall
     }
+    Rectangle {
+      id: browseNotice
+      Layout.fillWidth: true
+      visible: page.browsing && ((page.tab === 0 && (page.hasStatusError || (page.sub === 0 && page.hasTimerWarning))) || ((page.tab === 1 || page.tab === 2) && page.listOmittedBytes > 0))
+      readonly property bool isStatusErr: page.tab === 0 && page.hasStatusError
+      readonly property bool isTimerWarn: page.tab === 0 && page.sub === 0 && !isStatusErr && page.hasTimerWarning
+      readonly property color ruleColor: isStatusErr ? page.urgent : page.warning
+      implicitHeight: browseNoticeCol.implicitHeight + Style.space(10)
+      color: Util.alpha(ruleColor, isTimerWarn && timerNoticeHover.containsMouse && !page.busy ? 0.16 : 0.10)
+      radius: Style.cornerRadius
+      Rectangle {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: Style.space(2)
+        color: browseNotice.ruleColor
+      }
+      Column {
+        id: browseNoticeCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: Style.space(10)
+        anchors.rightMargin: Style.space(8)
+        anchors.topMargin: Style.space(5)
+        spacing: Style.space(2)
+        Label {
+          width: parent.width
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          font.bold: browseNotice.isStatusErr || browseNotice.isTimerWarn
+          font.pixelSize: Style.font.bodySmall
+          text: browseNotice.isStatusErr ? (page.s.error || "") :
+                browseNotice.isTimerWarn ? page.timerWarnHeadline :
+                page.t("outputTruncated").arg(Commons.I18n.formatNumber(page.listOmittedBytes))
+        }
+        Label {
+          width: parent.width
+          visible: (browseNotice.isStatusErr && !!(page.s && page.s.todo)) || (browseNotice.isTimerWarn && !!page.timerWarnTodo)
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          color: page.accent
+          font.pixelSize: Style.font.bodySmall
+          text: browseNotice.isStatusErr ? ((page.s && page.s.todo) || "") :
+                browseNotice.isTimerWarn ? page.timerWarnTodo : ""
+        }
+      }
+      MouseArea {
+        id: timerNoticeHover
+        anchors.fill: parent
+        enabled: browseNotice.isTimerWarn && !page.busy
+        hoverEnabled: enabled
+        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: page.activateTimerWarning()
+      }
+    }
     StackLayout {
       visible: page.browsing
       Layout.fillWidth: true
@@ -724,7 +1140,7 @@ Item {
       Layout.fillHeight: true
     }
     Label {
-      visible: !page.composing && (page.modal || !!page.item)
+      visible: !page.composing && (page.modal || !!page.item) && !page.problem && !page.detail
       Layout.fillWidth: true
       font.bold: true
       text: page.pending ? page.t("danger") : page.item ? page.displayName(page.item) || page.t(page.item.key) : ""
@@ -745,6 +1161,67 @@ Item {
         readonly property bool appDetail: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail
         readonly property var appMeta: appDetail ? apps.metadataRows(page.item) : []
         onAppDetailChanged: details.contentY=0
+        Rectangle {
+          id: noticeBanner
+          width: parent.width
+          visible: !!page.problem || (!!page.pending && !page.detail && !!(page.pending.warnings && page.pending.warnings.length))
+          readonly property bool isError: !!page.problem
+          readonly property color ruleColor: isError ? page.urgent : page.warning
+          implicitHeight: noticeContent.implicitHeight + Style.space(12)
+          color: Util.alpha(ruleColor, 0.10)
+          radius: Style.cornerRadius
+          Rectangle {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: Style.space(2)
+            color: noticeBanner.ruleColor
+          }
+          Column {
+            id: noticeContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(8)
+            anchors.topMargin: Style.space(6)
+            spacing: Style.space(4)
+            Label {
+              width: parent.width
+              visible: noticeBanner.isError && !!(page.problemInfo?.what || page.problem)
+              wrapMode: Text.Wrap
+              elide: Text.ElideNone
+              font.bold: true
+              text: page.problemInfo?.what || page.problem
+            }
+            Label {
+              width: parent.width
+              visible: noticeBanner.isError && !!(page.problemInfo?.todo)
+              wrapMode: Text.Wrap
+              elide: Text.ElideNone
+              color: page.accent
+              font.pixelSize: Style.font.bodySmall
+              text: page.problemInfo?.todo || ""
+            }
+            Label {
+              width: parent.width
+              visible: noticeBanner.isError && !!(page.problemInfo?.details)
+              wrapMode: Text.Wrap
+              elide: Text.ElideNone
+              opacity: 0.8
+              font.pixelSize: Style.font.bodySmall
+              text: page.problemInfo?.details || ""
+            }
+            Label {
+              width: parent.width
+              visible: !noticeBanner.isError
+              wrapMode: Text.Wrap
+              elide: Text.ElideNone
+              font.pixelSize: Style.font.bodySmall
+              text: (page.pending?.warnings || []).join("\n")
+            }
+          }
+        }
         GridLayout {
           width: parent.width
           visible: detailColumn.appDetail && detailColumn.appMeta.length > 0
@@ -788,12 +1265,12 @@ Item {
         Label {
           id: body
           width: parent.width
-          visible: !!text
+          visible: !!text && !page.problem
           wrapMode: Text.Wrap
           elide: Text.ElideNone
           text: {
             const r=page.item
-            if (page.problem || page.detail) return page.problem || page.detail
+            if (page.detail) return page.detail
             if (page.pending) return page.pending.description
             if (!r) return ""
             if (r.id) return page.date(r.time)+"\n"+r.id
@@ -801,6 +1278,16 @@ Item {
             return r.rule || r.note || r.code || ""
           }
           onTextChanged: details.contentY=0
+        }
+        Label {
+          id: pendingNotes
+          width: parent.width
+          visible: !!page.pending && !page.problem && !page.detail && !!(page.pending.notes && page.pending.notes.length)
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          opacity: 0.75
+          font.pixelSize: Style.font.bodySmall
+          text: (page.pending?.notes || []).join("\n")
         }
       }
     }
@@ -853,7 +1340,10 @@ Item {
             label: page.actionLabel(parent.modelData)
             icon: page.actionIcons[parent.modelData] || ""
             chosen: page.actionFocus===parent.index
-            enabled: parent.modelData==="back" || (!page.busy && (!page.composing || parent.modelData==="cancel" || review.canSave))
+            enabled: parent.modelData==="back" || parent.modelData==="cancel" ||
+                     (!page.busy &&
+                      (!page.pending || !page.confirmLocked || !["confirm","acknowledgePush"].includes(parent.modelData)) &&
+                      (!page.composing || parent.modelData==="cancel" || review.canSave))
             onClicked: page.action(parent.modelData)
           }
         }

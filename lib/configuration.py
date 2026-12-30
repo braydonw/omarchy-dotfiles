@@ -21,6 +21,7 @@ from common import (
     layer,
     load,
     name,
+    non_cancellable,
     open_dir_chain,
     profile,
     read_json_under,
@@ -527,5 +528,6 @@ def audit(save=False):
         }
     report["defaults_changed"] = [k for k in ("bindings", "shell") if old[k] != now[k]]
     if save:
-        dump(path, now)
+        with non_cancellable("audit"):
+            dump(path, now)
     return report

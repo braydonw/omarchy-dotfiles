@@ -177,9 +177,10 @@ omasync plan laptop
 omasync profile use laptop
 omasync apply
 omasync doctor
+omasync doctor --permissions
 ```
 
-`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, tracked owner-only (`0600`) files, and broken symlinks. It validates the active profile and its task files without changing files or running any tasks.
+`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, and broken symlinks, and validates the active profile and its task files without changing files or running any tasks. Pass `--permissions` (`omasync doctor --permissions`) to list all tracked owner-only (`0600`) files with no truncation cap.
 
 To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes made in Omarchy appear in **Files → Changed**. Switching profiles leaves the layout alone. Widgets such as the battery indicator can hide when their hardware is absent. Keep Superwhisper preferences local because they include microphone choices and device counts.
 
@@ -262,7 +263,7 @@ Omasync uses Omarchy's native installers to generate `.desktop` files. It suppor
 
 The optional user timer checks local changes every two minutes and fetches `origin` when due. Repositories without `origin` get local checks only. Fetching never commits, pulls, pushes, or runs setup tasks.
 
-**Settings → Check remote for updates** and `omasync settings checks 30m` edit `[sync].check_interval` in shared `~/.config/omasync/config.toml`. Choose `off`, `30m` (default), `1h`, or `4h`. The minimum interval is 15 minutes. Checkpoint and push the file to share the change. After a pull, the next timer tick reads it without Apply or a restart. A profile or local value overrides the shared choice. In `omasync settings --json`, `checks` is the effective interval and `sharedChecks` is the shared choice.
+**Settings → Check remote for updates** and `omasync settings checks 30m` edit `[sync].check_interval` in shared `~/.config/omasync/config.toml`. Choose `off`, `30m` (default), `1h`, or `4h`. The minimum interval is 15 minutes. If checks or local reminders are enabled and `omasync.timer` or `omasync.service` is inactive, missing, or failed, **Files → Changed** displays a clickable warning banner to enable the timer (`omasync timer enable`), run `omasync setup`, or inspect status in a terminal. Checkpoint and push the file to share the change. After a pull, the next timer tick reads it without Apply or a restart. A profile or local value overrides the shared choice. In `omasync settings --json`, `checks` is the effective interval and `sharedChecks` is the shared choice.
 
 With checks off, manual Fetch, Pull, and Push still contact the remote. To keep fetching without remote alerts, set `remote_changes = false` under `[notifications]`.
 

@@ -2,11 +2,15 @@
 """Omasync: manage a bare Git work tree and the desired state of this machine."""
 
 import argparse
+import contextlib
+import io
 import json
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -21,17 +25,24 @@ from common import (
     HOME,
     SHARED,
     STATE,
+    BusyError,
+    OperationCanceled,
     clean,
     dump,
+    install_sigterm_handler,
     layer,
     load,
     lock,
+    non_cancellable,
     profile,
     require,
+    reset_sigterm_handler,
     run,
+    set_panel_events,
+    structured_error,
     update,
 )
-from repository import Repo, owner_only_warning, relative
+from repository import CommitIntegrityError, Repo, owner_only_warning, relative
 
 HELP = """Omasync · all paths are relative to $HOME, from any directory
   status | files [changed|tracked|ignored|untracked] [folder]
@@ -40,15 +51,15 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   checkpoint-files -- MESSAGE FILE ... | suggest -- FILE ... (online)
   checkpoint-push -- MESSAGE FILE ... | models | settings model ID
   restore HASH [file ...] | fetch | pull | push | sync [message]
-  setup | doctor | validate | plan [profile] | apply
+  setup | doctor [--permissions] | validate | plan [profile] | apply
   profile [list|use NAME]
   apps [defaults|catalog|user|all|unmanaged]
   apps install|remove NAME | apps remember NAME install|remove|ignore|forget [SCOPE]
   apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
-  settings [checks off|30m|1h|4h] | audit [save] | edit FILE
-Options: --json, --dry-run, --yes (review before using), --staged,
+  settings [checks off|30m|1h|4h] | timer [status|enable] | audit [save] | edit FILE
+Options: --json, --panel, --dry-run, --yes (review before using), --staged,
   --expect-review TOKEN, --allow-secrets, --allow-binary,
-  --allow-public, --allow-unknown-visibility"""
+  --allow-public, --allow-unknown-visibility, --permissions"""
 READ = {
     "status",
     "files",
@@ -85,6 +96,332 @@ PREVIEWABLE_MUTATIONS = {
     "ignore",
     "unignore",
 }
+TRUNCATE_PANEL_OPS = {"diff", "compare", "suggest", "history", "apps", "doctor", "audit"}
+PANEL_BUDGETS = {
+    "suggest": 64 * 1024,
+    "diff": 256 * 1024,
+    "compare": 256 * 1024,
+    "history": 256 * 1024,
+    "apps": 1024 * 1024,
+    "doctor": 256 * 1024,
+    "audit": 256 * 1024,
+    "plan": 512 * 1024,
+    "status": 512 * 1024,
+    "files": 512 * 1024,
+    "file-page": 512 * 1024,
+    "changed": 512 * 1024,
+    "tracked": 512 * 1024,
+    "untracked": 512 * 1024,
+    "ignored": 512 * 1024,
+}
+DEFAULT_PANEL_BUDGET = 512 * 1024
+_TIMESPAN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(y|month|w|d|h|min|s|ms|us)\b")
+_TIMESPAN_UNITS = {
+    "y": 31_557_600.0,
+    "month": 2_629_800.0,
+    "w": 604_800.0,
+    "d": 86_400.0,
+    "h": 3_600.0,
+    "min": 60.0,
+    "s": 1.0,
+    "ms": 1e-3,
+    "us": 1e-6,
+}
+
+
+def parse_systemd_timespan(text):
+    """Parse a systemd monotonic timespan string into seconds, or None if unset."""
+    raw = str(text or "").strip()
+    if not raw or raw in ("0", "infinity", "n/a"):
+        return None
+    if raw.isdigit():
+        return float(raw) / 1_000_000.0
+    total = 0.0
+    pos = 0
+    for match in _TIMESPAN_RE.finditer(raw):
+        if raw[pos : match.start()].strip():
+            return None
+        total += float(match.group(1)) * _TIMESPAN_UNITS[match.group(2)]
+        pos = match.end()
+    if raw[pos:].strip() or pos == 0:
+        return None
+    return total
+
+
+def _format_systemd_failure(result, exec_status):
+    if result == "exit-code" and str(exec_status or "").isdigit() and int(exec_status) > 0:
+        return f"exit {int(exec_status)}"
+    return result or "failed"
+
+
+def timer_status(*, monotonic_now=None):
+    """Query omasync.timer and omasync.service status without blocking on missing systemd."""
+    if not shutil.which("systemctl"):
+        return {"state": "unavailable"}
+    try:
+        res = run(
+            "systemctl",
+            "--user",
+            "show",
+            "omasync.timer",
+            "omasync.service",
+            "--property=Id,LoadState,ActiveState,Result,ExecMainStatus,NextElapseUSecMonotonic",
+            check=False,
+            timeout=1,
+            max_stdout=4096,
+            max_stderr=4096,
+            return_result=True,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"state": "unavailable"}
+    if res.returncode != 0:
+        return {"state": "unavailable"}
+
+    blocks = []
+    current = {}
+    for line in res.stdout.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            if current:
+                blocks.append(current)
+                current = {}
+            continue
+        if "=" in line:
+            key, val = line.split("=", 1)
+            current[key.strip()] = val.strip()
+    if current:
+        blocks.append(current)
+
+    by_id = {b.get("Id"): b for b in blocks if b.get("Id")}
+    timer_props = by_id.get("omasync.timer") or (blocks[0] if blocks and "Id" not in blocks[0] else {})
+    service_props = by_id.get("omasync.service", {})
+
+    active_state = timer_props.get("ActiveState", "")
+    load_state = timer_props.get("LoadState", "loaded")
+    timer_result = timer_props.get("Result", "success")
+    if not active_state and load_state == "loaded":
+        return {"state": "unavailable"}
+    if (
+        load_state in ("bad-setting", "error")
+        or active_state == "failed"
+        or (timer_result and timer_result != "success")
+    ):
+        return {
+            "state": "error",
+            "reason": "timer_failed",
+            "active_state": active_state or load_state,
+            "result": _format_systemd_failure(timer_result, timer_props.get("ExecMainStatus", "")),
+        }
+    if load_state == "not-found":
+        return {"state": "inactive", "active_state": "not-found", "reason": "missing"}
+    if active_state != "active":
+        return {"state": "inactive", "active_state": active_state}
+
+    if service_props:
+        svc_load = service_props.get("LoadState", "loaded")
+        svc_active = service_props.get("ActiveState", "")
+        svc_result = service_props.get("Result", "success")
+        if (
+            svc_load in ("not-found", "bad-setting", "error")
+            or svc_active == "failed"
+            or (svc_result and svc_result != "success")
+        ):
+            return {
+                "state": "error",
+                "reason": "service_failed",
+                "active_state": svc_active or svc_load,
+                "result": _format_systemd_failure(svc_result, service_props.get("ExecMainStatus", "")),
+            }
+
+    elapse = parse_systemd_timespan(timer_props.get("NextElapseUSecMonotonic"))
+    if elapse is None:
+        return {"state": "active", "next_in_seconds": None}
+    now = time.monotonic() if monotonic_now is None else monotonic_now
+    return {"state": "active", "next_in_seconds": max(0, round(elapse - now))}
+
+
+def _panel_dumps(obj):
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+
+
+def encode_panel_envelope(value, op, *, dry_run=False, budget=None):
+    """Encode a command payload into a bounded, ASCII-only v1 panel envelope.
+
+    Leaves 1 byte for print()'s trailing newline so stdout never exceeds budget.
+    Actionable selections (status.files, file-page, --dry-run previews) never truncate.
+    """
+    raw_budget = PANEL_BUDGETS.get(op, DEFAULT_PANEL_BUDGET) if budget is None else budget
+    max_bytes = max(1, raw_budget - 1)
+    if isinstance(value, dict) and "push_error" in value:
+        commit_id = str(value.get("id", ""))[:10]
+        err = structured_error(
+            value["push_error"],
+            what=f"Checkpoint {commit_id} saved locally, but push failed."
+            if commit_id
+            else "Checkpoint saved locally, but push failed.",
+            todo="Review the error before retrying Push.",
+            details=value["push_error"],
+        )
+        partial = dict(value)
+        env = {"v": 1, "ok": False, **err, "data": partial}
+        encoded = _panel_dumps(env)
+        if len(encoded) > max_bytes:
+            partial["push_error"] = clean(partial["push_error"])[:300]
+            env["details"] = clean(env["details"])[:300]
+            env["failure"] = clean(env["failure"])[:300]
+            encoded = _panel_dumps(env)
+        if len(encoded) > max_bytes:
+            minimal = {
+                "v": 1,
+                "ok": False,
+                "what": "Checkpoint saved; push failed.",
+                "todo": "Review in terminal.",
+                "details": "",
+                "failure": "Checkpoint saved; push failed.",
+                "data": {"id": value.get("id", ""), "push_error": "Truncated."},
+            }
+            encoded = _panel_dumps(minimal)
+        return encoded
+
+    full_env = {"v": 1, "ok": True, "data": value, "truncated": False}
+    encoded = _panel_dumps(full_env)
+    if len(encoded) <= max_bytes:
+        return encoded
+
+    if op in TRUNCATE_PANEL_OPS and not dry_run:
+        if isinstance(value, str):
+            orig_bytes = len(value.encode("utf-8"))
+            lo, hi = 0, len(value)
+            best = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                head = value[:mid]
+                omitted = orig_bytes - len(head.encode("utf-8"))
+                cand = _panel_dumps(
+                    {"v": 1, "ok": True, "data": head, "truncated": True, "omitted_bytes": omitted}
+                )
+                if len(cand) <= max_bytes:
+                    best = cand
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best is not None:
+                return best
+        elif isinstance(value, list):
+            full_data_bytes = len(_panel_dumps(value))
+            lo, hi = 0, len(value)
+            best = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                head = value[:mid]
+                omitted = max(1, full_data_bytes - len(_panel_dumps(head)))
+                cand = _panel_dumps(
+                    {"v": 1, "ok": True, "data": head, "truncated": True, "omitted_bytes": omitted}
+                )
+                if len(cand) <= max_bytes:
+                    best = cand
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best is not None:
+                return best
+        elif isinstance(value, dict) and isinstance(value.get("findings"), list):
+            findings = value["findings"]
+            full_data_bytes = len(_panel_dumps(findings))
+            lo, hi = 0, len(findings)
+            best = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                head = findings[:mid]
+                omitted = max(1, full_data_bytes - len(_panel_dumps(head)))
+                cand = _panel_dumps(
+                    {
+                        "v": 1,
+                        "ok": True,
+                        "data": {**value, "findings": head},
+                        "truncated": True,
+                        "omitted_bytes": omitted,
+                    }
+                )
+                if len(cand) <= max_bytes:
+                    best = cand
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best is not None:
+                return best
+        elif isinstance(value, dict) and any(
+            isinstance(value.get(k), dict) for k in ("packages", "launchers", "catalog")
+        ):
+            # Audit report: trim added/removed lists proportionally until serialized JSON fits.
+            trimmed = {k: (dict(v) if isinstance(v, dict) else v) for k, v in value.items()}
+            full_data_bytes = len(_panel_dumps(value))
+            while True:
+                omitted = max(1, full_data_bytes - len(_panel_dumps(trimmed)))
+                cand = _panel_dumps(
+                    {
+                        "v": 1,
+                        "ok": True,
+                        "data": trimmed,
+                        "truncated": True,
+                        "omitted_bytes": omitted,
+                    }
+                )
+                if len(cand) <= max_bytes:
+                    return cand
+                longest = None
+                longest_len = 0
+                for section in ("packages", "launchers", "catalog"):
+                    sub = trimmed.get(section)
+                    if not isinstance(sub, dict):
+                        continue
+                    for kind in ("added", "removed"):
+                        items = sub.get(kind)
+                        if isinstance(items, list) and len(items) > longest_len:
+                            longest = (section, kind)
+                            longest_len = len(items)
+                if not longest or longest_len == 0:
+                    break
+                sec, knd = longest
+                trimmed[sec][knd] = trimmed[sec][knd][: max(0, longest_len // 2)]
+
+    raise ValueError(
+        "Output exceeds the panel size limit. Review these files in the terminal with the omasync CLI."
+    )
+
+
+def encode_panel_error(err, *, cancelled=False, budget=DEFAULT_PANEL_BUDGET):
+    """Encode an error dict into a bounded ASCII-only v1 panel error envelope."""
+    max_bytes = max(1, budget - 1)
+    env = {"v": 1, "ok": False, **err}
+    if cancelled:
+        env["cancelled"] = True
+    encoded = _panel_dumps(env)
+    if len(encoded) <= max_bytes:
+        return encoded
+    trimmed = {
+        "v": 1,
+        "ok": False,
+        "failure": clean(err.get("failure", ""))[:300],
+        "what": clean(err.get("what", ""))[:200],
+        "todo": clean(err.get("todo", ""))[:120],
+        "details": "",
+    }
+    if cancelled:
+        trimmed["cancelled"] = True
+    encoded = _panel_dumps(trimmed)
+    if len(encoded) <= max_bytes:
+        return encoded
+    return _panel_dumps(
+        {
+            "v": 1,
+            "ok": False,
+            "failure": "Error exceeded panel limit.",
+            "what": "Error exceeded panel limit.",
+            "todo": "Run in terminal.",
+            "details": "",
+            **({"cancelled": True} if cancelled else {}),
+        }
+    )
 
 
 def read_clipboard(primary=False, max_bytes=2048, max_chars=200):
@@ -122,7 +459,7 @@ def read_clipboard(primary=False, max_bytes=2048, max_chars=200):
     return {"text": text}
 
 
-def checkup(repo):
+def checkup(repo, *, show_permissions=False):
     findings = []
     for binary in ("git", "omarchy", "pacman", "gum", "hyprctl"):
         if not shutil.which(binary):
@@ -145,9 +482,10 @@ def checkup(repo):
                 findings.append("Review sensitive tracked path: " + key)
             if (HOME / key).is_symlink() and not (HOME / key).exists():
                 findings.append("Broken link: " + key)
-        o_warn = owner_only_warning(tracked_names)
-        if o_warn:
-            findings.append(o_warn)
+        if show_permissions:
+            o_warn = owner_only_warning(tracked_names, limit=None)
+            if o_warn:
+                findings.append(o_warn)
     cfg.validate()
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
@@ -167,7 +505,10 @@ def main(o):
     def confirm(message):
         if not o.yes:
             require(
-                sys.stdin.isatty() and setup.yes(clean(message)),
+                not getattr(o, "panel", False)
+                and not getattr(o, "json", False)
+                and sys.stdin.isatty()
+                and setup.yes(clean(message)),
                 "Canceled. Review first, then use --yes for noninteractive commands.",
             )
 
@@ -176,6 +517,10 @@ def main(o):
             raise ValueError("Review executable setup tasks in the terminal without --yes.")
         if not items or o.yes:
             return items
+        require(
+            not getattr(o, "panel", False) and not getattr(o, "json", False),
+            "Run interactive selection in a terminal.",
+        )
         for i, item in enumerate(items, 1):
             print(i, clean(item["kind"]), repr(clean(item["name"])), repr(clean(item.get("value", ""))))
             if "diff" in item:
@@ -204,7 +549,11 @@ def main(o):
             if answer in ("q", "quit", ""):
                 raise ValueError("Stopped. Run omasync apply to review remaining changes.")
 
-    recover = install_failed if sys.stdin.isatty() and not (o.yes or o.json) else None
+    recover = (
+        install_failed
+        if sys.stdin.isatty() and not (o.yes or getattr(o, "json", False) or getattr(o, "panel", False))
+        else None
+    )
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
@@ -221,7 +570,7 @@ def main(o):
     if op == "tick":
         return notifications.tick(repo)
     if op == "doctor":
-        return checkup(repo)
+        return checkup(repo, show_permissions=getattr(o, "permissions", False))
     if op == "validate":
         for p in cfg.profiles():
             cfg.validate(p)
@@ -243,20 +592,70 @@ def main(o):
         from suggestion import models
 
         return models()
+    if op == "timer":
+        if arg in ("", "status"):
+            if (
+                getattr(o, "terminal", False)
+                and not getattr(o, "panel", False)
+                and not getattr(o, "json", False)
+            ):
+                if not shutil.which("systemctl"):
+                    print("systemd user session is unavailable.", file=sys.stderr)
+                    return None
+                subprocess.run(
+                    [
+                        "systemctl",
+                        "--user",
+                        "status",
+                        "--no-pager",
+                        "-n",
+                        "15",
+                        "omasync.service",
+                        "omasync.timer",
+                    ],
+                    check=False,
+                )
+                return None
+            return timer_status()
+        require(arg == "enable", "Use timer status or timer enable")
+        require(shutil.which("systemctl"), "systemd user session is unavailable.")
+        with non_cancellable("timer"):
+            res = run(
+                "systemctl",
+                "--user",
+                "enable",
+                "--now",
+                "omasync.timer",
+                check=False,
+                timeout=10,
+                max_stdout=4096,
+                max_stderr=4096,
+                return_result=True,
+            )
+            require(
+                res.returncode == 0,
+                clean(
+                    res.stderr.decode("utf-8", errors="replace").strip()
+                    or "Failed to enable omasync.timer."
+                ),
+            )
+        return timer_status()
     if op == "settings":
         if arg == "model" and len(args) == 2:
             from suggestion import set_model
 
-            return set_model(args[1])
+            with non_cancellable("settings"):
+                return set_model(args[1])
         require(arg == "checks" and len(args) == 2, "Use settings checks off|30m|1h|4h")
         seconds = cfg.seconds(args[1])
         require(not seconds or seconds >= 900, "Minimum interval: 15m.")
-        update(
-            SHARED,
-            "sync",
-            {"check_interval": args[1]},
-            insert_before=("[notifications]", "[[launchers.web]]", "[[launchers.tui]]"),
-        )
+        with non_cancellable("settings"):
+            update(
+                SHARED,
+                "sync",
+                {"check_interval": args[1]},
+                insert_before=("[notifications]", "[[launchers.web]]", "[[launchers.tui]]"),
+            )
         effective = cfg.check_interval(cfg.config())
         return {"checks": effective, "sharedChecks": args[1]}
     if op == "edit":
@@ -286,13 +685,14 @@ def main(o):
             if arg == "create":
                 result = launchers.create(args[1:], cfg.profiles() + ["local"], cfg.config(), confirm)
             else:
-                result = cfg.remember(args[1], args[2], args[3] if len(args) > 3 else "shared")
+                with non_cancellable("apps"):
+                    result = cfg.remember(args[1], args[2], args[3] if len(args) > 3 else "shared")
             icon = result.get("track_icon")
             if (
                 icon
                 and repo.exists()
                 and not repo.git("ls-files", "--", icon)
-                and not o.json
+                and not (getattr(o, "json", False) or getattr(o, "panel", False))
                 and sys.stdin.isatty()
                 and setup.yes(clean(f"Stage {icon} for your next checkpoint?"))
             ):
@@ -305,7 +705,16 @@ def main(o):
         conf, prov = cfg.config_with_provenance()
         return apps.inventory(conf, arg or "all", provenance=prov)
     if op == "status":
-        return repo.status()
+        status = repo.status()
+        if status["ready"] and status["configured"]:
+            conf = cfg.config()
+            notif = conf.get("notifications", {})
+            wants_timer = cfg.check_interval(conf) != "off" or any(
+                cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after")
+            )
+            if wants_timer:
+                status["timer"] = timer_status()
+        return status
     require(repo.exists(), "Run omasync setup first.")
     if op == "file-page":
         require(
@@ -562,15 +971,24 @@ def show(value, *, preview=False):
             + "\n"
             + value["error"]
         ).strip()
+    if isinstance(value, dict) and "findings" in value and "profile" in value:
+        lines = [f"{value['profile']}  {value.get('repo', '')}".strip()]
+        if value["findings"]:
+            lines.extend(value["findings"])
+        else:
+            lines.append("No issues found.")
+        return clean("\n".join(lines))
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
 def cli():
     parser = argparse.ArgumentParser(
-        description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter
+        description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False
     )
+    parser.add_argument("-h", "--help", action="store_true")
     for flag in (
         "json",
+        "panel",
         "yes",
         "staged",
         "dry-run",
@@ -580,6 +998,7 @@ def cli():
         "allow-public",
         "allow-unknown-visibility",
         "primary",
+        "permissions",
     ):
         parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--expect-review", default=None)
@@ -587,8 +1006,47 @@ def cli():
     parser.add_argument("--max-chars", type=int, default=200)
     parser.add_argument("command", nargs="?", default="help")
     parser.add_argument("args", nargs="*")
-    o = parser.parse_intermixed_args()
+    want_panel = "--panel" in sys.argv[1:]
+    if want_panel:
+        err_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err_buf):
+                o = parser.parse_intermixed_args()
+        except SystemExit as exc:
+            if exc.code in (0, None):
+                return 0
+            raw_msg = err_buf.getvalue().strip().splitlines()[-1] if err_buf.getvalue().strip() else ""
+            print(encode_panel_error(structured_error(raw_msg or "Invalid arguments.")))
+            return 1
+    else:
+        o = parser.parse_intermixed_args()
+    if o.help:
+        if o.panel:
+            print(encode_panel_envelope(HELP, "help"))
+        else:
+            parser.print_help()
+        return 0
+    set_panel_events(o.panel)
+    if o.panel:
+        install_sigterm_handler()
+    err_budget = PANEL_BUDGETS.get(o.command, DEFAULT_PANEL_BUDGET)
     try:
+        if o.panel:
+            require(not o.terminal, "Run terminal commands without --panel.")
+            if (
+                o.command in ("setup", "tick")
+                or (
+                    o.command in ("apply", "profile")
+                    and not o.dry_run
+                    and (o.command == "apply" or o.args[:1] == ["use"])
+                )
+                or (
+                    o.command == "apps"
+                    and not o.dry_run
+                    and o.args[:1] in (["install"], ["remove"], ["create"])
+                )
+            ):
+                raise ValueError("Run this command in a terminal.")
         if (
             o.command in READ
             or o.command == "suggest"
@@ -597,44 +1055,111 @@ def cli():
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
             )
+            or (o.command == "timer" and o.args[:1] in ([], ["status"]))
         ):
             value = main(o)
         else:
-            with lock():
-                value = main(o)
-                if o.command != "tick" and Repo().exists():
-                    status = Repo().status()
-                    dump(STATE / "status.json", status)
-                    remote_off = o.command == "settings" and value.get("checks") == "off"
-                    notifications.clear_resolved(status, remote_off=remote_off)
+            try:
+                with lock():
+                    value = main(o)
+                    if o.command != "tick":
+                        with non_cancellable("state", allow_abort=False):
+                            try:
+                                post_repo = Repo()
+                                if post_repo.exists():
+                                    status = post_repo.status()
+                                    dump(STATE / "status.json", status)
+                                    remote_off = (
+                                        o.command == "settings"
+                                        and isinstance(value, dict)
+                                        and value.get("checks") == "off"
+                                    )
+                                    notifications.clear_resolved(status, remote_off=remote_off)
+                            except Exception as post_err:
+                                if isinstance(value, dict) and "push_error" in value:
+                                    value["status_error"] = clean(str(post_err))
+                                else:
+                                    raise
+            except BusyError:
+                if o.command == "tick":
+                    return 0
+                raise
         if value is not None:
-            if o.json:
+            if o.panel:
+                print(encode_panel_envelope(value, o.command, dry_run=o.dry_run))
+            elif o.json:
                 if isinstance(value, str):
                     value = value[:128000]
                 print(json.dumps(value, ensure_ascii=(o.command == "paste")))
             else:
                 print(show(value, preview=o.dry_run))
+        elif o.panel:
+            print(encode_panel_envelope({}, o.command, dry_run=o.dry_run))
         if isinstance(value, dict) and "push_error" in value:
             return 1
         return 0
+    except OperationCanceled:
+        reset_sigterm_handler()
+        if o.panel:
+            print(
+                encode_panel_error(
+                    structured_error("Canceled.", what="Operation canceled.", todo="", details=""),
+                    cancelled=True,
+                    budget=err_budget,
+                )
+            )
+        elif o.json:
+            print(json.dumps({"failure": "Canceled."}))
+        else:
+            print("Omasync: Canceled.", file=sys.stderr)
+        return 1
+    except CommitIntegrityError as e:
+        if o.panel:
+            reset_sigterm_handler()
+        msg = clean(str(e) or "Git hook altered the local commit.")
+        if o.panel:
+            print(
+                encode_panel_error(
+                    structured_error(
+                        msg,
+                        what="Git hook altered the local commit.",
+                        todo="Review local history manually; nothing was pushed.",
+                        details=msg,
+                    ),
+                    budget=err_budget,
+                )
+            )
+        elif o.json:
+            print(json.dumps({"failure": msg}))
+        else:
+            print("Omasync:", msg, file=sys.stderr)
+        return 1
     except (
         ValueError,
         OSError,
         IndexError,
         KeyError,
         TypeError,
+        RuntimeError,
+        AttributeError,
         subprocess.SubprocessError,
         KeyboardInterrupt,
         EOFError,
     ) as e:
+        if o.panel:
+            reset_sigterm_handler()
         msg = clean(str(e) or "Canceled.")
-        if o.json:
+        if o.panel:
+            print(encode_panel_error(structured_error(msg), budget=err_budget))
+        elif o.json:
             print(json.dumps({"failure": msg}, ensure_ascii=(o.command == "paste")))
         else:
             print("Omasync:", msg, file=sys.stderr)
         return 1
     finally:
-        if o.terminal and sys.stdin.isatty():
+        if o.panel:
+            reset_sigterm_handler()
+        if o.terminal and not o.panel and not o.json and sys.stdin.isatty():
             try:
                 input("\nPress Enter to close. ")
             except (EOFError, KeyboardInterrupt):

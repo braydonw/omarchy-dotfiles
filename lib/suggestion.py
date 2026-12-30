@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import secret_scan
-from common import HOME, LOCAL, local, require, run, update
+from common import HOME, LOCAL, emit_panel_event, local, require, run, update
 
 MODEL = "opencode/deepseek-v4.1-flash-free"
 SYSTEM = (
@@ -310,6 +310,7 @@ def generate(diff):
             + "<<< END UNTRUSTED DIFF\n"
         )
         try:
+            emit_panel_event({"event": "progress", "stage": "suggest"})
             result = run(
                 *command,
                 check=False,

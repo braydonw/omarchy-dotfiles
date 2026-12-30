@@ -11,6 +11,7 @@ import selectors
 import signal
 import stat
 import subprocess
+import sys
 import time
 import tomllib
 from contextlib import contextmanager
@@ -31,6 +32,123 @@ DEFAULT_MAX_STDOUT = 8_000_000
 DEFAULT_MAX_STDERR = 512_000
 MAX_BACKUP_BYTES = 32_000_000
 _MISSING = object()
+_PANEL_EVENTS_ENABLED = False
+_NON_CANCELLABLE_DEPTH = 0
+_BOUNDARY_ENTERED = False
+_CANCEL_REQUESTED = False
+_SIGTERM_INSTALLED = False
+
+
+class OperationCanceled(BaseException):
+    """Raised when SIGTERM cancels an operation outside a non-cancellable commit/write boundary."""
+
+
+class BusyError(ValueError):
+    """Raised when another Omasync process already holds the state lock."""
+
+
+def set_panel_events(enabled):
+    global _PANEL_EVENTS_ENABLED
+    _PANEL_EVENTS_ENABLED = bool(enabled)
+
+
+def emit_panel_event(payload):
+    if not _PANEL_EVENTS_ENABLED:
+        return
+    try:
+        sys.stderr.write(
+            "@omasync " + json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + "\n"
+        )
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def cancel_requested():
+    return _CANCEL_REQUESTED
+
+
+def check_cancelled():
+    if _CANCEL_REQUESTED and _NON_CANCELLABLE_DEPTH == 0 and not _BOUNDARY_ENTERED:
+        raise OperationCanceled("Canceled.")
+
+
+def install_sigterm_handler():
+    global _SIGTERM_INSTALLED, _CANCEL_REQUESTED, _BOUNDARY_ENTERED
+    _CANCEL_REQUESTED = False
+    _BOUNDARY_ENTERED = False
+
+    def _on_sigterm(_signum, _frame):
+        global _CANCEL_REQUESTED
+        _CANCEL_REQUESTED = True
+        if _NON_CANCELLABLE_DEPTH == 0 and not _BOUNDARY_ENTERED:
+            raise OperationCanceled("Canceled.")
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    _SIGTERM_INSTALLED = True
+
+
+def reset_sigterm_handler():
+    global _SIGTERM_INSTALLED, _CANCEL_REQUESTED, _BOUNDARY_ENTERED
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    _SIGTERM_INSTALLED = False
+    _CANCEL_REQUESTED = False
+    _BOUNDARY_ENTERED = False
+
+
+def non_cancellable_depth():
+    return _NON_CANCELLABLE_DEPTH
+
+
+@contextmanager
+def non_cancellable(label="commit", *, allow_abort=True):
+    """Defer SIGTERM inside a commit/write boundary and notify the panel on stderr."""
+    global _NON_CANCELLABLE_DEPTH, _BOUNDARY_ENTERED
+    if allow_abort:
+        check_cancelled()
+    _BOUNDARY_ENTERED = True
+    _NON_CANCELLABLE_DEPTH += 1
+    if _NON_CANCELLABLE_DEPTH == 1:
+        emit_panel_event({"event": "boundary", "cancellable": False, "stage": str(label)})
+    try:
+        yield
+    finally:
+        _NON_CANCELLABLE_DEPTH -= 1
+
+
+def structured_error(message, *, what=None, todo=None, details=None):
+    """Build a concise {what, todo, details} error payload with full failure fallback."""
+    full = clean(message or "Canceled.")
+    if what is not None:
+        return {
+            "failure": full,
+            "what": clean(what),
+            "todo": clean(todo or ""),
+            "details": clean(details or ""),
+        }
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", full) if p.strip()]
+    first_para = paragraphs[0] if paragraphs else full
+    extra_paras = "\n\n".join(paragraphs[1:]) if len(paragraphs) > 1 else ""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", first_para) if s.strip()]
+    if len(sentences) >= 2:
+        headline = sentences[0]
+        action_hint = sentences[-1]
+        middle = " ".join(sentences[1:-1])
+        combined_details = "\n\n".join(part for part in (middle, extra_paras) if part)
+    else:
+        headline = first_para
+        action_hint = ""
+        combined_details = extra_paras
+    if len(headline) > 160 and ": " in headline:
+        prefix, rest = headline.split(": ", 1)
+        headline = prefix + "."
+        combined_details = f"{rest}\n\n{combined_details}".strip() if combined_details else rest
+    return {
+        "failure": full,
+        "what": headline,
+        "todo": action_hint,
+        "details": combined_details,
+    }
 
 
 @dataclass
@@ -655,7 +773,7 @@ def lock():
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Another Omasync operation is running.") from None
+            raise BusyError("Another Omasync operation is running.") from None
         yield
     finally:
         os.close(lock_fd)

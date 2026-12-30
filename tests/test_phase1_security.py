@@ -1937,8 +1937,29 @@ assert "deletes" in secret_scan.check_shell_json_widget(None)
         self.assertTrue(any("0600" in w for w in cp_prev["warnings"]))
         self.cli("checkpoint", "Note")
 
+        # Default doctor omits reviewed/committed 0600 files; --permissions lists all with no cap.
         doc = self.cli("doctor")
-        self.assertTrue(any("0600" in f for f in doc["findings"]))
+        self.assertFalse(any("0600" in f for f in doc["findings"]))
+
+        for idx in range(7):
+            extra = self.write(f".config/private-{idx}", f"note {idx}\n")
+            extra.chmod(0o600)
+            self.cli("add", f".config/private-{idx}")
+        self.cli("checkpoint", "More owner-only files")
+
+        doc_perm = self.cli("doctor", "--permissions")
+        perm_finding = next((f for f in doc_perm["findings"] if "0600" in f), "")
+        self.assertTrue(perm_finding)
+        self.assertNotIn("more)", perm_finding)
+        self.assertIn(".config/private-note", perm_finding)
+        for idx in range(7):
+            self.assertIn(f".config/private-{idx}", perm_finding)
+
+        plain_doc = self.cmd(CLI, "doctor", "--permissions")
+        self.assertNotIn("\\n", plain_doc)
+        self.assertIn("\n  .config/private-note\n", plain_doc)
+        for idx in range(7):
+            self.assertIn(f"\n  .config/private-{idx}", plain_doc)
 
     def test_linked_dev_plugin_works_with_descriptor_hardening(self):
         self.py("""

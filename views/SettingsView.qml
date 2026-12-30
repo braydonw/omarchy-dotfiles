@@ -67,9 +67,11 @@ EntryList {
       width: parent.width
       wrapMode: Text.Wrap
       elide: Text.ElideNone
-      text: settings.group==="checks" && settings.panel.info.checks!==settings.panel.info.sharedChecks ?
-            settings.panel.t("help.checksOverride").arg(settings.intervalLabel()) :
-            settings.group==="checks" || settings.group==="models" ? settings.panel.t("help."+settings.group) :
+      text: settings.group==="checks" ?
+            (settings.panel.info.checks!==settings.panel.info.sharedChecks ?
+              settings.panel.t("help.checksOverride").arg(settings.intervalLabel()) :
+              settings.panel.t("help.checks")) :
+            settings.group==="models" ? settings.panel.t("help.models") :
             settings.active === "shared" ? settings.panel.t("sharedLayers") :
             settings.panel.t("layers").arg(settings.label(settings.active))
       opacity: 0.75
@@ -102,7 +104,7 @@ EntryList {
     TipLabel {
       Layout.maximumWidth: settings.width * 0.48
       text: row.entry.note || ""
-      tip: truncated ? text : ""
+      tip: row.entry.tip || (truncated ? text : "")
       opacity: 0.7
     }
     Label { visible: row.entry.checked === undefined; text: Commons.I18n.rightToLeft ? "‹" : "›"; opacity: 0.65 }
@@ -113,8 +115,8 @@ EntryList {
     case "edit": panel.ask("done",["edit",r.name]); break
     case "use":
       if (r.name === active) show("")
-      else panel.pending = {terminal:true,args:["profile","use",r.name],
-        description:panel.t("switchProfile").arg(label(r.name))}
+      else panel.setPending({terminal:true,args:["profile","use",r.name],
+        description:panel.t("switchProfile").arg(label(r.name))})
       break
     case "openSetup": panel.terminal(["setup"]); break
     case "models": panel.ask("models",["models"]); break

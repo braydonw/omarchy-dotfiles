@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import "../components"
@@ -12,7 +11,7 @@ ColumnLayout {
   property var picked: []
   property string error: ""
   property string startText: ""
-  property bool validRequest: false
+  property int genRequestId: 0
   readonly property bool entering: message.activeFocus
   readonly property bool busy: generator.running || panel.busy
   readonly property bool canSave: !!picked.length && !busy
@@ -26,7 +25,7 @@ ColumnLayout {
     const staged = matches.filter(r => r.code[0] !== " ").map(r => r.name)
     picked = selected.length ? files.filter(r=>selected.includes(r.name)).map(r=>r.name) :
              staged.length ? staged : matches.map(r => r.name)
-    message.text = ""; error = ""; validRequest = false
+    message.text = ""; error = ""; genRequestId = 0
     list.currentIndex = 0
     panel.actionFocus = -1
     panel.forceActiveFocus()
@@ -45,9 +44,12 @@ ColumnLayout {
     if (!canSave) return
     error = ""
     startText = message.text
-    validRequest = true
-    generator.command = [panel.host.executable,"--json","suggest","--"].concat(picked)
-    generator.running = true
+    genRequestId = generator.activeId + 1
+    const started = generator.start(
+      [panel.host.executable, "--panel", "suggest", "--"].concat(picked),
+      { expectedType: "string" }
+    )
+    if (started <= 0 && !error) error = panel.t("failed")
   }
   function handle(k,dy,ctrl) {
     if (dy) {
@@ -60,23 +62,20 @@ ColumnLayout {
     else if (k===Qt.Key_M) message.forceActiveFocus()
   }
   onVisibleChanged: if (!visible && !panel.helpOpen) {
-    validRequest = false
-    if (generator.running) generator.running = false
+    genRequestId = 0
+    generator.cancel()
   }
-  Process {
+  BoundedProcess {
     id: generator
-    stdout: StdioCollector {
-      onStreamFinished: {
-        if (!review.validRequest) return
-        try {
-          const data = JSON.parse(text)
-          if (typeof data === "string") {
-            if (message.text === review.startText) message.text = data
-          } else {
-            review.error = data.failure || review.panel.t("failed")
-          }
-        } catch(e) { review.error = review.panel.t("failed") }
-      }
+    maxStdoutBytes: 65 * 1024
+    expectedType: "string"
+    onSucceeded: function(data, meta) {
+      if (!review.visible || !meta || meta.reqId !== review.genRequestId) return
+      if (message.text === review.startText) message.text = data
+    }
+    onFailed: function(err) {
+      if (!review.visible || !err || err.reqId !== review.genRequestId || err.outcome === "cancelled") return
+      review.error = (err && (err.failure || err.what)) || review.panel.t("failed")
     }
   }
   RowLayout {
@@ -123,7 +122,7 @@ ColumnLayout {
         onActiveFocusChanged: if (activeFocus) review.panel.actionFocus = -1
         Keys.onPressed: event => {
           if (event.accepted) return
-          if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {
+          if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
             event.accepted = true
             if (!event.isAutoRepeat) review.panel.action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
           } else if ([Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Return,Qt.Key_Enter].includes(event.key)) {

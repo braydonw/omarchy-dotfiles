@@ -7,14 +7,17 @@ EntryList {
   readonly property bool changes: panel.sub === 0
   model: {
     if (panel.tab !== 0) return []
+    if (panel.hasStatusError) return []
     if (!panel.ready) return [{label:"setup", key:"setup", note:panel.t("setupHint")}]
     return changes ? panel.filterRows(panel.s.files) : panel.filtered
   }
-  emptyText: panel.query ? panel.t("noMatchingFiles") :
+  emptyText: panel.hasStatusError ? "" :
+             panel.query ? panel.t("noMatchingFiles") :
              panel.folder ? panel.t("emptyFolder") :
              !changes ? panel.t(["","noTracked","noUntracked","noIgnored"][panel.sub] || "empty") :
              panel.s.ahead || panel.s.behind || panel.s.error ? panel.t("noEdits") : "✓  " + panel.t("clean")
   actions: {
+    if (panel.hasStatusError) return []
     if (!panel.ready) return ["setup"]
     const hasSelectedDir = panel.selected.some(p => p.endsWith("/"))
     const result = panel.selected.length ?
