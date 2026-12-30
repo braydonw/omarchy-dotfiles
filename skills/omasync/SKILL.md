@@ -20,14 +20,14 @@ omasync plan --json
 
 - Shared configuration lives in `~/.config/omasync/`. Machine-local settings live in `~/.config/omasync/local.toml`, and local state and backups live in `~/.local/state/omasync/` (backups under `~/.local/state/omasync/backups/`).
 - Configuration merges shared, profile, and local layers in that order. Local settings win.
-- `omasync doctor` checks required commands, upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, and configuration validity without modifying files. Pass `omasync doctor --permissions` to list all tracked owner-only (`0600`) files without truncation.
+- `omasync doctor` checks required commands, configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, pinned plugin drift, and configuration validity without modifying files. Pass `omasync doctor --permissions` to list all tracked owner-only (`0600`) files without truncation.
 
 ## Safety rules
 
 - Never stage the whole home directory, force-push, or reset the `$HOME` work tree.
 - Never dump credential files, and keep secrets, backups, and machine identifiers out of public repos, screenshots, and reports.
 - Keep `local.toml`, `~/.local/state/omasync/`, and the plugin checkout outside the Git index.
-- Preview mutating commands with `--dry-run` (which returns a canonical `review_token` that can be revalidated with `--expect-review`). Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`). Standalone `--yes` never bypasses credential (`--allow-secrets`), binary/oversized (`--allow-binary`), or GitHub visibility (`--allow-public`, `--allow-unknown-visibility`) gates.
+- Preview mutating commands with `--dry-run` (which returns a canonical `review_token` that can be revalidated with `--expect-review`). Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`). Standalone `--yes` never bypasses credential (`--allow-secrets`), binary/oversized (`--allow-binary`), GitHub visibility (`--allow-public`, `--allow-unknown-visibility`), setup task, or unsandboxed plugin (`--trust-plugins`) gates.
 - Never run `omasync suggest` unless the user explicitly asks to send the selected diff to the free OpenCode model. Check `omasync models` for free choices. Model selection stays local.
 - Pulls are fast-forward only. On branch divergence, show both sides and agree on an integration plan first.
 - Preserve the existing user timer state and remote interval unless asked to change them. With the timer installed, local checks run every two minutes and `origin` is fetched every 30 minutes by default. Fetches never apply changes.
@@ -38,13 +38,13 @@ omasync plan --json
 
 ## CLI reference
 
-Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
+Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 
 - `omasync files [changed|tracked|ignored|untracked] [folder]` (folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
 - `omasync diff [FILE]`
-- `omasync history [FILE]` and `omasync compare HASH [FILE]`
+- `omasync history [FILE]` (`--json` includes `sync`: `synced`, `unpushed`, or `unpulled` for fetched incoming commits) and `omasync compare HASH [FILE]`
 - `omasync add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard PATH ...` (`ignore` and `unignore` accept whole or partial folders as well as files, and keep `~/.gitignore` tree-sorted under `# Global`, `# Home`, and `# Dotfiles` when no custom comments are present)
 - `omasync restore HASH [FILE ...]` (creates a new restore commit, preserving later history)
 
@@ -59,7 +59,7 @@ Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1
 
 - `omasync profile list`, `omasync plan [PROFILE]`, `omasync profile use NAME`, and `omasync apply`
 - `omasync apps [defaults|catalog|user|all|unmanaged]` (`--json` includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages`; `user` includes installed extras, custom launchers, and all saved preferences; `unmanaged` excludes managed and ignored entries)
-- `omasync apps install|remove NAME` (immediate package operation)
+- `omasync apps install|remove NAME` (immediate package operation; AUR fallback runs only on clean `"not found"` `pacman -Si` results with healthy sync DBs, and interactive AUR installs run an offline-safe RPC preflight warning if a package is absent)
 - `omasync apps remember NAME install|remove|ignore|forget [SCOPE]` (saved preference for future `setup` or `apply`; check scope before clearing)
 - `omasync apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]`
 - `omasync settings`, `omasync settings checks off|30m|1h|4h`, `omasync settings model ID`, and `omasync edit FILE`
@@ -69,7 +69,7 @@ Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1
 - Profiles declare executable tasks under `[setup] run`, backed by an executable `~/.config/omasync/setup/NAME/install` script.
 - Optional `packages` and `services` files in the task directory list required Arch packages and system service units, one per line. Prefer `apps.install` for packages.
 - Review task files in a terminal before approving them. Scripts run as the normal user after package installs and may request `sudo`.
-- Omasync rejects symlinks in task directories and refuses `--yes` when setup tasks are pending.
+- Omasync rejects symlinks in task directories and refuses `--yes` when setup tasks are pending. `omasync plan` includes an advisory risk summary (`file`, `line`, `category` only—never raw script lines) for `network-fetch`, `privilege-escalation`, `shell-eval`, `env-hook`, and `service-control`, plus current on-disk `ExecStart` state for declared `.service` units.
 - Successful runs record a fingerprint under `~/.local/state/omasync/`. Changed task files, missing packages, and inactive or disabled services put the task back in the plan.
 - `plan`, `fetch`, `pull`, `restore`, `sync`, and `status` never execute task scripts.
 

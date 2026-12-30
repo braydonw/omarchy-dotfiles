@@ -59,7 +59,7 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   settings [checks off|30m|1h|4h] | timer [status|enable] | audit [save] | edit FILE
 Options: --json, --panel, --dry-run, --yes (review before using), --staged,
   --expect-review TOKEN, --allow-secrets, --allow-binary,
-  --allow-public, --allow-unknown-visibility, --permissions"""
+  --allow-public, --allow-unknown-visibility, --permissions, --trust-plugins"""
 READ = {
     "status",
     "files",
@@ -464,6 +464,7 @@ def checkup(repo, *, show_permissions=False):
     for binary in ("git", "omarchy", "pacman", "gum", "hyprctl"):
         if not shutil.which(binary):
             findings.append("Missing: " + binary)
+    findings.extend(apps.sync_db_findings())
     if not repo.exists():
         findings.append("Run omasync setup.")
     else:
@@ -487,6 +488,8 @@ def checkup(repo, *, show_permissions=False):
             if o_warn:
                 findings.append(o_warn)
     cfg.validate()
+    for drift in cfg.plugin_drift(cfg.config()):
+        findings.append(drift["value"])
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
 
@@ -513,24 +516,38 @@ def main(o):
             )
 
     def choose(items):
-        if o.yes and any(item["kind"] == "setup" for item in items):
+        advisory = [item for item in items if item.get("kind") == "plugin-drift"]
+        runnable = [item for item in items if item.get("kind") != "plugin-drift"]
+        if not getattr(o, "panel", False) and not getattr(o, "json", False):
+            for item in advisory:
+                print("advisory", clean(item["name"]), repr(clean(item.get("value", ""))))
+        if o.yes and any(item["kind"] == "setup" for item in runnable):
             raise ValueError("Review executable setup tasks in the terminal without --yes.")
-        if not items or o.yes:
-            return items
+        if (
+            o.yes
+            and any(item["kind"] == "plugin" for item in runnable)
+            and not getattr(o, "trust_plugins", False)
+        ):
+            raise ValueError(
+                "Review unsandboxed plugin installs in the terminal without --yes, "
+                "or pass --trust-plugins after review."
+            )
+        if not runnable or o.yes:
+            return runnable
         require(
             not getattr(o, "panel", False) and not getattr(o, "json", False),
             "Run interactive selection in a terminal.",
         )
-        for i, item in enumerate(items, 1):
+        for i, item in enumerate(runnable, 1):
             print(i, clean(item["kind"]), repr(clean(item["name"])), repr(clean(item.get("value", ""))))
             if "diff" in item:
                 print(clean(item["diff"]))
         answer = input("Select numbers separated by spaces, 'all', or Enter to cancel: ").split()
         require(answer, "Canceled")
         if answer == ["all"]:
-            return items
-        require(all(s.isdigit() and 0 < int(s) <= len(items) for s in answer), "Invalid selection")
-        return [x for i, x in enumerate(items, 1) if str(i) in answer]
+            return runnable
+        require(all(s.isdigit() and 0 < int(s) <= len(runnable) for s in answer), "Invalid selection")
+        return [x for i, x in enumerate(runnable, 1) if str(i) in answer]
 
     def install_failed(key, error):
         print(clean(error), file=sys.stderr)
@@ -566,7 +583,7 @@ def main(o):
             "note": "No files, packages, or remotes changed.",
         }
     if op == "setup":
-        return setup.wizard(confirm, choose, recover)
+        return setup.wizard(confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False))
     if op == "tick":
         return notifications.tick(repo)
     if op == "doctor":
@@ -671,11 +688,15 @@ def main(o):
         return {"opened": str(target)}
     if op == "profile":
         if arg == "use":
-            return cfg.apply(args[1], confirm, choose, recover)
+            return cfg.apply(
+                args[1], confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False)
+            )
         require(arg in ("", "list"), "Use profile list or profile use NAME")
         return {"active": profile(), "profiles": cfg.profiles()}
     if op == "apply":
-        return cfg.apply(arg or None, confirm, choose, recover)
+        return cfg.apply(
+            arg or None, confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False)
+        )
     if op == "audit":
         if arg == "save":
             confirm("Replace saved Omarchy baseline?")
@@ -999,6 +1020,7 @@ def cli():
         "allow-unknown-visibility",
         "primary",
         "permissions",
+        "trust-plugins",
     ):
         parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--expect-review", default=None)

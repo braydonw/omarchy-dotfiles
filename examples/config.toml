@@ -12,7 +12,10 @@ install = []
 remove = []
 
 [plugins]
+# HTTPS GitHub URLs, optionally pinned with @<40-hex-commit>.
 install = []
+# Put machine-local exclusions in local.toml under [plugins].skip.
+skip = []
 
 [defaults]
 # browser = "firefox"

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import stat
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ from common import (
     LOCAL,
     STATE,
     OperationCanceled,
+    _kill_process_group,
     atomic,
     backup,
     cancel_requested,
@@ -829,6 +831,122 @@ class Repo:
         self._annotate_owner_only(out_rows, folder_meta)
         return {"rows": out_rows, "more": len(page) > limit - 1, "folder": folder_meta}
 
+    def _stream_ignored_matches(
+        self,
+        paths,
+        query_folded,
+        *,
+        seen=frozenset(),
+        max_matches=5000,
+        timeout=25,
+        max_entry_bytes=65536,
+        max_stderr=65536,
+    ):
+        """Stream `git ls-files --ignored -z` and filter in-flight without buffering all output."""
+        cmd = self._git_cmd(
+            ("ls-files", "--others", "--exclude-standard", "--ignored", "-z", "--", *paths),
+            no_hooks=True,
+            no_replace=True,
+        )
+        env = self._git_env(literal=False, index=None, no_replace=True, cmd0="ls-files")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=HOME,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        sel = selectors.DefaultSelector()
+        stderr_chunks = []
+        stderr_size = 0
+        buf = b""
+        regular = []
+        cache = []
+        truncated = False
+        deadline = time.monotonic() + timeout
+        try:
+            for pipe in (proc.stdout, proc.stderr):
+                os.set_blocking(pipe.fileno(), False)
+                sel.register(pipe, selectors.EVENT_READ)
+
+            def consume_entry(raw):
+                nonlocal truncated
+                if not raw:
+                    return
+                p = raw.decode("utf-8", errors="replace")
+                if p.endswith("/") or ".git/" in p or p in seen or query_folded not in p.casefold():
+                    return
+                if p.startswith(".cache/"):
+                    if len(cache) < max_matches:
+                        cache.append(p)
+                    else:
+                        truncated = True
+                elif len(regular) < max_matches:
+                    regular.append(p)
+                else:
+                    truncated = True
+
+            while sel.get_map():
+                if cancel_requested():
+                    _kill_process_group(proc)
+                    raise OperationCanceled("Cancelled.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _kill_process_group(proc)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                events = sel.select(timeout=min(0.25, remaining))
+                for key, _ in events:
+                    pipe = key.fileobj
+                    try:
+                        chunk = os.read(pipe.fileno(), 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(pipe)
+                        pipe.close()
+                        continue
+                    if pipe is proc.stdout:
+                        parts = (buf + chunk).split(b"\0")
+                        buf = parts.pop()
+                        if len(buf) > max_entry_bytes:
+                            _kill_process_group(proc)
+                            raise ValueError("git output exceeded limit.")
+                        for raw in parts:
+                            consume_entry(raw)
+                    elif stderr_size < max_stderr:
+                        room = max_stderr - stderr_size
+                        stderr_chunks.append(chunk[:room])
+                        stderr_size += min(len(chunk), room)
+            if buf:
+                consume_entry(buf)
+            remaining = max(0.05, deadline - time.monotonic())
+            try:
+                returncode = proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                _kill_process_group(proc)
+                proc.wait()
+                raise subprocess.TimeoutExpired(cmd, timeout) from None
+            if returncode:
+                error = b"".join(stderr_chunks).decode(errors="replace").strip()
+                error = re.sub(r"(https?://)[^/\s]+@", r"\1***@", error)
+                raise ValueError(error[:1500] or f"git exited with {returncode}")
+            return regular, cache, truncated
+        except BaseException:
+            if proc.poll() is None:
+                _kill_process_group(proc)
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise
+        finally:
+            sel.close()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe and not pipe.closed:
+                    pipe.close()
+
     def ignored_page(self, folder="", *, query="", offset=0, limit=251):
         root = relative(folder) if folder else ""
         if root:
@@ -862,28 +980,18 @@ class Repo:
             folder_matches.sort(
                 key=lambda r: (1 if r["name"].startswith(".cache/") else 0, path_sort_key(r["name"]))
             )
-            all_files = zlist(
-                self.git(
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "--ignored",
-                    "-z",
-                    "--",
-                    *paths,
-                    literal=False,
-                )
+            regular_paths, cache_paths, matches_truncated = self._stream_ignored_matches(
+                paths,
+                q,
+                seen=seen,
+                max_matches=max(5000, offset + limit + 500),
             )
-            file_matches = []
-            for p in all_files:
-                if p.endswith("/") or ".git/" in p or p in seen or q not in p.casefold():
-                    continue
-                file_matches.append(
-                    {"name": p, "code": "ignored", "folder": False, "protected": self.is_sensitive(p)}
-                )
-            file_matches.sort(
-                key=lambda r: (1 if r["name"].startswith(".cache/") else 0, path_sort_key(r["name"]))
-            )
+            regular_paths.sort(key=path_sort_key)
+            cache_paths.sort(key=path_sort_key)
+            file_matches = [
+                {"name": p, "code": "ignored", "folder": False, "protected": self.is_sensitive(p)}
+                for p in (*regular_paths, *cache_paths)
+            ]
             combined = folder_matches + file_matches
             page = combined[offset : offset + limit]
             rows = page[: limit - 1]
@@ -891,7 +999,7 @@ class Repo:
             folder_meta = {"path": root, "view": "ignored"}
             return {
                 "rows": rows,
-                "more": len(page) > limit - 1,
+                "more": len(page) > limit - 1 or matches_truncated,
                 "folder": folder_meta,
             }
 
@@ -1326,14 +1434,58 @@ class Repo:
             raise
         return self.status()
 
+    def _parse_history(self, raw, sync_for_oid):
+        if not raw:
+            return []
+        data = raw.split("\0")
+        return [
+            {"id": h, "time": int(t), "name": s[:220], "sync": sync_for_oid(h)}
+            for h, t, s in zip(*[iter(data)] * 3)
+        ]
+
     def history(self, path=None, limit=80):
-        if not self.head_oid():
+        head = self.head_oid()
+        upstream_oid = self.git("rev-parse", "--verify", "@{u}", check=False, no_replace=True)
+        if not head and not upstream_oid:
             return []
         args = ["--", relative(path)] if path else []
-        data = self.git(
-            "log", f"-{limit}", "--format=%H%x00%at%x00%s", "-z", *args, no_replace=True
-        ).split("\0")
-        return [{"id": h, "time": int(t), "name": s[:220]} for h, t, s in zip(*[iter(data)] * 3)]
+        incoming = []
+        if upstream_oid and head != upstream_oid:
+            rev_range = (upstream_oid, "--not", "HEAD") if head else (upstream_oid,)
+            raw_incoming = self.git(
+                "log",
+                "-n",
+                str(limit),
+                "--format=%H%x00%at%x00%s",
+                "-z",
+                *rev_range,
+                *args,
+                no_replace=True,
+            )
+            incoming = self._parse_history(raw_incoming, lambda _h: "unpulled")
+        local = []
+        remaining = max(0, limit - len(incoming))
+        if head and remaining > 0:
+            raw = self.git(
+                "log",
+                "-n",
+                str(remaining),
+                "--format=%H%x00%at%x00%s",
+                "-z",
+                "HEAD",
+                *args,
+                no_replace=True,
+            )
+            if upstream_oid:
+                unpushed_oids = set(
+                    self.git("rev-list", f"{upstream_oid}..HEAD", no_replace=True).splitlines()
+                )
+                local = self._parse_history(
+                    raw, lambda h: "unpushed" if h in unpushed_oids else "synced"
+                )
+            else:
+                local = self._parse_history(raw, lambda _h: "unpushed")
+        return (incoming + local)[:limit]
 
     def _commit_record(self, oid):
         raw = self.git("show", "-s", "--format=%H%x00%at%x00%s", oid, no_replace=True)
@@ -1345,7 +1497,24 @@ class Repo:
         return self.git("rev-parse", "--verify", rev + "^{commit}", no_replace=True)
 
     def diff(self, path=None, rev=None):
-        args = [self.revision(rev), "HEAD"] if rev else (["HEAD"] if self.head_oid() else ["--cached"])
+        if rev:
+            target = self.revision(rev)
+            head = self.head_oid()
+            if head:
+                is_anc_res = self.git(
+                    "merge-base",
+                    "--is-ancestor",
+                    target,
+                    head,
+                    check=False,
+                    no_replace=True,
+                    return_result=True,
+                )
+                args = [target, "HEAD"] if is_anc_res.returncode == 0 else ["HEAD", target]
+            else:
+                args = ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", target]
+        else:
+            args = ["HEAD"] if self.head_oid() else ["--cached"]
         common_flags = (
             "--no-ext-diff",
             "--no-textconv",

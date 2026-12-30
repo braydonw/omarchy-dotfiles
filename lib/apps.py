@@ -1,10 +1,17 @@
 """Discover the platform's defaults and supported installer routes at runtime."""
 
+import http.client
 import json
+import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
+import sys
+import tarfile
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import app_catalog
@@ -30,6 +37,8 @@ from common import (
 
 LAUNCHERS = HOME / ".local/share/applications"
 LOCAL_DB = Path("/var/lib/pacman/local")
+SYNC_DB = Path("/var/lib/pacman/sync")
+AUR_RPC_MAX_BYTES = 65536
 APPLICATIONS = Path("/usr/share/applications")
 PACKAGES = {
     "chrome": "google-chrome",
@@ -827,6 +836,168 @@ def node_conflict(info):
     return None
 
 
+def _configured_sync_repos():
+    if shutil.which("pacman-conf"):
+        res = run(
+            "pacman-conf",
+            "--repo-list",
+            env={"LC_ALL": "C"},
+            check=False,
+            timeout=5,
+            return_result=True,
+        )
+        if res.returncode == 0:
+            repos = [
+                line.strip()
+                for line in (res.stdout or b"").decode("utf-8", errors="replace").splitlines()
+                if line.strip()
+            ]
+            if repos:
+                return tuple(dict.fromkeys(repos))
+    return ("core", "extra")
+
+
+def _sync_db_tarfile_ok(path, max_members=1000):
+    """Fallback archive check when bsdtar is unavailable."""
+    try:
+        with tarfile.open(path, mode="r:*") as tf:
+            for count, member in enumerate(tf, start=1):
+                if "/desc" in member.name:
+                    return True
+                if count >= max_members:
+                    return False
+    except (tarfile.TarError, EOFError, OSError):
+        return False
+    return False
+
+
+def _sync_db_archive_ok(path):
+    """Verify a pacman sync DB is a readable archive containing at least one package desc."""
+    if not shutil.which("bsdtar"):
+        return _sync_db_tarfile_ok(path)
+    res = run(
+        "bsdtar",
+        "-tf",
+        str(path),
+        env={"LC_ALL": "C"},
+        check=False,
+        timeout=5,
+        max_stdout=65536,
+        max_stderr=8192,
+        allow_truncation=True,
+        return_result=True,
+    )
+    if res.returncode != 0:
+        return False
+    return b"/desc" in (res.stdout or b"")
+
+
+def sync_db_findings(sync_dir=None, repos=None):
+    """Report missing, empty, corrupt, or unreadable pacman sync databases."""
+    root = Path(SYNC_DB if sync_dir is None else sync_dir)
+    if repos is not None:
+        db_names = tuple(f"{r}.db" for r in repos)
+    elif sync_dir is not None:
+        db_names = ("core.db", "extra.db")
+    else:
+        db_names = tuple(f"{r}.db" for r in _configured_sync_repos())
+    findings = []
+    for db in db_names:
+        path = root / db
+        problem = ""
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                problem = "is not a regular file"
+            elif st.st_size <= 0:
+                problem = "is empty"
+            elif not os.access(path, os.R_OK):
+                problem = "is not readable"
+            elif not _sync_db_archive_ok(path):
+                problem = "is corrupt or contains no readable package records"
+        except OSError:
+            problem = "is missing or unreadable"
+        if problem:
+            findings.append(
+                f"Pacman sync database {db} {problem}. Run omarchy-update to refresh package databases."
+            )
+    return findings
+
+
+_SYNC_NOT_FOUND_RE = r"error: package '{escaped}' was not found"
+
+
+def pacman_sync_lookup(pkg):
+    """Classify a pacman -Si lookup as found, not_found, or error."""
+    res = run(
+        "pacman",
+        "-Si",
+        "--",
+        pkg,
+        env={"LC_ALL": "C"},
+        check=False,
+        return_result=True,
+    )
+    stdout_text = (res.stdout or b"").decode("utf-8", errors="replace")
+    stderr_text = (res.stderr or b"").decode("utf-8", errors="replace")
+    err_text = (stderr_text or stdout_text).strip()
+    if res.returncode == 0 and stdout_text.strip():
+        return ("found", stdout_text)
+    pattern = _SYNC_NOT_FOUND_RE.format(escaped=re.escape(pkg))
+    if (
+        res.returncode != 0
+        and not stdout_text.strip()
+        and re.fullmatch(pattern, stderr_text.strip())
+        and not sync_db_findings()
+    ):
+        return ("not_found", err_text)
+    return ("error", err_text)
+
+
+def _sync_lookup_error(pkg, detail):
+    if sync_db_findings():
+        return (
+            f"Could not check enabled repositories for {pkg}. "
+            "Run omarchy-update to refresh package databases before installing."
+        )
+    suffix = f" ({detail})" if detail else ""
+    return (
+        f"Could not check enabled repositories for {pkg}{suffix}. "
+        "Refusing to guess whether this package is in the repositories."
+    )
+
+
+def aur_rpc_check(pkg, *, timeout=5, max_bytes=AUR_RPC_MAX_BYTES):
+    """Check the AUR RPC for a package name without blocking offline installs."""
+    encoded = urllib.parse.quote(pkg, safe="")
+    url = f"https://aur.archlinux.org/rpc/v5/info?arg[]={encoded}"
+    offline = {"state": "offline", "warning": f"Could not check the AUR for {pkg}; continuing."}
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            raw = response.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return {
+                "state": "offline",
+                "warning": f"AUR response for {pkg} exceeded size limit; continuing.",
+            }
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return offline
+        if data.get("type") == "error" or data.get("error"):
+            return offline
+        count = data.get("resultcount")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return offline
+    except (OSError, ValueError, http.client.HTTPException):
+        return offline
+    if count == 0:
+        return {
+            "state": "missing",
+            "warning": f"{pkg} was not found in the AUR; review the package name before continuing.",
+        }
+    return {"state": "found", "warning": ""}
+
+
 def command(row, action):
     if row.get("custom"):
         return custom.command(row, action)
@@ -862,10 +1033,27 @@ def command(row, action):
         pkgs = [name(pkg) for pkg in row["installer_packages"]]
         if shutil.which("omarchy-pkg-add-curated"):
             return ["omarchy-pkg-add-curated", *pkgs]
-        if run("pacman", "-Si", "--", pkgs[0], env={"LC_ALL": "C"}, check=False):
+        statuses = []
+        for pkg in pkgs:
+            status, detail = pacman_sync_lookup(pkg)
+            if status == "error":
+                raise ValueError(_sync_lookup_error(pkg, detail))
+            statuses.append(status)
+        if all(s == "found" for s in statuses):
             return ["omarchy", "pkg", "add", *pkgs]
-        return ["yay", "-Sa", "--", *pkgs]
-    if not row["aur"] and (info := run("pacman", "-Si", "--", key, env={"LC_ALL": "C"}, check=False)):
+        if all(s == "not_found" for s in statuses):
+            return ["yay", "-Sa", "--", *pkgs]
+        raise ValueError(
+            f"Curated package group {', '.join(pkgs)} spans mixed repository and AUR sources. "
+            "Pin explicit packages under apps.packages or apps.aur."
+        )
+    if row["aur"]:
+        return ["yay", "-Sa", "--", key]
+    status, detail = pacman_sync_lookup(key)
+    if status == "error":
+        raise ValueError(_sync_lookup_error(key, detail))
+    if status == "found":
+        info = detail
         if key == "bitwarden-cli" and (conflict := node_conflict(info)):
             if row["manual"] or not shutil.which("mise"):
                 raise InstallError(
@@ -891,6 +1079,13 @@ def apply(row, action, confirm):
         warning = " (also changes the default terminal)"
     if cmd[0] == "yay":
         warning = " (AUR: review the package build instructions)"
+        if action == "install":
+            sep = cmd.index("--") if "--" in cmd else 1
+            for pkg in cmd[sep + 1 :]:
+                check = aur_rpc_check(pkg)
+                if check.get("state") == "missing" and check.get("warning"):
+                    print(f"Warning: {check['warning']}", file=sys.stderr)
+                    warning += " " + check["warning"]
     if cmd[0] == "mise":
         warning = " (Arch's package conflicts with system Node.js. Install Bitwarden's standalone CLI?)"
     confirm(shlex.join(cmd) + warning)

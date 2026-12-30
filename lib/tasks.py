@@ -31,6 +31,178 @@ PACKAGE = re.compile(r"[a-z0-9][a-z0-9@._+-]{0,99}")
 SERVICE = re.compile(r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}\.service")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_FILES, MAX_FILE, MAX_TOTAL, MAX_PATH = 256, 512_000, 2_000_000, 1024
+MAX_RISKS = 50
+UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system")
+RISK_PATTERNS = (
+    (
+        "network-fetch",
+        re.compile(r"(?<![\w-])(?:curl|wget|urllib|requests)(?![\w-])|https?://|\bgit\s+clone\b"),
+    ),
+    (
+        "privilege-escalation",
+        re.compile(r"(?<![\w-])(?:sudo|doas|pkexec)(?![\w-])|(?<![\w-])su\s+"),
+    ),
+    (
+        "shell-eval",
+        re.compile(
+            r"(?<![\w-])eval\s|(?<![\w-])exec\s|\|\s*(?:sh|bash)\b|"
+            r"(?<![\w-])(?:sh|bash)\s+-c\b|(?<![\w-])source\s"
+        ),
+    ),
+    (
+        "env-hook",
+        re.compile(
+            r"\b(?:LD_PRELOAD|LD_LIBRARY_PATH|BASH_ENV|PROMPT_COMMAND|PYTHONPATH|"
+            r"GIT_SSH_COMMAND)\b|(?<!\w)ENV="
+        ),
+    ),
+    ("service-control", re.compile(r"\b(?:systemctl|journalctl)\b|\bservice\s")),
+)
+
+
+def scan_risks(files):
+    """Summarize high-risk script primitives without exposing script content."""
+    risks = []
+    for relative, (_mode, raw) in sorted(files.items()):
+        if relative in ("packages", "services") or b"\0" in raw:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        for line_number, raw_line in enumerate(text.splitlines(), 1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            for category, pattern in RISK_PATTERNS:
+                if pattern.search(raw_line):
+                    risks.append({"file": relative, "line": line_number, "category": category})
+    risks.sort(key=lambda item: (item["file"], item["line"], item["category"]))
+    return risks[:MAX_RISKS]
+
+
+def _exec_start_binary(value):
+    """Return only the executable path from an ExecStart= value, omitting arguments."""
+    cleaned = value.strip().lstrip("-@+!:")
+    if not cleaned:
+        return ""
+    if cleaned[0] in ('"', "'"):
+        quote = cleaned[0]
+        end = cleaned.find(quote, 1)
+        return cleaned[1:end] if end > 1 else ""
+    parts = cleaned.split(None, 1)
+    return parts[0] if parts else ""
+
+
+def _systemd_logical_lines(text):
+    """Join systemd backslash line continuations while skipping comments and blanks."""
+    logical = []
+    current = ""
+    continuing = False
+    for raw_line in text.splitlines():
+        if not continuing:
+            stripped = raw_line.lstrip()
+            if not stripped or stripped.startswith(("#", ";")):
+                continue
+            current = stripped
+        else:
+            if raw_line.lstrip().startswith(("#", ";")):
+                continue
+            current += " " + raw_line.strip()
+        if current.endswith("\\"):
+            # Count trailing backslashes; only an odd count continues the line.
+            bs = len(current) - len(current.rstrip("\\"))
+            if bs % 2 == 1:
+                current = current[:-1]
+                continuing = True
+                continue
+        logical.append(current)
+        current = ""
+        continuing = False
+    if current:
+        logical.append(current)
+    return logical
+
+
+def _read_unit(path):
+    """Return (status, bytes_or_none) without following symlinks or falling through."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return ("absent", None)
+    except OSError:
+        return ("unreadable", None)
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            target = os.readlink(path)
+        except OSError:
+            return ("symlink", None)
+        return ("masked" if target == "/dev/null" else "symlink", None)
+    if not stat.S_ISREG(st.st_mode):
+        return ("unreadable", None)
+    if st.st_size > MAX_FILE:
+        return ("too_large", None)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return ("symlink", None)
+        return ("unreadable", None)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return ("unreadable", None)
+        if info.st_size > MAX_FILE:
+            return ("too_large", None)
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_FILE - size + 1))
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_FILE:
+                return ("too_large", None)
+            chunks.append(chunk)
+        return ("present", b"".join(chunks))
+    except OSError:
+        return ("unreadable", None)
+    finally:
+        os.close(fd)
+
+
+def installed_service_units(services, unit_dirs=None):
+    """Report current on-disk unit files/executables for declared task services."""
+    dirs = UNIT_DIRS if unit_dirs is None else unit_dirs
+    units = []
+    for service in services:
+        require(
+            isinstance(service, str) and SERVICE.fullmatch(service),
+            f"Invalid service name: {service!r}",
+        )
+        found_path, exec_start, state = "", [], "absent"
+        for directory in dirs:
+            candidate = os.path.join(os.fspath(directory), service)
+            status, data = _read_unit(candidate)
+            if status == "absent":
+                continue
+            found_path = candidate
+            state = status
+            if status == "present" and data is not None:
+                text = data.decode("utf-8", errors="replace")
+                for line in _systemd_logical_lines(text):
+                    if line.startswith("ExecStart="):
+                        binary = _exec_start_binary(line[len("ExecStart=") :])
+                        if binary:
+                            exec_start.append(binary)
+            break
+        units.append(
+            {
+                "service": service,
+                "path": found_path,
+                "exec_start": exec_start,
+                "state": state,
+                "label": "current on-disk unit state",
+            }
+        )
+    return units
 
 
 def _optional(files, name, task, pattern):
@@ -133,12 +305,15 @@ def snapshot(task):
         digest.update(relative.encode("utf-8") + b"\0")
         digest.update(f"{stat.S_IMODE(mode):03o}\0{len(data)}\0".encode("ascii"))
         digest.update(data)
+    services = _optional(files, "services", task, SERVICE)
     return {
         "name": task,
         "dir": base,
         "install": base / "install",
         "packages": _optional(files, "packages", task, PACKAGE),
-        "services": _optional(files, "services", task, SERVICE),
+        "services": services,
+        "risks": scan_risks(files),
+        "service_units": installed_service_units(services),
         "digest": digest.hexdigest(),
         "files": sorted(files),
     }
@@ -217,6 +392,14 @@ def plan(names, installing=()):
             value += f" · missing packages: {', '.join(absent)}"
         if unhealthy:
             value += f" · unhealthy services: {', '.join(unhealthy)}"
+        if info["risks"]:
+            counts = {}
+            for risk in info["risks"]:
+                counts[risk["category"]] = counts.get(risk["category"], 0) + 1
+            summary = ", ".join(
+                f"{name} ({counts[name]})" for name, _pattern in RISK_PATTERNS if name in counts
+            )
+            value += f" · risk signals: {summary}"
         rows.append(
             {
                 "kind": "setup",
@@ -226,6 +409,8 @@ def plan(names, installing=()):
                 "install": str(info["install"]),
                 "packages": list(info["packages"]),
                 "services": list(info["services"]),
+                "risks": list(info["risks"]),
+                "service_units": list(info["service_units"]),
                 "missing": absent,
             }
         )

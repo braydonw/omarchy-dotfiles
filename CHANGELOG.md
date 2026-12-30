@@ -4,6 +4,28 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-30
+
+### Added
+
+- Pacman sync database checks covering configured pacman sync databases (falling back to `core.db` and `extra.db`) in `omasync doctor` and package lookup failures, advising `omarchy-update` when databases are missing, empty, corrupt, or unreadable.
+- Canonical `[plugins]` string syntax supporting optional `.git` and `@<40-hex-commit>` pins plus `[plugins].skip` overrides across shared, profile, and local layers, exact normalized `origin` matching, advisory pin drift reporting (`ahead`, `diverged`, `unavailable`) in `omasync plan` and `omasync doctor`, and explicit `--trust-plugins` confirmation for noninteractive plugin installs.
+- Isolated pre-activation staging for both pinned and unpinned plugin installs on the same filesystem under `~/.config/omarchy/` (scrubbed protocol-locked clone, effective origin/rewrite verification, exact commit OID checkout, full symlink-tree rejection, manifest and registry/destination collision checks, `omarchy plugin validate`, atomic `renameat2(RENAME_NOREPLACE)` publish, and post-publish activation with recovery guidance that preserves existing checkouts).
+- Advisory `[setup]` task risk summary in `snapshot()` and `plan()` scanning the exact hashed bytes for `network-fetch`, `privilege-escalation`, `shell-eval`, `env-hook`, and `service-control` without printing raw script lines, alongside on-disk `.service` unit `ExecStart` inspection labeled as current on-disk unit state.
+- Optional reviewed AUR RPC preflight (`https://aur.archlinux.org/rpc/v5/info`, 5 s timeout, `%2B`-encoded, offline-safe) during interactive terminal `yay -Sa` installs to warn before continuing when a package is absent from AUR.
+- Sync state indicators in `Repo.history()` (`sync: "synced" | "unpushed" | "unpulled"`) and `views/HistoryView.qml` distinguishing outgoing local checkpoints, fetched incoming remote checkpoints, and synced checkpoints in Git order, with `Dashboard.qml` offering **Compare with current** (diffing incoming commits forward from `HEAD`) and **Pull** for unpulled commits.
+
+### Changed
+
+- Updated both the curated-fallback and regular package lookup branches in `apps.command()` to classify `pacman -Si` (`LC_ALL=C`) exit status and stderr strictly, falling back to AUR only on an exact `"error: package '<pkg>' was not found"` match with empty stdout when configured sync databases are healthy and refusing ambiguous fallback on database or pacman errors.
+- Guarded `omasync apply --yes` against silently installing unsandboxed plugins unless `--trust-plugins` is explicitly supplied, and kept `plugin-drift` plan rows strictly advisory.
+- Documented optional `~/.gitignore` hygiene examples (`*.wants/`, editor swap/backup files, and Electron state directories) in `README.md` without silently hiding untracked files.
+
+### Fixed
+
+- Replaced buffered `git ls-files --others --exclude-standard --ignored -z` reading in **Files → Ignored** search (`Repo.ignored_page()`) with bounded streaming `_stream_ignored_matches()` so large ignored trees (> 8 MiB) no longer fail with `git output exceeded limit.`, keeping non-`.cache/` matches prioritized ahead of `.cache/` matches.
+- Added a stdlib `tarfile` fallback (`_sync_db_tarfile_ok()`) when `bsdtar` is unavailable so zero-filled or corrupt pacman sync databases still fail closed.
+
 ## [0.12.0] - 2026-12-30
 
 ### Added
@@ -227,7 +249,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/braydonw/omasync/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/braydonw/omasync/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/braydonw/omasync/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/braydonw/omasync/compare/v0.9.1...v0.10.0

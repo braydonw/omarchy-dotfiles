@@ -411,7 +411,7 @@ def checkout(repo, confirm):
         repo.replace_real_index_if_unchanged(priv_index, expected_sha256=orig_index_sha)
 
 
-def wizard(confirm, choose, recover=None):
+def wizard(confirm, choose, recover=None, *, trust_plugins=False):
     repo = Repo()
     if not repo.exists():
         action = choice(
@@ -497,4 +497,4 @@ def wizard(confirm, choose, recover=None):
     print(
         "Track config.toml and profiles through Files > Untracked. Review sensitive paths before syncing."
     )
-    return cfg.apply(which, confirm, choose, recover)
+    return cfg.apply(which, confirm, choose, recover, trust_plugins=trust_plugins)

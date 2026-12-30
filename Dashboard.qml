@@ -117,7 +117,7 @@ Item {
     if (pending) return pending.requiresVisibilityAck ? ["cancel","acknowledgePush"] : ["cancel","confirm"]
     if (detail || problem) return ["back"]
     if (!item) return list.actions
-    if (item.id) return ["back","compare","restore"]
+    if (item.id) return item.sync === "unpulled" ? ["back","compare","pull"] : ["back","compare","restore"]
     return ["back"].concat(tab===1 ? apps.appActions(item, scope) : files.fileActions(item))
   }
   readonly property string focusedAction: actions[actionFocus] || ""

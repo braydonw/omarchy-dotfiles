@@ -628,6 +628,66 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         self.assertTrue(hits[0]["folder"])
         self.assertEqual(hits[-1]["name"], ".cache/whole/thumb.png")
 
+    def test_ignored_search_streams_past_stdout_limit(self):
+        self.write(".gitignore", "/.cache/\n/.config/hit/\n")
+        self.write(".config/hit/target.conf", "ok\n")
+        self.py(
+            """
+import os
+import subprocess
+from unittest.mock import patch
+import repository
+
+class FakePipe:
+    def __init__(self, data):
+        self._r, self._w = os.pipe()
+        self._data = data
+        self.closed = False
+        import threading
+        def feed():
+            try:
+                view = memoryview(data)
+                for off in range(0, len(view), 65536):
+                    os.write(self._w, view[off:off + 65536])
+            except BrokenPipeError:
+                pass
+            finally:
+                os.close(self._w)
+        threading.Thread(target=feed, daemon=True).start()
+    def fileno(self):
+        return self._r
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            os.close(self._r)
+
+class FakeProc:
+    def __init__(self, data):
+        self.stdout = FakePipe(data)
+        self.stderr = FakePipe(b"")
+        self.pid = 999999
+    def poll(self):
+        return 0
+    def wait(self, timeout=None):
+        return 0
+
+noise = b".cache/junk/" + (b"x" * 100) + b".bin\\0"
+payload = noise * 90000 + b".config/hit/target.conf\\0"
+assert len(payload) > 9_000_000
+repo = repository.Repo()
+real_popen = subprocess.Popen
+def fake_popen(cmd, *args, **kwargs):
+    if "ls-files" in cmd:
+        return FakeProc(payload)
+    return real_popen(cmd, *args, **kwargs)
+
+with patch.object(subprocess, "Popen", side_effect=fake_popen):
+    res = repo.ignored_page("", query="target")
+assert [r["name"] for r in res["rows"]] == [".config/hit/target.conf"], res
+assert res["more"] is False, res
+"""
+        )
+
     def test_gitignore_tree_sorting_and_custom_comments(self):
         self.write(".config/tool/keep.toml", "k")
         self.write(".config/tool/skip.toml", "s")
@@ -792,7 +852,9 @@ for key,kind in {"nut":"system","xpadneo-dkms":"system","opencode":"tui","nodejs
         self.assertEqual(self.cli("fetch")["behind"], 1)
         self.write(".config/foo", "local edit")
         self.cli("--yes", "checkpoint-push", "--", "blocked", ".config/foo", fail=True)
-        self.assertEqual(self.cli("history")[0]["id"], self.initial)
+        hist = self.cli("history")
+        self.assertEqual(hist[0]["sync"], "unpulled")
+        self.assertEqual(next(h for h in hist if h["sync"] != "unpulled")["id"], self.initial)
         self.write(".config/foo", "one\n")
         self.cli("pull", "--yes")
         self.assertEqual((self.home / ".config/foo").read_text(), "remote")
@@ -1106,7 +1168,8 @@ assert c.profile() == "desktop"
     def test_curated_install_and_source_override(self):
         result = self.py("""
 import apps,json
-apps.run=lambda *args,**kw: 'pkg'
+from common import RunResult
+apps.run=lambda *args,**kw: RunResult(0, b'pkg\\n', b'') if kw.get('return_result') else 'pkg'
 row=dict(name="brave-origin-bin",route=["browser","brave-origin"],manual=False,aur=False)
 commands=[apps.command(row,"install")]
 row["manual"]=True
@@ -1139,9 +1202,12 @@ apps.launchers=lambda:set()
 provider="nodejs"
 installed=False
 calls=[]
+from common import RunResult
 def run(*args,**kw):
     global installed
-    if args[:2]==("pacman","-Si"):return "Depends On      : nodejs-lts-jod  argon2  semver\\nOptional Deps : None"
+    if args[:2]==("pacman","-Si"):
+        info="Depends On      : nodejs-lts-jod  argon2  semver\\nOptional Deps : None"
+        return RunResult(0, info.encode(), b"") if kw.get("return_result") else info
     if args[:2]==("pacman","-Qq"):return provider
     if args[0]=="pacman":return ""
     if args[:2]==("mise","which"):return "bitwarden" if installed else ""
@@ -1177,8 +1243,12 @@ apps.catalog=lambda:{}
 apps.defaults=lambda:set()
 apps.launchers=lambda:set()
 attempts=[]
+from common import RunResult
 def run(*args,**kw):
-    if args[0]=="pacman":return "package" if args[1]=="-Si" else ""
+    if args[0]=="pacman":
+        if args[1]=="-Si":
+            return RunResult(0, b"package\\n", b"") if kw.get("return_result") else "package"
+        return ""
     attempts.append(args[-1])
     if args[-1]=="one":raise ValueError("omarchy exited with 1")
 apps.run=run
@@ -2200,6 +2270,7 @@ assert rows2["beta"]["inherited_action"] == ""
     def test_curated_menu_install_and_overrides(self):
         self.py("""
 import apps
+from common import RunResult
 from types import SimpleNamespace
 row = {
     "name": "sample-pkg",
@@ -2209,8 +2280,23 @@ row = {
     "manual": False,
     "aur": False,
 }
+import io, tarfile
+db_dir = apps.HOME / "sync-db"
+db_dir.mkdir(exist_ok=True)
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    payload = b"%NAME%\\nsample\\n"
+    info = tarfile.TarInfo("sample-1.0-1/desc")
+    info.size = len(payload)
+    tf.addfile(info, io.BytesIO(payload))
+db_bytes = buf.getvalue()
+for db in ("core.db", "extra.db"):
+    (db_dir / db).write_bytes(db_bytes)
+apps.SYNC_DB = db_dir
 apps.shutil = SimpleNamespace(which=lambda exe: "/usr/bin/" + exe if exe == "omarchy-pkg-add-curated" else None)
-apps.run = lambda *args, **kw: "repo-info" if args[:2] == ("pacman", "-Si") else ""
+apps.run = lambda *args, **kw: (
+    RunResult(0, b"repo-info\\n", b"") if kw.get("return_result") else "repo-info"
+) if args[:2] == ("pacman", "-Si") else ""
 assert apps.command(row, "install") == ["omarchy-pkg-add-curated", "sample-pkg", "sample-extra"]
 
 # Fallback when helper is absent.
@@ -2218,12 +2304,18 @@ apps.shutil = SimpleNamespace(which=lambda exe: None)
 assert apps.command(row, "install") == ["omarchy", "pkg", "add", "sample-pkg", "sample-extra"]
 
 # Fallback to AUR when absent from sync repos (keeps all curated packages).
-apps.run = lambda *args, **kw: ""
+apps.run = lambda *args, **kw: (
+    RunResult(1, b"", f"error: package '{args[-1]}' was not found\\n".encode())
+    if kw.get("return_result")
+    else ""
+)
 assert apps.command(row, "install") == ["yay", "-Sa", "--", "sample-pkg", "sample-extra"]
 
 # Explicit apps.packages / apps.aur overrides take precedence over curated helper.
 apps.shutil = SimpleNamespace(which=lambda exe: "/usr/bin/" + exe)
-apps.run = lambda *args, **kw: "repo-info" if args[:2] == ("pacman", "-Si") else ""
+apps.run = lambda *args, **kw: (
+    RunResult(0, b"repo-info\\n", b"") if kw.get("return_result") else "repo-info"
+) if args[:2] == ("pacman", "-Si") else ""
 assert apps.command(dict(row, manual=True), "install") == ["omarchy", "pkg", "add", "sample-pkg"]
 assert apps.command(dict(row, aur=True), "install") == ["yay", "-Sa", "--", "sample-pkg"]
 
@@ -2883,7 +2975,7 @@ def fake_run(*args, **kw):
         return ""
     return orig_run(*args, **kw)
 s.run = fake_run
-cfg.apply = lambda which, confirm, choose, recover=None: events.append(("apply", which)) or {"profile": which, "applied": 0}
+cfg.apply = lambda which, confirm, choose, recover=None, **_kw: events.append(("apply", which)) or {"profile": which, "applied": 0}
 
 s.wizard(lambda msg: None, lambda items: items)
 assert events == [("remove-preinstalls", True), ("apply", "shared")], events
