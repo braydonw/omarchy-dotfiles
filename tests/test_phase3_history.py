@@ -276,9 +276,11 @@ class Phase3HistoryTests(unittest.TestCase):
             "history.unpushed",
             "history.unpulled",
             "history.local",
+            "history.detached",
             "history.unpushedShort",
             "history.unpulledShort",
             "history.localShort",
+            "history.detachedShort",
         ):
             self.assertIn(key, en)
             self.assertTrue(en[key])
@@ -293,12 +295,20 @@ class Phase3HistoryTests(unittest.TestCase):
         self.assertIn("row.panel.accent", history_qml)
         self.assertIn("row.panel.ink", history_qml)
         self.assertIn("isLocal", history_qml)
+        self.assertIn("isDetached", history_qml)
+        self.assertIn("showSyncLabel", history_qml)
         self.assertIn("history.unpushedShort", history_qml)
         self.assertIn("history.unpulledShort", history_qml)
         self.assertIn("history.localShort", history_qml)
+        self.assertIn("history.detachedShort", history_qml)
         self.assertIn("history.local", history_qml)
+        self.assertIn("history.detached", history_qml)
 
         dashboard_qml = (ROOT / "Dashboard.qml").read_text()
+        self.assertIn(
+            'if (item.id && item.sync === "detached") return ["back","compare"]',
+            dashboard_qml,
+        )
         self.assertIn(
             'if (item.id) return item.sync === "unpulled" ? ["back","compare","pull"] : ["back","compare","restore"]',
             dashboard_qml,
@@ -366,14 +376,92 @@ class Phase3HistoryTests(unittest.TestCase):
         remote_oid = self.cmd("git", "-C", other, "rev-parse", "HEAD").strip()
         self.cmd("git", "init", "--bare", "-b", "main", unborn)
         self.cmd("git", "--git-dir", unborn, "remote", "add", "origin", remote)
+        empty_rows = json.loads(
+            self.py(
+                f"import json; from repository import Repo; print(json.dumps(Repo({str(unborn)!r}).history()))"
+            )
+        )
+        self.assertEqual(empty_rows, [])
         self.cmd("git", "--git-dir", unborn, "fetch", "origin", "+refs/heads/*:refs/remotes/origin/*")
         self.cmd("git", "--git-dir", unborn, "config", "branch.main.remote", "origin")
         self.cmd("git", "--git-dir", unborn, "config", "branch.main.merge", "refs/heads/main")
+        unborn_rows = json.loads(
+            self.py(
+                f"import json; from repository import Repo; print(json.dumps(Repo({str(unborn)!r}).history()))"
+            )
+        )
+        self.assertEqual([(r["id"], r["sync"]) for r in unborn_rows], [(remote_oid, "unpulled")])
         diff_text = self.py(
             f"from repository import Repo; print(Repo({str(unborn)!r}).diff(None, {remote_oid!r}))"
         )
         self.assertIn("+hello", diff_text)
         self.assertNotIn("-hello", diff_text)
+
+    def test_detached_head_marks_commits_detached_and_reattaches_cleanly(self):
+        self.push_main()
+        # Detach at pushed commit: detached (not unpushed)
+        self.cmd("git", "--git-dir", self.repo, "update-ref", "--no-deref", "HEAD", self.initial)
+        rows = self.cli("history")
+        self.assertEqual([(r["id"], r["sync"]) for r in rows], [(self.initial, "detached")])
+
+        # Local commit while detached (ahead of origin/main): both detached
+        self.write(self.home, ".config/foo", "detached-two\n")
+        self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, "add", ".config/foo")
+        self.cmd(
+            "git",
+            "--git-dir",
+            self.repo,
+            "--work-tree",
+            self.home,
+            "commit",
+            "-m",
+            "Detached local commit",
+        )
+        local_oid = self.cmd("git", "--git-dir", self.repo, "rev-parse", "HEAD").strip()
+        rows = self.cli("history")
+        self.assertEqual(
+            [(r["id"], r["sync"]) for r in rows],
+            [(local_oid, "detached"), (self.initial, "detached")],
+        )
+
+        # File filter and limit=1 while detached
+        limited = json.loads(
+            self.py(
+                f"import json; from repository import Repo; "
+                f"print(json.dumps(Repo({str(self.repo)!r}).history('.config/foo', limit=1)))"
+            )
+        )
+        self.assertEqual([(r["id"], r["sync"]) for r in limited], [(local_oid, "detached")])
+
+        # Compare works on detached HEAD against older commit
+        diff_text = self.py(
+            f"from repository import Repo; print(Repo({str(self.repo)!r}).diff(None, {self.initial!r}))"
+        )
+        self.assertIn("-one", diff_text)
+        self.assertIn("+detached-two", diff_text)
+
+        # Restore rejects detached HEAD on an older, different commit
+        with self.assertRaisesRegex(Exception, "Switch to a branch first."):
+            self.cli("restore", "--dry-run", self.initial)
+
+        # Detached behind origin/main: no unpulled rows, HEAD commits still detached
+        peer_env = self.setup_peer()
+        self.peer_commit(peer_env, ".config/foo", "remote-two\n", "Remote commit")
+        self.fetch_origin()
+        self.cmd("git", "--git-dir", self.repo, "update-ref", "--no-deref", "HEAD", self.initial)
+        behind_rows = self.cli("history")
+        self.assertEqual([(r["id"], r["sync"]) for r in behind_rows], [(self.initial, "detached")])
+
+        # Reattaching to main restores normal incoming + synced classifications
+        self.cmd("git", "--git-dir", self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        reattached = self.cli("history")
+        self.assertEqual([r["sync"] for r in reattached], ["unpulled", "synced"])
+
+    def test_detached_head_without_origin_marks_commits_detached(self):
+        self.cmd("git", "--git-dir", self.repo, "remote", "remove", "origin")
+        self.cmd("git", "--git-dir", self.repo, "update-ref", "--no-deref", "HEAD", self.initial)
+        rows = self.cli("history")
+        self.assertEqual([(r["id"], r["sync"]) for r in rows], [(self.initial, "detached")])
 
 
 if __name__ == "__main__":

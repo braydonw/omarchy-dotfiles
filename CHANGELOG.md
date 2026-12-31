@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-31
+
+### Added
+
+- Distinguished detached `HEAD` in `Repo.history()` with `sync: "detached"` (regardless of `origin` configuration), a muted **Detached** label and tooltip in `views/HistoryView.qml`, and `["back", "compare"]` action routing in `Dashboard.qml` so **Restore** is hidden when no branch is checked out.
+
+### Changed
+
+- Qualified restore documentation and in-panel Help copy to note that restoring requires an attached branch.
+
 ## [0.14.0] - 2026-12-30
 
 ### Added
@@ -267,7 +277,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/braydonw/omasync/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/braydonw/omasync/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/braydonw/omasync/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/braydonw/omasync/compare/v0.11.0...v0.12.0

@@ -1475,9 +1475,16 @@ class Repo:
 
     def history(self, path=None, limit=80):
         head = self.head_oid()
+        sym = self.git("symbolic-ref", "-q", "HEAD", check=False, return_result=True, no_replace=True)
+        if sym.returncode not in (0, 1):
+            error = (sym.stderr or sym.stdout or b"").decode(errors="replace").strip()
+            raise ValueError(error[:1500] or f"git symbolic-ref exited with {sym.returncode}")
+        is_detached = bool(head) and sym.returncode == 1
         has_origin = bool(self.git("remote", "get-url", "origin", check=False, no_replace=True))
         upstream_oid = (
-            self.git("rev-parse", "--verify", "@{u}", check=False, no_replace=True) if has_origin else ""
+            self.git("rev-parse", "--verify", "@{u}", check=False, no_replace=True)
+            if has_origin and not is_detached
+            else ""
         )
         if not head and not upstream_oid:
             return []
@@ -1509,7 +1516,9 @@ class Repo:
                 *args,
                 no_replace=True,
             )
-            if upstream_oid:
+            if is_detached:
+                local = self._parse_history(raw, lambda _h: "detached")
+            elif upstream_oid:
                 unpushed_oids = set(
                     self.git("rev-list", f"{upstream_oid}..HEAD", no_replace=True).splitlines()
                 )

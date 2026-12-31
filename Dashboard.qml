@@ -119,6 +119,7 @@ Item {
     if (pending) return pending.requiresVisibilityAck ? ["cancel","acknowledgePush"] : ["cancel","confirm"]
     if (detail || problem) return ["back"]
     if (!item) return list.actions
+    if (item.id && item.sync === "detached") return ["back","compare"]
     if (item.id) return item.sync === "unpulled" ? ["back","compare","pull"] : ["back","compare","restore"]
     return ["back"].concat(tab===1 ? apps.appActions(item, scope) : files.fileActions(item))
   }
