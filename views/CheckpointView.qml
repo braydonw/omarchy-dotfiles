@@ -10,7 +10,8 @@ ColumnLayout {
   property var changes: []
   property var picked: []
   property string error: ""
-  property string startText: ""
+  property int edits: 0
+  property int startEdits: 0
   property int genRequestId: 0
   readonly property bool entering: message.activeFocus
   readonly property bool busy: generator.running || panel.busy
@@ -43,7 +44,7 @@ ColumnLayout {
   function generate() {
     if (!canSave) return
     error = ""
-    startText = message.text
+    startEdits = edits
     genRequestId = generator.activeId + 1
     const started = generator.start(
       [panel.host.executable, "--panel", "suggest", "--"].concat(picked),
@@ -71,7 +72,8 @@ ColumnLayout {
     expectedType: "string"
     onSucceeded: function(data, meta) {
       if (!review.visible || !meta || meta.reqId !== review.genRequestId) return
-      if (message.text === review.startText) message.text = data
+      // Keep anything typed, pasted, or cleared since the request.
+      if (review.edits === review.startEdits) message.text = data
     }
     onFailed: function(err) {
       if (!review.visible || !err || err.reqId !== review.genRequestId || err.outcome === "cancelled") return
@@ -118,6 +120,7 @@ ColumnLayout {
         anchors.margins: Style.space(6)
         executable: review.panel.host.executable
         strings: review.panel.strings
+        onTextEdited: review.edits += 1
         hint: generator.running ? review.panel.t("generating") : review.panel.t("commitHint")
         onActiveFocusChanged: if (activeFocus) review.panel.actionFocus = -1
         Keys.onPressed: event => {

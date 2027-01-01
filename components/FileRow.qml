@@ -5,9 +5,12 @@ import qs.Commons
 EntryRow {
   id: row
   property bool checkbox: false
+  property bool committed: false
+  readonly property bool protectedFile: committed && !!entry.protected
   highlightSelection: !checkbox
   function stateTip(code) {
     if (!code || code.length !== 2) return ""
+    if (committed) return panel.t("tip.checkpointFile").arg(panel.t("file."+code[0]))
     if (code.includes("U") || code === "AA" || code === "DD") return panel.t("tip.conflict")
     return code.split("").map((c,i) => "MADRCT".includes(c)
       ? panel.t(i ? "tip.unstaged" : "tip.stagedFile").arg(panel.t("file."+c)) : "").filter(Boolean).join("\n")
@@ -40,7 +43,8 @@ EntryRow {
     Layout.fillWidth: true
     text: row.panel.displayName(row.entry)
     elide: Text.ElideMiddle
-    tip: row.entry.original ? row.entry.original + " → " + text :
+    tip: row.protectedFile ? (truncated ? text + "\n" : "") + row.panel.t("tip.protectedFile") :
+         row.entry.original ? row.entry.original + " → " + text :
          (row.entry.name && text !== row.entry.name ? row.entry.name : truncated ? text : "")
   }
   TipLabel {
@@ -50,6 +54,7 @@ EntryRow {
     opacity: 0.72
     text: {
       if (row.entry.note) return row.entry.note
+      if (row.protectedFile) return row.panel.t("protected")
       if (!row.entry.folder) return row.entry.owner_only ? "0600" : ""
       if (row.entry.protected) return row.panel.t("protected")
       if (!row.entry.count) return ""
@@ -58,6 +63,7 @@ EntryRow {
       if (row.entry.partial) return row.panel.count("ignoredCount", row.entry.count)
       return ""
     }
-    tip: !row.entry.folder && row.entry.owner_only ? row.panel.t("tip.ownerOnly") : (truncated ? text : "")
+    tip: row.protectedFile ? row.panel.t("tip.protectedFile") :
+         !row.entry.folder && row.entry.owner_only ? row.panel.t("tip.ownerOnly") : (truncated ? text : "")
   }
 }

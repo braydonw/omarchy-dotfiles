@@ -10,6 +10,8 @@ EntryList {
   readonly property string active: panel.s.profile || "shared"
   readonly property var profiles: panel.info.profiles || [active]
   readonly property var intervals: ["off","30m","1h","4h"]
+  readonly property var defaultApps: panel.info.defaults || []
+  readonly property int unsavedDefaults: defaultApps.filter(r => ["changed","unsaved"].includes(r.state)).length
   readonly property string currentModel: panel.info.model || ""
   function intervalLabel() {
     const key=panel.info.checks || "30m"
@@ -33,24 +35,34 @@ EntryList {
       return Object.keys(panel.models).map(name => ({key:"chooseModel",name,title:panel.models[name],checked:name===currentModel}))
     if (group === "checks")
       return intervals.map(name=>({key:"interval",name,title:panel.t(name),checked:name===panel.info.sharedChecks}))
-    if (group === "editProfile")
-      return profiles.filter(p => p !== "shared").map(name => ({key:"edit",name,title:label(name)}))
-    const result = [
+    if (group === "settingsFiles")
+      return [{key:"edit",name:"shared",label:"shared",note:"config.toml"}].concat(
+        profiles.filter(p => p !== "shared").map(name => ({key:"edit",name,
+          title:panel.t("profileSettings").arg(label(name)),note:name+".toml"})),
+        [{key:"edit",name:"local",label:"local",note:"local.toml"}])
+    if (group === "defaultApps")
+      return defaultApps.map(r => ({
+        key:"default", name:r.name, title:panel.t("default."+r.name), row:r,
+        note:r.state==="unset" ? panel.t("default.unset") :
+             r.state==="unknown" ? panel.t("default.unknown") :
+             r.state==="unsaved" ? panel.t("default.unsaved").arg(r.current) :
+             r.state==="changed" ? panel.t("default.changed").arg(r.current).arg(r.saved) : r.current,
+        tip:r.state==="saved" ? panel.t("default.tip.saved").arg(panel.scopePath(r.scope)) :
+            r.state==="unsupported" ? panel.t("default.tip.unsupported").arg(r.current) : "",
+        fixed:!["changed","unsaved"].includes(r.state)
+      }))
+    return [
       {key:"profiles", label:"machineProfile", section:"configuration", note:label(active)},
-      {key:"edit", name:"shared", label:"shared", note:"config.toml"}
-    ]
-    if (active !== "shared")
-      result.push({key:"edit",name:active,title:panel.t("profileSettings").arg(label(active)),note:active+".toml"})
-    result.push(
-      {key:"edit",name:"local",label:"local",note:"local.toml"},
-      {key:"models",section:"checkpoints",note:panel.models[currentModel] ||
+      {key:"settingsFiles",note:panel.t("settingsFilesNote")},
+      {key:"defaultApps",note:!defaultApps.length ? "" : unsavedDefaults ?
+        panel.strings.tn("defaultsUnsaved",unsavedDefaults).arg(Commons.I18n.formatNumber(unsavedDefaults)) :
+        panel.t(defaultApps.some(r => r.state==="unknown") ? "default.unknown" :
+          defaultApps.every(r => r.state==="saved") ? "defaultsSaved" : "defaultsNone")},
+      {key:"models",section:"synchronization",note:panel.models[currentModel] ||
         (panel.info.defaultModel ? panel.t("defaultModel") : currentModel.replace(/^opencode\//,""))},
-      {key:"checks",section:"synchronization",note:intervalLabel()},
-      {key:"doctor",section:"maintenance"}, {key:"audit"}
-    )
-    if (profiles.some(p => p !== "shared")) result.push({key:"editProfile"})
-    result.push({key:"openSetup"})
-    return result
+      {key:"checks",note:intervalLabel()},
+      {key:"doctor",section:"maintenance"}, {key:"audit"}, {key:"openSetup"}
+    ]
   }
   header: Column {
     width: settings.width
@@ -63,7 +75,7 @@ EntryList {
       text: settings.group ? settings.panel.t(settings.group === "profiles" ? "machineProfile" : settings.group) : ""
     }
     Label {
-      visible: ["profiles","checks","models"].includes(settings.group)
+      visible: ["profiles","checks","models","defaultApps","settingsFiles"].includes(settings.group)
       width: parent.width
       wrapMode: Text.Wrap
       elide: Text.ElideNone
@@ -72,6 +84,8 @@ EntryList {
               settings.panel.t("help.checksOverride").arg(settings.intervalLabel()) :
               settings.panel.t("help.checks")) :
             settings.group==="models" ? settings.panel.t("help.models") :
+            settings.group==="settingsFiles" ? settings.panel.t("help.settingsFiles") :
+            settings.group==="defaultApps" ? settings.panel.t("help.defaultApps") :
             settings.active === "shared" ? settings.panel.t("sharedLayers") :
             settings.panel.t("layers").arg(settings.label(settings.active))
       opacity: 0.75
@@ -80,9 +94,9 @@ EntryList {
   }
   delegate: EntryRow {
     id: row
-    topPadding: heading && index > 0 ? Style.space(8) : 0
+    topPadding: heading && index > 0 ? Style.space(12) : 0
     headingHeight: 19
-    rowHeight: settings.group ? 29 : 24
+    rowHeight: 29
     heading: entry.section ? panel.t(entry.section) : ""
     onActivated: panel.openRow(entry)
     Label {
@@ -90,8 +104,9 @@ EntryList {
       color: row.panel.accent
       text: row.entry.checked ? "●" : "○"
     }
-    Label {
+    TipLabel {
       Layout.fillWidth: true
+      tip: ["edit","use"].includes(row.entry.key) ? row.panel.scopePath(row.entry.name) : truncated ? text : ""
       text: row.entry.title || row.panel.t(row.entry.label || row.entry.key)
     }
     Label {
@@ -104,14 +119,20 @@ EntryList {
     TipLabel {
       Layout.maximumWidth: settings.width * 0.48
       text: row.entry.note || ""
-      tip: row.entry.tip || (truncated ? text : "")
+      tip: row.entry.key==="edit" ? row.panel.scopePath(row.entry.name) : row.entry.tip || (truncated ? text : "")
       opacity: 0.7
     }
-    Label { visible: row.entry.checked === undefined; text: Commons.I18n.rightToLeft ? "‹" : "›"; opacity: 0.65 }
+    Label { visible: row.entry.checked === undefined && !row.entry.fixed; text: Commons.I18n.rightToLeft ? "‹" : "›"; opacity: 0.65 }
   }
   function activate(r) {
     switch (r.key) {
-    case "profiles": case "editProfile": case "checks": show(r.key); break
+    case "default":
+      if (!r.fixed) panel.setPending({args:["defaults","save",r.name,"--expect-review",r.row.review_token],
+        description:panel.t("saveDefault").arg(r.row.current).arg(r.title.toLowerCase())
+          .arg(panel.scopePath(r.row.scope || "shared")),
+        notes:r.row.saved ? [panel.t("useSavedDefault").arg(r.row.saved)] : []})
+      break
+    case "profiles": case "settingsFiles": case "checks": case "defaultApps": show(r.key); break
     case "edit": panel.ask("done",["edit",r.name]); break
     case "use":
       if (r.name === active) show("")

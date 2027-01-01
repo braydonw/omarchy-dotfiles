@@ -1,0 +1,30 @@
+version = 1
+
+# Settings for this machine only. Setup creates ~/.config/omasync/local.toml, and Git never tracks it.
+# Everything here overrides the shared and profile files.
+
+[machine]
+# The profile in ~/.config/omasync/profiles/ to apply, or "shared" for none.
+profile = "desktop"
+
+# [repository]
+# Only needed when the bare repository is not at ~/.dotfiles.
+# path = "~/.dotfiles"
+
+# [checkpoints]
+# Free OpenCode model for commit messages. Choose one in Settings.
+# model = "opencode/deepseek-v4.1-flash-free"
+
+# Any section from config.toml works here too.
+# [apps]
+# Leave a shared app alone on this machine.
+# ignore = ["obsidian"]
+
+# [defaults]
+# terminal = "ghostty"
+
+# [plugins]
+# skip = ["https://github.com/example/plugin"]
+
+# [themes]
+# skip = ["https://github.com/example/theme"]

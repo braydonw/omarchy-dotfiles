@@ -4,6 +4,68 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.16.0] - 2027-01-01
+
+### Added
+
+- **Extras** sits between **Apps** and **History**. Browse stock and custom shortcuts together in **Launchers → Web**, **TUI**, or **System**, or open **Plugins** and **Themes** for flat lists. Apps and Extras keep separate navigation and selection state.
+- `omasync list apps defaults|catalog|user|all` and `omasync list extras launchers|plugins|themes|all` split the inventory for scripts and the panel. The combined Extras view is CLI-only. `omasync apps` retains the full inventory and ranks plugins and themes alongside managed apps. JSON rows include `preference_actions` for each scope and launcher `launch_target` plus `launch_found` for TUI and System shortcuts.
+- Save stock shortcut names in `[launchers.omarchy]` with `install`, `remove`, or `ignore`. It replaces `[webapps]`, which is now an unknown section. Omasync restores individual shortcuts and rejects conflicting stock and custom names across layers. Stock desktop launchers such as the terminal, browser, and editor appear under **Extras → Launchers → System** with display names from their desktop files while staying searchable by filename.
+- Adopt unmanaged web and TUI shortcuts with **Keep installed**. Choose **Existing**, **Themed**, or **Default**, search built-in and user icon sets, and preview the result. The CLI accepts `--icon` and `--icon-name`. An icon choice updates a recognized installed shortcut immediately when its scope is in effect on this machine.
+- **Change icon** on saved web and TUI launchers, in the panel and through `apps remember --icon`, without clearing the preference.
+- Manage GitHub themes through `[themes].install` and `[themes].skip`, with optional commit pins. Installs never activate themes. Unpinned themes track the default branch with fast-forward pulls, and pinned themes use a detached checkout.
+- Use `omasync plugins` and `omasync themes` to list, adopt, keep, skip, forget, install, or remove items. Preview changes with `--dry-run`. The existing `apps` commands also accept `plugin:` and `theme:` targets.
+- `plan` and `doctor` report unmanaged Git installs and drift from pinned commits. Plans also warn about theme folder collisions. Extras identifies active themes, linked checkouts, unsupported remotes, and duplicate origins.
+- Launcher details show **Opens** and **Command found**, plus a note that removing a TUI or System shortcut does not uninstall the app. **Opens** omits URL credentials, query strings, fragments, and command arguments.
+- Open a checkpoint in **History** to browse the files it changed and view each file's diff. `omasync show HASH [FILE]` does the same in the terminal, with JSON output and Bash completion.
+- Optional `[setup].remove_preinstalls` offers interactive cleanup before first-time installation. `omasync setup --dry-run` reports eligibility and warns about affected custom shortcuts, icons, and packages.
+- **Settings → Default apps** and `omasync defaults` compare Omarchy's default browser, terminal, editor, dictation app, and agent with your settings and save a changed one in one step. A reminder appears once when a default changes on a machine. Set `[notifications].default_changes = false` to turn it off.
+- Search, commit message, and icon name boxes have a button that clears the text.
+- Preview a saved preference with `omasync apps remember NAME ACTION --dry-run`. Previews of custom launcher preferences and saved defaults return a review token, and `--expect-review` refuses the save if anything changed since.
+- `omasync plan` and **Preview changes** say that nothing has changed yet and how to apply the plan. The panel offers **Review and apply** right there.
+- `examples/local.toml` shows the settings that stay on one machine. Setup does not copy it.
+- For development, `scripts/live` runs the plugin, CLI, and skill from a chosen Git worktree and switches back. Pull requests now have version and title checks.
+- Transparent pixel-art Omasync wordmark (`docs/brand/omasync-wordmark.png` and `.svg`) in the Miasma palette for the README header.
+
+### Changed
+
+- Refreshed the README screenshots in the Miasma theme using sample data and added `extras.png`.
+- **Apps** keeps packages, including TUI programs. Agent and system shortcuts show friendly names and remain searchable by filename. **Fonts** becomes **Appearance** under **Apps → System**, holding fonts, cursors, icon packs, GTK themes, and theme media installed as packages. Updated badges, scope tooltips, and Help explain AUR packages, stock and unmanaged shortcuts, file permissions, and checkpoint sync status.
+- Apps and Extras lists omit unmanageable native shortcuts created by other apps or Steam, including hidden protocol handlers; `omasync apps` keeps them for scripts. Rows currently provided by mise end in `(mise)` without changing package names, saved preferences, or search by the plain name.
+- The **Omarchy** filter under Apps is now **Defaults**, matching `omasync list apps defaults`.
+- App names now come from Omarchy's menu, then the app's own desktop file, then the package name, instead of a list built into Omasync, so they follow Omarchy's renames. When two apps share a name, the one from Arch's repositories ends in `(pacman)`. Installers that are missing from Omarchy's menu and only run as a step of other installers, such as the 32-bit graphics drivers, are no longer listed.
+- First setup offers to remove Omarchy's preinstalled apps only when `[setup].remove_preinstalls = true`. It used to ask whenever they had not been removed yet.
+- Unknown sections in `local.toml` now fail validation, as they already did in shared and profile files.
+- `examples/config.toml` explains setup tasks and lists every `[defaults]` key.
+- New config sections follow one documented order, and launcher edits stay in place instead of moving to the end of the file. Omasync never reorders existing sections. New `[defaults]` keys are added in alphabetical order.
+- **Settings files** in Settings replaces the separate entries for the shared, profile, and local files, and **Checkpoints and sync** groups the commit message model with remote checks.
+- `omasync apps remember` resolves names the same way as `apps install` and saves the real package name. It refuses names that match more than one item, names that several packages provide, and names it cannot find, unless you save them with `aur`.
+- `omasync apps unmanaged` lists only launchers that Omasync can manage.
+- The README no longer covers migrating from the `dotfiles` plugin (`v0.9.x` and earlier).
+- **Clear preference** replaces the saved action in place, using its icon and a warning color. Scope selectors show filenames on hover, and Settings tooltips show full paths.
+- Plugin and theme installs verify origins, commits, and staged trees before publishing without overwriting existing folders. Noninteractive plugin installs require both `--yes` and `--trust-plugins`, including direct installs.
+- Removal rechecks identity and local Git state after confirmation, protects active themes, linked checkouts, and unpublished work, and leaves saved preferences intact. Unsupported or ambiguous Git origins stay out of reports and previews.
+- Stock launcher, plugin, and theme preference edits back up files and preserve surrounding TOML. Stock launcher, plugin, and theme writes reject rendered files of 512,000 bytes or more. Plugin and theme previews validate merged layers and preserve same-scope pins. Bulk plugin and theme edits roll back on write failure.
+- Bash completion now covers inventory views, launcher types, and plugin and theme commands. The panel supports bounded inventory responses and read-only setup previews. Live plugin and theme adoption, installation, and removal require a terminal.
+
+### Fixed
+
+- Fixed checkpoint-and-push confirmations and inherited preference notes on Qt versions that require chained string substitutions.
+- `omasync diff` and `omasync compare` now leave out protected files when given a folder path, and protected files whose names hold line breaks or invalid characters no longer slip past the filter.
+- **Ignored** now shows the matching rule for file names that are not valid UTF-8, and ignoring a folder refuses tracked files whose names cannot be written as ignore rules.
+- Changing a setting keeps the comment beside its value and the file's line endings.
+- `omasync plan` no longer lists a default editor or agent as pending forever when Omarchy reports it under another accepted name, such as `zeditor` for `zed`.
+- Installing an Omarchy default listed by a name that another package provides, such as `nvim` from `neovim`, now uses the Arch package instead of the AUR.
+- Saved choices for a default and the package that provides it, such as `nvim` and `neovim`, now count as one. The latest settings layer wins, and `omasync plan` refuses different choices in the same file.
+- Launcher changes no longer fail when `update-desktop-database` is missing.
+- Leaving an item while a preview is loading no longer brings its confirmation back.
+- `apps install` and `apps remove` resolve a name that another package provides, and a package with exactly the typed name wins over a shortcut or a looser search match.
+- `apps install` and `apps remove` no longer pick a shortcut that Omasync cannot manage over a package with the same name.
+- Bash completion now offers `timer`, `timer status`, and `timer enable`.
+- CLI commands match the app name shown in the panel first and refuse names that match more than one item.
+- Clearing a launcher, changing its icon, or uninstalling it no longer leaves unused PNGs behind. Omasync backs them up, lists them in previews, keeps any still in use, removes the saved icons folder when it ends up empty, and refuses to replace an installed icon that another launcher uses.
+- Launcher creation now directs users to **Keep installed** when a shortcut already exists.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added
@@ -277,7 +339,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/braydonw/omasync/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/braydonw/omasync/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/braydonw/omasync/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/braydonw/omasync/compare/v0.12.0...v0.13.0

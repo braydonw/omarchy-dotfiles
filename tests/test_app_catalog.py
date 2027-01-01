@@ -195,9 +195,9 @@ class AppCatalogTest(unittest.TestCase):
             self.assertEqual(entries["bitwarden"]["installer_kind"], "curated")
             self.assertIn("Bitwarden CLI", entries["bitwarden"]["note"])
 
-            # Cursor label override and alias hygiene
-            self.assertEqual(entries["cursor-bin"]["display_name"], "Cursor")
-            self.assertNotIn("grok build", entries["cursor-bin"]["search_aliases"])
+            # Menu labels are used as they are, and the package name stays searchable
+            self.assertEqual(entries["cursor-bin"]["display_name"], "Grok Build")
+            self.assertIn("cursor-bin", entries["cursor-bin"]["search_aliases"])
 
             # Curated and omarchy forms (including unquoted wrapper for omarchy-pkg-add-curated)
             self.assertEqual(entries["vim"]["installer_packages"], ["vim"])
@@ -307,7 +307,7 @@ class AppCatalogTest(unittest.TestCase):
             self.assertEqual(cat["claude-code"]["route"], ["ai", "cli", "claude"])
             self.assertEqual(cat["claude-code"]["op_category"], "AI CLI")
 
-            self.assertEqual(cat["dev-ruby"]["display_name"], "Ruby on Rails")
+            self.assertEqual(cat["dev-ruby"]["display_name"], "ruby")
             self.assertEqual(cat["dev-ruby"]["category_path"], ["development"])
 
             # Menu-only curated entries keep op_category empty and route empty
@@ -315,8 +315,53 @@ class AppCatalogTest(unittest.TestCase):
             self.assertEqual(cat["slack-desktop"]["op_category"], "")
             self.assertEqual(cat["slack-desktop"]["route"], [])
             self.assertEqual(cat["slack-desktop"]["installer_packages"], ["slack-desktop"])
-            self.assertEqual(cat["cursor-bin"]["display_name"], "Cursor")
+            self.assertEqual(cat["cursor-bin"]["display_name"], "Grok Build")
             self.assertEqual(cat["cursor-bin"]["category_path"], ["editor"])
+
+    def test_names_come_from_the_menu_desktop_files_or_the_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            om, apps_dir = Path(temp), Path(temp) / "apps"
+            menu = om / "default/omarchy/omarchy-menu.jsonc"
+            menu.parent.mkdir(parents=True)
+            menu.write_text(
+                json.dumps(
+                    {
+                        "install.development.node": {"label": "Node.js", "action": "x"},
+                        "install.service.vault": {"label": "Vault", "action": "x"},
+                        "setup.default.editor.demo": {"label": "Demo Editor", "action": "x"},
+                        "setup.default.editor": {"label": "Editor"},
+                        "remove.service.jq": {"label": "Wrong", "action": "x"},
+                    }
+                )
+            )
+            known = app_catalog.menu_labels(om)
+            apps_dir.mkdir()
+            for entry in ("Suite", "Suite Writer", "Suite Calc"):
+                (apps_dir / f"{entry}.desktop").write_text(f"[Desktop Entry]\nName={entry}\n")
+            files = om / "db/suite-pkg-1/files"
+            files.parent.mkdir(parents=True)
+            files.write_text(
+                "".join(f"usr/share/applications/{p.name}\n" for p in sorted(apps_dir.iterdir()))
+            )
+
+            def label(key, **kw):
+                _, display, aliases = app_catalog.classify_package(
+                    key, known=known, local_db=om / "db", applications_dir=apps_dir, **kw
+                )
+                self.assertIn(key, aliases)
+                return display
+
+            self.assertEqual(label("nodejs"), "Node.js")
+            self.assertEqual(label("vault-cli", app_type="cli"), "Vault CLI")
+            self.assertEqual(label("demo-bin", app_type="native"), "Demo Editor")
+            self.assertEqual(label("suite-pkg", version="1"), "Suite")
+            self.assertEqual(label("some-app-bin", app_type="native"), "Some App")
+            # Commands and system packages keep the exact package name.
+            for key, kind in (("jq", "cli"), ("docker-compose", "cli"), ("mytui-bin", "tui")):
+                self.assertEqual(label(key, app_type=kind), key)
+            for key in ("noto-fonts", "bluez", "qt6-base", "foo-firmware-dkms", "lib32-foo-bin"):
+                self.assertEqual(label(key), key)
+            self.assertEqual(app_catalog.menu_labels(om / "missing"), {})
 
     def test_classify_package_curated_desktop_and_fallbacks(self):
         # Bundled desktop apps and LibreOffice not misclassified as library
@@ -328,16 +373,19 @@ class AppCatalogTest(unittest.TestCase):
         self.assertEqual(app_catalog.classify_package("clang")[0], ["development"])
         self.assertEqual(app_catalog.classify_package("efibootmgr")[0], ["system", "core"])
         self.assertEqual(app_catalog.classify_package("gst-plugin-pipewire")[0], ["system", "libraries"])
-        self.assertEqual(app_catalog.classify_package("ollama-cuda")[:2], (["ai", "cli"], "Ollama"))
+        self.assertEqual(app_catalog.classify_package("ollama-cuda")[0], ["ai", "cli"])
 
-        # Fonts, libraries, and system core
+        # Appearance, libraries, and system core
         self.assertEqual(
-            app_catalog.classify_package("ttf-jetbrains-mono-nerd-basic")[0], ["system", "fonts"]
+            app_catalog.classify_package("ttf-jetbrains-mono-nerd-basic")[0], ["system", "appearance"]
         )
         self.assertEqual(app_catalog.classify_package("qt6-base")[0], ["system", "libraries"])
         self.assertEqual(app_catalog.classify_package("hyprland")[0], ["system", "core"])
         self.assertEqual(app_catalog.classify_package("libfoo-extra")[0], ["system", "libraries"])
-        self.assertEqual(app_catalog.classify_package("otf-custom-mono")[0], ["system", "fonts"])
+        self.assertEqual(app_catalog.classify_package("otf-custom-mono")[0], ["system", "appearance"])
+        self.assertEqual(app_catalog.classify_package("arc-gtk-theme")[0], ["system", "appearance"])
+        self.assertEqual(app_catalog.classify_package("gnome-themes-extra")[0], ["system", "appearance"])
+        self.assertEqual(app_catalog.classify_package("adwaita-cursors")[0], ["system", "appearance"])
 
         # Unknown fallback
         self.assertEqual(app_catalog.classify_package("mysterypkg")[0], ["other"])
@@ -398,7 +446,7 @@ class AppCatalogTest(unittest.TestCase):
                 app_catalog.classify_package(
                     "termapp", version="1.0", local_db=local_db, applications_dir=apps_dir
                 )[:2],
-                (["tui"], "Term Tool"),
+                (["tui"], "termapp"),
             )
             self.assertEqual(
                 app_catalog.classify_package(
@@ -410,31 +458,43 @@ class AppCatalogTest(unittest.TestCase):
     def test_classify_launcher(self):
         self.assertEqual(
             app_catalog.classify_launcher("omarchy-browser", stock=True, app_type="native")[0],
-            ["system", "launchers"],
+            ["launchers", "system"],
         )
         self.assertEqual(
             app_catalog.classify_launcher("foot", stock=True, app_type="native")[0],
-            ["system", "launchers"],
+            ["launchers", "system"],
         )
         self.assertEqual(
             app_catalog.classify_launcher("Basecamp", stock=True, app_type="web")[0],
-            ["web", "builtin"],
+            ["launchers", "web"],
         )
         self.assertEqual(
             app_catalog.classify_launcher("My App", stock=False, app_type="web", custom=True)[0],
-            ["web", "custom"],
+            ["launchers", "web"],
         )
         self.assertEqual(
             app_catalog.classify_launcher("Lazygit", stock=False, app_type="tui")[0],
-            ["tui"],
+            ["launchers", "tui"],
         )
         self.assertEqual(
             app_catalog.classify_launcher("Custom Tool", stock=False, app_type="native")[0],
             ["desktop"],
         )
+        self.assertEqual(
+            app_catalog.classify_launcher("omarchy-agent", stock=True, app_type="tui")[:2],
+            (["launchers", "tui"], "Agent"),
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             apps_dir = Path(tmp)
+            agent = apps_dir / "omarchy-agent-example.desktop"
+            agent.write_text("[Desktop Entry]\nName=Example CLI\nExec=omarchy-agent --agent example\n")
+            path, display, aliases = app_catalog.classify_launcher(
+                agent.stem, stock=False, app_type="tui", desktop_path=agent
+            )
+            self.assertEqual(path, ["launchers", "tui"])
+            self.assertEqual(display, "Example CLI")
+            self.assertIn(agent.stem, aliases)
             steam_game = apps_dir / "Sample Game.desktop"
             steam_game.write_text(
                 "[Desktop Entry]\nName=Sample Game\nExec=steam steam://rungameid/12345\nCategories=Game;\n",
@@ -480,8 +540,23 @@ class AppCatalogTest(unittest.TestCase):
                     app_type="native",
                     desktop_path=hidden_handler,
                 )[0],
-                ["system", "launchers"],
+                ["desktop"],
             )
+            invented_stock = apps_dir / "sample-native.desktop"
+            invented_stock.write_text(
+                "[Desktop Entry]\nName=Sample Native\nExec=sample-native %U\n",
+                encoding="utf-8",
+            )
+            path, display, aliases = app_catalog.classify_launcher(
+                "sample-native",
+                stock=True,
+                app_type="native",
+                desktop_path=invented_stock,
+            )
+            self.assertEqual(path, ["launchers", "system"])
+            self.assertEqual(display, "Sample Native")
+            self.assertIn("sample-native", aliases)
+            self.assertIn("sample native", aliases)
             self.assertEqual(
                 app_catalog.classify_launcher(
                     "sample-ai",
@@ -492,12 +567,12 @@ class AppCatalogTest(unittest.TestCase):
                 )[0],
                 ["ai", "desktop"],
             )
-            # Stock web launchers stay under Web Apps / Built-in even with Categories=Game;
+            # Stock web launchers stay under Launchers / Web even with Categories=Game;
             self.assertEqual(
                 app_catalog.classify_launcher(
                     "Game Vibes", stock=True, app_type="web", desktop_path=stock_game_web
                 )[0],
-                ["web", "builtin"],
+                ["launchers", "web"],
             )
 
     def test_eval_when_rejects_non_string_falsy_values(self):

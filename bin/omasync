@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import apps
 import configuration as cfg
+import extras
 import launchers
 import notifications
 import setup
@@ -34,6 +35,7 @@ from common import (
     load,
     lock,
     non_cancellable,
+    printable,
     profile,
     require,
     reset_sigterm_handler,
@@ -48,14 +50,22 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   status | files [changed|tracked|ignored|untracked] [folder]
   diff [file] | add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard FILE ...
   checkpoint [message] [--staged] | history [file] | compare HASH [file]
+  show HASH [file] (files a checkpoint changed, or one file's diff)
   checkpoint-files -- MESSAGE FILE ... | suggest -- FILE ... (online)
   checkpoint-push -- MESSAGE FILE ... | models | settings model ID
   restore HASH [file ...] | fetch | pull | push | sync [message]
   setup | doctor [--permissions] | validate | plan [profile] | apply
   profile [list|use NAME]
   apps [defaults|catalog|user|all|unmanaged]
-  apps install|remove NAME | apps remember NAME install|remove|ignore|forget [SCOPE]
+  list apps [defaults|catalog|user|all] | list extras [launchers|plugins|themes|all]
+  apps install|remove NAME | apps remember NAME install|remove|ignore|skip|forget [SCOPE]
+  apps remember launcher:NAME install [SCOPE] [--icon existing|theme|default] [--icon-name NAME]
   apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
+  themes [list|all|unmanaged] | themes adopt [SCOPE]
+  themes keep|skip|forget TARGET [SCOPE] | themes install|remove TARGET
+  plugins [list|all|unmanaged] | plugins adopt [SCOPE]
+  plugins keep|skip|forget TARGET [SCOPE] | plugins install|remove TARGET
+  defaults [save browser|terminal|editor|dictation|agent|all [SCOPE]]
   settings [checks off|30m|1h|4h] | timer [status|enable] | audit [save] | edit FILE
 Options: --json, --panel, --dry-run, --yes (review before using), --staged,
   --expect-review TOKEN, --allow-secrets, --allow-binary,
@@ -72,6 +82,7 @@ READ = {
     "diff",
     "history",
     "compare",
+    "show",
     "plan",
     "validate",
     "doctor",
@@ -96,13 +107,29 @@ PREVIEWABLE_MUTATIONS = {
     "ignore",
     "unignore",
 }
-TRUNCATE_PANEL_OPS = {"diff", "compare", "suggest", "history", "apps", "doctor", "audit"}
+TRUNCATE_PANEL_OPS = {
+    "diff",
+    "compare",
+    "show",
+    "suggest",
+    "history",
+    "apps",
+    "list",
+    "themes",
+    "plugins",
+    "doctor",
+    "audit",
+}
 PANEL_BUDGETS = {
     "suggest": 64 * 1024,
     "diff": 256 * 1024,
     "compare": 256 * 1024,
+    "show": 256 * 1024,
     "history": 256 * 1024,
     "apps": 1024 * 1024,
+    "list": 1024 * 1024,
+    "themes": 512 * 1024,
+    "plugins": 512 * 1024,
     "doctor": 256 * 1024,
     "audit": 256 * 1024,
     "plan": 512 * 1024,
@@ -459,6 +486,230 @@ def read_clipboard(primary=False, max_bytes=2048, max_chars=200):
     return {"text": text}
 
 
+def _enforce_plugin_trust(o):
+    if o.yes and not getattr(o, "trust_plugins", False):
+        raise ValueError(
+            "Review unsandboxed plugin installs in the terminal without --yes, "
+            "or pass --trust-plugins after review."
+        )
+
+
+def _strip_extra_target_suffix(target):
+    if not isinstance(target, str) or "#" not in target:
+        return target
+    if target.startswith("plugin:"):
+        regex = extras.PLUGIN_ID_RE
+    elif target.startswith("theme:"):
+        regex = extras.THEME_SLUG_RE
+    else:
+        return target
+    base, folder = target.rsplit("#", 1)
+    if base and folder and ".." not in folder and regex.fullmatch(folder) is not None:
+        return base
+    return target
+
+
+def _parse_extra_target(kind, value):
+    parser = extras.parse_plugin_spec if kind == "plugin" else extras.parse_theme_spec
+    help_text = extras.PLUGIN_SPEC_HELP if kind == "plugin" else extras.THEME_SPEC_HELP
+    try:
+        return parser(value)
+    except (ValueError, TypeError):
+        raise ValueError(help_text) from None
+
+
+def _looks_like_extra_url(value):
+    return "://" in value or value.lower().startswith(("https:", "git@"))
+
+
+def _configured_extra_raw(
+    conf, section, parser, canonical, *, groups=("install", "skip"), pinned_only=False
+):
+    table = conf.get(section, {}) if isinstance(conf, dict) else {}
+    if not isinstance(table, dict):
+        return ""
+    for group in groups:
+        for raw in table.get(group, []):
+            if not isinstance(raw, str):
+                continue
+            try:
+                spec = parser(raw)
+            except (ValueError, TypeError):
+                continue
+            if spec["canonical"] == canonical and (not pinned_only or spec["pin"]):
+                return raw
+    return ""
+
+
+def _configured_theme_slug_raw(conf, parser, slug, *, verb):
+    table = conf.get("themes", {}) if isinstance(conf, dict) else {}
+    if not isinstance(table, dict):
+        return ""
+    matches = {}
+    for group in ("install", "skip"):
+        for raw in table.get(group, []):
+            if not isinstance(raw, str):
+                continue
+            try:
+                spec = parser(raw)
+            except (ValueError, TypeError):
+                continue
+            if spec.get("slug") == slug:
+                matches.setdefault(spec["canonical"], raw)
+    if len(matches) > 1:
+        raise ValueError(
+            f"Multiple configured themes use folder name {clean(slug)}; "
+            f"{verb} by GitHub HTTPS URL instead."
+        )
+    return next(iter(matches.values()), "")
+
+
+def _safe_extra_target_label(kind, value):
+    pattern = extras.PLUGIN_ID_RE if kind == "plugin" else extras.THEME_SLUG_RE
+    if isinstance(value, str) and pattern.fullmatch(value) is not None and ".." not in value:
+        return clean(value)
+    return "the requested target"
+
+
+def _resolve_extra_spec(kind, raw_target, conf, snap):
+    section = "plugins" if kind == "plugin" else "themes"
+    parser = extras.parse_plugin_spec if kind == "plugin" else extras.parse_theme_spec
+    value = cfg._strip_extra_key(section, _strip_extra_target_suffix(raw_target))
+    canonical = extras.normalize_github_origin(value)
+    if canonical:
+        configured = _configured_extra_raw(conf, section, parser, canonical, groups=("install", "skip"))
+        return configured or extras.normalize_github_https_url(value) or canonical
+    if _looks_like_extra_url(value):
+        spec = _parse_extra_target(kind, value)
+        if spec["pin"]:
+            return spec["raw"]
+        configured = _configured_extra_raw(
+            conf, section, parser, spec["canonical"], groups=("install", "skip")
+        )
+        return configured or spec["https_url"]
+    entries = snap.get("plugins" if kind == "plugin" else "themes", [])
+    folder_key = "id" if kind == "plugin" else "slug"
+    entry = next((item for item in entries if item.get(folder_key) == value), None)
+    if entry is not None:
+        if not entry.get("supported") or not entry.get("canonical"):
+            raise ValueError(
+                f"Cannot install {kind} {clean(value)}: its origin is not a supported GitHub HTTPS URL."
+            )
+        configured = _configured_extra_raw(
+            conf, section, parser, entry["canonical"], groups=("install", "skip"), pinned_only=True
+        )
+        return configured or entry.get("https_url") or entry["canonical"]
+    if kind == "theme":
+        configured = _configured_theme_slug_raw(conf, parser, value, verb="install")
+        if configured:
+            return configured
+    raise ValueError(
+        f"No installed or configured {kind} matches {_safe_extra_target_label(kind, value)}. "
+        "Use a GitHub HTTPS URL."
+    )
+
+
+def _resolve_extra_remember_target(kind, raw_target, snap):
+    section = "plugins" if kind == "plugin" else "themes"
+    parser = extras.parse_plugin_spec if kind == "plugin" else extras.parse_theme_spec
+    value = cfg._strip_extra_key(section, _strip_extra_target_suffix(raw_target))
+    canonical = extras.normalize_github_origin(value)
+    if canonical:
+        return extras.normalize_github_https_url(value) or canonical
+    if _looks_like_extra_url(value):
+        spec = _parse_extra_target(kind, value)
+        return spec["raw"] if spec["pin"] else spec["https_url"]
+    entries = snap.get("plugins" if kind == "plugin" else "themes", [])
+    folder_key = "id" if kind == "plugin" else "slug"
+    entry = next((item for item in entries if item.get(folder_key) == value), None)
+    if entry is not None:
+        if not entry.get("supported") or not entry.get("canonical"):
+            raise ValueError(
+                f"Cannot remember {kind} {clean(value)}: its origin is not a supported GitHub HTTPS URL."
+            )
+        return entry.get("https_url") or entry["canonical"]
+    if kind == "theme":
+        configured = _configured_theme_slug_raw(cfg.config(), parser, value, verb="use")
+        if configured:
+            spec = _parse_extra_target(kind, cfg._strip_extra_key("themes", configured))
+            return spec["https_url"]
+    raise ValueError(f"No installed {kind} matches {_safe_extra_target_label(kind, value)}.")
+
+
+def _named_extra_results(results, assignments):
+    named = []
+    for result, assignment in zip(results, assignments):
+        if isinstance(result, dict) and assignment:
+            result = {**result, "name": assignment[0]}
+        named.append(result)
+    return named
+
+
+def _preview_extra_remove(kind, target, conf, snap):
+    preview = extras.preview_remove(kind, target, cfg=conf, snapshot=snap)
+    entry = preview.get("entry")
+    if isinstance(entry, dict) and "path" in entry:
+        entry["path"] = str(entry["path"])
+    return preview
+
+
+def _preview_extra_install(kind, spec_str, conf, snap):
+    spec = _parse_extra_target(kind, spec_str)
+    warnings = []
+    notes = []
+    if kind == "plugin":
+        matches = [
+            entry for entry in snap.get("plugins", []) if entry.get("canonical") == spec["canonical"]
+        ]
+        if matches:
+            folders = ", ".join(sorted(entry["id"] for entry in matches if entry.get("id")))
+            warnings.append(
+                f"Plugin {spec['https_url']} is already installed"
+                + (f" ({folders})" if folders else "")
+                + "."
+            )
+        return {
+            "action": "plugin-install",
+            "name": spec["raw"],
+            "url": spec["https_url"],
+            "pin": spec["pin"],
+            "installed": bool(matches),
+            "warnings": warnings,
+            "notes": notes,
+        }
+    slug = spec["slug"]
+    target = HOME / ".config/omarchy/themes" / slug
+    destination_exists = cfg._path_exists(target)
+    matches = [entry for entry in snap.get("themes", []) if entry.get("canonical") == spec["canonical"]]
+    overlay = extras.is_bundled_theme(slug)
+    if destination_exists:
+        warnings.append(
+            f"Theme destination ~/.config/omarchy/themes/{slug} already exists; "
+            f"remove or move it before installing {spec['https_url']}."
+        )
+    if matches:
+        slugs = ", ".join(sorted(entry["slug"] for entry in matches if entry.get("slug")))
+        warnings.append(
+            f"Theme {spec['https_url']} is already installed" + (f" as {slugs}" if slugs else "") + "."
+        )
+    if overlay:
+        warnings.append(
+            f"'{slug}' matches a bundled Omarchy theme and will overlay it if activated later."
+        )
+    return {
+        "action": "theme-install",
+        "name": spec["raw"],
+        "url": spec["https_url"],
+        "pin": spec["pin"],
+        "slug": slug,
+        "overlay": overlay,
+        "installed": bool(matches),
+        "destination_exists": destination_exists,
+        "warnings": warnings,
+        "notes": notes,
+    }
+
+
 def checkup(repo, *, show_permissions=False):
     findings = []
     for binary in ("git", "omarchy", "pacman", "gum", "hyprctl"):
@@ -488,8 +739,15 @@ def checkup(repo, *, show_permissions=False):
             if o_warn:
                 findings.append(o_warn)
     cfg.validate()
-    for drift in cfg.plugin_drift(cfg.config()):
-        findings.append(drift["value"])
+    snap = extras.snapshot()
+    conf = cfg.config()
+    for item in (
+        *cfg.plugin_drift(conf, snapshot=snap),
+        *cfg.theme_drift(conf, snapshot=snap),
+        *cfg.unmanaged_plugins(conf, snapshot=snap),
+        *cfg.unmanaged_themes(conf, snapshot=snap),
+    ):
+        findings.append(item["value"])
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
 
@@ -497,6 +755,7 @@ def main(o):
     op = o.command
     args = o.args
     arg = args[0] if args else ""
+    trust_plugins = bool(o.yes and getattr(o, "trust_plugins", False))
 
     if op == "help":
         return HELP
@@ -516,22 +775,18 @@ def main(o):
             )
 
     def choose(items):
-        advisory = [item for item in items if item.get("kind") == "plugin-drift"]
-        runnable = [item for item in items if item.get("kind") != "plugin-drift"]
+        def is_advisory(item):
+            return bool(item.get("advisory")) or item.get("kind") == "plugin-drift"
+
+        advisory = [item for item in items if is_advisory(item)]
+        runnable = [item for item in items if not is_advisory(item)]
         if not getattr(o, "panel", False) and not getattr(o, "json", False):
             for item in advisory:
                 print("advisory", clean(item["name"]), repr(clean(item.get("value", ""))))
         if o.yes and any(item["kind"] == "setup" for item in runnable):
             raise ValueError("Review executable setup tasks in the terminal without --yes.")
-        if (
-            o.yes
-            and any(item["kind"] == "plugin" for item in runnable)
-            and not getattr(o, "trust_plugins", False)
-        ):
-            raise ValueError(
-                "Review unsandboxed plugin installs in the terminal without --yes, "
-                "or pass --trust-plugins after review."
-            )
+        if o.yes and any(item["kind"] == "plugin" for item in runnable):
+            _enforce_plugin_trust(o)
         if not runnable or o.yes:
             return runnable
         require(
@@ -571,11 +826,306 @@ def main(o):
         if sys.stdin.isatty() and not (o.yes or getattr(o, "json", False) or getattr(o, "panel", False))
         else None
     )
+
+    def apps_extra_kind(action, values):
+        if action not in ("install", "remove") or len(values) < 2:
+            return None
+        target = values[1]
+        if not isinstance(target, str) or not target.startswith(("plugin:", "theme:")):
+            return None
+        return "plugin" if target.startswith("plugin:") else "theme"
+
+    def apps_extra_action(kind, action, values, *, include_url=False):
+        require(len(values) == 2, f"Use omasync apps {action} TARGET")
+        target = values[1]
+        conf = cfg.config()
+        snap = extras.snapshot()
+        if action == "install":
+            spec_str = _resolve_extra_spec(kind, target, conf, snap)
+            if o.dry_run:
+                return _preview_extra_install(kind, spec_str, conf, snap)
+            if kind == "plugin":
+                _enforce_plugin_trust(o)
+                name = cfg.install_plugin(spec_str, confirm, trust_plugins=trust_plugins)
+                result = {"action": "install", "name": name}
+                if include_url:
+                    result["url"] = _parse_extra_target("plugin", spec_str)["https_url"]
+                return result
+            name = cfg.install_theme(spec_str, confirm, snapshot=snap)
+            result = {"action": "install", "name": name}
+            if include_url:
+                result["url"] = _parse_extra_target("theme", spec_str)["https_url"]
+            return result
+        if o.dry_run:
+            return _preview_extra_remove(kind, target, conf, snap)
+        if kind == "plugin":
+            return cfg.remove_plugin(target, confirm, cfg=conf, snapshot=snap)
+        return cfg.remove_theme(target, confirm, cfg=conf, snapshot=snap)
+
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
         return cfg.plan(args[1] if op == "profile" else arg or None)
+    if op in ("themes", "plugins"):
+        kind = "theme" if op == "themes" else "plugin"
+        section = op
+        if arg in ("", "list", "all", "unmanaged"):
+            require(len(args) <= 1, f"Use omasync {op} [list|all|unmanaged]")
+            view = "unmanaged" if arg == "unmanaged" else "all"
+            conf, prov = cfg.config_with_provenance()
+            return extras.inventory_rows(conf, provenance=prov, view=view, kinds=(kind,))
+        if arg in ("keep", "skip", "forget"):
+            require(len(args) in (2, 3), f"Use omasync {op} {arg} TARGET [SCOPE]")
+            action = "install" if arg == "keep" else arg
+            scope = args[2] if len(args) == 3 else "shared"
+            snap = extras.snapshot()
+            target_url = _resolve_extra_remember_target(kind, args[1], snap)
+            if o.dry_run:
+                cfg._plan_extra_edits(section, [(target_url, action, scope)])
+                return {"action": f"{kind}-{arg}", "name": target_url, "scope": scope}
+            with non_cancellable(op):
+                result = cfg.remember_extra(section, target_url, action, scope)
+            if isinstance(result, dict):
+                result = {**result, "name": target_url}
+            return result
+        if arg == "install":
+            require(len(args) == 2, f"Use omasync {op} install TARGET")
+            conf = cfg.config()
+            snap = extras.snapshot()
+            spec_str = _resolve_extra_spec(kind, args[1], conf, snap)
+            if o.dry_run:
+                return _preview_extra_install(kind, spec_str, conf, snap)
+            if kind == "plugin":
+                _enforce_plugin_trust(o)
+                plugin_id = cfg.install_plugin(spec_str, confirm, trust_plugins=trust_plugins)
+                return {
+                    "action": "install",
+                    "name": plugin_id,
+                    "url": _parse_extra_target("plugin", spec_str)["https_url"],
+                }
+            slug = cfg.install_theme(spec_str, confirm, snapshot=snap)
+            return {
+                "action": "install",
+                "name": slug,
+                "url": _parse_extra_target("theme", spec_str)["https_url"],
+            }
+        if arg == "remove":
+            require(len(args) == 2, f"Use omasync {op} remove TARGET")
+            conf = cfg.config()
+            snap = extras.snapshot()
+            if o.dry_run:
+                return _preview_extra_remove(kind, args[1], conf, snap)
+            if kind == "plugin":
+                return cfg.remove_plugin(args[1], confirm, cfg=conf, snapshot=snap)
+            return cfg.remove_theme(args[1], confirm, cfg=conf, snapshot=snap)
+        if arg == "adopt":
+            require(len(args) in (1, 2), f"Use omasync {op} adopt [SCOPE]")
+            target_scope = args[1] if len(args) == 2 else ""
+            if target_scope:
+                require(target_scope in cfg.profiles() + ["local"], "Unknown scope")
+            conf = cfg.config()
+            snap = extras.snapshot()
+            items = (
+                extras.unmanaged_themes(conf, snapshot=snap)
+                if kind == "theme"
+                else extras.unmanaged_plugins(conf, snapshot=snap)
+            )
+            supported = [item for item in items if item.get("supported")]
+            unsupported = [item for item in items if not item.get("supported")]
+            if o.dry_run:
+                return {
+                    "action": f"{kind}-adopt",
+                    "scope": target_scope,
+                    "candidates": supported,
+                    "unsupported": unsupported,
+                }
+            if not supported:
+                return {
+                    "action": "adopt",
+                    "kind": kind,
+                    "adopted": [],
+                    "skipped": [],
+                    "unsupported": unsupported,
+                    "note": f"No unmanaged {op} to adopt.",
+                }
+            if o.yes or getattr(o, "json", False) or getattr(o, "panel", False):
+                require(
+                    o.yes and bool(target_scope),
+                    "Specify a scope and --yes for noninteractive adopt, "
+                    "or run interactively in a terminal.",
+                )
+                assignments = [(item["url"], "install", target_scope) for item in supported]
+                with non_cancellable(op):
+                    results = cfg.apply_bulk_extras(section, assignments)
+                results = _named_extra_results(results, assignments)
+                return {
+                    "action": "adopt",
+                    "kind": kind,
+                    "adopted": results,
+                    "skipped": [],
+                    "unsupported": unsupported,
+                }
+            require(
+                sys.stdin.isatty(),
+                f"Run omasync {op} adopt in an interactive terminal, or specify SCOPE with --yes.",
+            )
+            for item in unsupported:
+                print("Note:", clean(item.get("value", "")))
+            scopes = cfg.profiles() + ["local"]
+            assignments = []
+            cancelled = False
+            for item in supported:
+                folder = clean(item.get("extra_id", ""))
+                url = clean(item.get("url", ""))
+                print(f"{folder}  {url}")
+                chosen = None
+                if target_scope:
+                    prompt = (
+                        f"[y]es save to {target_scope}, [s]kip (save to local skip), "
+                        "[n]ot now, [q]uit/cancel: "
+                    )
+                    while chosen is None and not cancelled:
+                        try:
+                            answer = input(prompt).strip().lower()
+                        except (EOFError, KeyboardInterrupt):
+                            cancelled = True
+                            break
+                        if answer in ("y", "yes"):
+                            chosen = ("install", target_scope)
+                        elif answer in ("s", "skip"):
+                            chosen = ("skip", "local")
+                        elif answer in ("n", "no", "not now", "not-now"):
+                            chosen = ("not-now", "")
+                        elif answer in ("q", "quit", "cancel", ""):
+                            cancelled = True
+                else:
+                    options = ", ".join(f"{i}: {scope}" for i, scope in enumerate(scopes, 1))
+                    prompt = (
+                        f"Scope [{options}], [s]kip (save to local skip), [n]ot now, [q]uit/cancel: "
+                    )
+                    while chosen is None and not cancelled:
+                        try:
+                            answer = input(prompt).strip().lower()
+                        except (EOFError, KeyboardInterrupt):
+                            cancelled = True
+                            break
+                        if answer.isdigit() and 1 <= int(answer) <= len(scopes):
+                            chosen = ("install", scopes[int(answer) - 1])
+                        elif answer in scopes:
+                            chosen = ("install", answer)
+                        elif answer in ("s", "skip"):
+                            chosen = ("skip", "local")
+                        elif answer in ("n", "no", "not now", "not-now"):
+                            chosen = ("not-now", "")
+                        elif answer in ("q", "quit", "cancel", ""):
+                            cancelled = True
+                if cancelled:
+                    break
+                if chosen and chosen[0] != "not-now":
+                    assignments.append((item["url"], chosen[0], chosen[1]))
+            if cancelled or not assignments:
+                return {
+                    "action": "adopt",
+                    "kind": kind,
+                    "adopted": [],
+                    "skipped": [],
+                    "unsupported": unsupported,
+                    "note": "No changes saved.",
+                }
+            with non_cancellable(op):
+                results = cfg.apply_bulk_extras(section, assignments)
+            results = _named_extra_results(results, assignments)
+            return {
+                "action": "adopt",
+                "kind": kind,
+                "adopted": [r for r in results if r["preference"] == "install"],
+                "skipped": [r for r in results if r["preference"] == "skip"],
+                "unsupported": unsupported,
+            }
+        raise ValueError(f"Unknown {op} command.")
     if op == "apps" and arg in ("install", "remove") and o.dry_run:
+        extra_kind = apps_extra_kind(arg, args)
+        if extra_kind:
+            return apps_extra_action(extra_kind, arg, args)
         conf, prov = cfg.config_with_provenance()
-        return apps.command(apps.lookup(apps.inventory(conf, provenance=prov), args[1]), arg)
+        row = apps.find_app(apps.inventory(conf, provenance=prov), args[1])
+        planned = apps.command(row, arg)
+        if row.get("custom"):
+            effects = launchers.icon_effects(row, arg)
+            if effects:
+                title = row["name"].removeprefix("launcher:")
+                return {"action": f"launcher-{arg}", "name": title, "command": planned, **effects}
+        return planned
+    if op == "apps" and arg == "remember" and o.dry_run:
+        require(len(args) in (3, 4), "Use omasync apps remember TARGET ACTION [SCOPE]")
+        action = args[2]
+        scope = args[3] if len(args) == 4 else "shared"
+        require(scope in cfg.profiles() + ["local"], "Unknown scope")
+        target = _remember_name(args[1], action, scope)
+        if isinstance(target, str) and target.startswith(("plugin:", "theme:")):
+            require(
+                getattr(o, "icon", None) is None and getattr(o, "icon_name", None) is None,
+                "Icon options apply only to custom launchers.",
+            )
+            require(getattr(o, "expect_review", None) is None, cfg.NOT_REVIEWED)
+            kind = "plugin" if target.startswith("plugin:") else "theme"
+            section = "plugins" if kind == "plugin" else "themes"
+            snap = extras.snapshot()
+            target_url = _resolve_extra_remember_target(kind, target, snap)
+            cfg._plan_extra_edits(section, [(target_url, action, scope)])
+            return {
+                "action": f"{kind}-remember",
+                "name": target_url,
+                "preference": action,
+                "scope": scope,
+            }
+        if isinstance(target, str) and target.startswith("launcher:"):
+            item = target[len("launcher:") :]
+            try:
+                launchers.slug(item)
+            except ValueError:
+                raise ValueError("Invalid launcher name.") from None
+            require(action in ("install", "remove", "ignore", "forget"), "Unknown preference")
+            icon_mode = getattr(o, "icon", None)
+            icon_name = getattr(o, "icon_name", None)
+            result = {
+                "action": "launcher-remember",
+                **cfg.remember(
+                    target,
+                    action,
+                    scope,
+                    icon_mode=icon_mode,
+                    icon_name=icon_name,
+                    apply_icon=True,
+                    dry_run=True,
+                ),
+            }
+            if icon_mode is not None or icon_name is not None:
+                mode, chosen = launchers.icon_choice(icon_mode, icon_name)
+                result["icon_mode"] = mode
+                if chosen:
+                    result["icon_name"] = chosen
+            return result
+        return {
+            "action": "app-remember",
+            **cfg.remember(
+                target,
+                action,
+                scope,
+                icon_mode=getattr(o, "icon", None),
+                icon_name=getattr(o, "icon_name", None),
+                dry_run=True,
+                expect_review=getattr(o, "expect_review", None),
+            ),
+        }
+    if op == "setup" and o.dry_run:
+        return {
+            "preview": [op, *args],
+            "status": repo.status(),
+            "remove_preinstalls": setup.remove_preinstalls_preview(),
+            "note": "No files, packages, or remotes changed.",
+        }
+    if o.dry_run and op == "defaults" and args:
+        require(arg == "save" and len(args) in (2, 3), "Use defaults save NAME|all [SCOPE]")
+        return cfg.save_defaults(*args[1:], dry_run=True)
     if o.dry_run and op not in READ and op not in PREVIEWABLE_MUTATIONS:
         return {
             "preview": [op, *args],
@@ -583,7 +1133,7 @@ def main(o):
             "note": "No files, packages, or remotes changed.",
         }
     if op == "setup":
-        return setup.wizard(confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False))
+        return setup.wizard(confirm, choose, recover, trust_plugins=trust_plugins)
     if op == "tick":
         return notifications.tick(repo)
     if op == "doctor":
@@ -604,6 +1154,7 @@ def main(o):
             "defaultModel": chosen_model() == MODEL,
             "checks": cfg.check_interval(cfg.config()),
             "sharedChecks": cfg.check_interval(load(SHARED)),
+            "defaults": cfg.default_rows(),
         }
     if op == "models":
         from suggestion import models
@@ -657,6 +1208,12 @@ def main(o):
                 ),
             )
         return timer_status()
+    if op == "defaults":
+        if not args:
+            return {"defaults": cfg.default_rows()}
+        require(arg == "save" and len(args) in (2, 3), "Use defaults save NAME|all [SCOPE]")
+        with non_cancellable("settings"):
+            return cfg.save_defaults(*args[1:], expect_review=getattr(o, "expect_review", None))
     if op == "settings":
         if arg == "model" and len(args) == 2:
             from suggestion import set_model
@@ -667,12 +1224,7 @@ def main(o):
         seconds = cfg.seconds(args[1])
         require(not seconds or seconds >= 900, "Minimum interval: 15m.")
         with non_cancellable("settings"):
-            update(
-                SHARED,
-                "sync",
-                {"check_interval": args[1]},
-                insert_before=("[notifications]", "[[launchers.web]]", "[[launchers.tui]]"),
-            )
+            update(SHARED, "sync", {"check_interval": args[1]})
         effective = cfg.check_interval(cfg.config())
         return {"checks": effective, "sharedChecks": args[1]}
     if op == "edit":
@@ -688,26 +1240,60 @@ def main(o):
         return {"opened": str(target)}
     if op == "profile":
         if arg == "use":
-            return cfg.apply(
-                args[1], confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False)
-            )
+            return cfg.apply(args[1], confirm, choose, recover, trust_plugins=trust_plugins)
         require(arg in ("", "list"), "Use profile list or profile use NAME")
         return {"active": profile(), "profiles": cfg.profiles()}
     if op == "apply":
-        return cfg.apply(
-            arg or None, confirm, choose, recover, trust_plugins=getattr(o, "trust_plugins", False)
-        )
+        return cfg.apply(arg or None, confirm, choose, recover, trust_plugins=trust_plugins)
     if op == "audit":
         if arg == "save":
             confirm("Replace saved Omarchy baseline?")
         return cfg.audit(arg == "save")
     if op == "apps":
         if arg in ("create", "remember"):
+            icon_mode = getattr(o, "icon", None)
+            icon_name = getattr(o, "icon_name", None)
             if arg == "create":
-                result = launchers.create(args[1:], cfg.profiles() + ["local"], cfg.config(), confirm)
+                require(
+                    icon_mode is None and icon_name is None,
+                    "Pass the icon as the create ICON argument.",
+                )
+                result = launchers.create(
+                    args[1:],
+                    cfg.profiles() + ["local"],
+                    cfg.config(),
+                    confirm,
+                    check=cfg.check_launcher_edit,
+                )
             else:
-                with non_cancellable("apps"):
-                    result = cfg.remember(args[1], args[2], args[3] if len(args) > 3 else "shared")
+                require(len(args) in (3, 4), "Use omasync apps remember TARGET ACTION [SCOPE]")
+                key = _remember_name(args[1], args[2], args[3] if len(args) == 4 else "shared")
+                if isinstance(key, str) and key.startswith(("plugin:", "theme:")):
+                    require(
+                        icon_mode is None and icon_name is None,
+                        "Icon options apply only to custom launchers.",
+                    )
+                    require(getattr(o, "expect_review", None) is None, cfg.NOT_REVIEWED)
+                    kind = "plugin" if key.startswith("plugin:") else "theme"
+                    section = "plugins" if kind == "plugin" else "themes"
+                    target_url = _resolve_extra_remember_target(kind, key, extras.snapshot())
+                    with non_cancellable("apps"):
+                        result = cfg.remember_extra(
+                            section, target_url, args[2], args[3] if len(args) > 3 else "shared"
+                        )
+                    if isinstance(result, dict):
+                        result = {**result, "name": target_url}
+                else:
+                    with non_cancellable("apps"):
+                        result = cfg.remember(
+                            key,
+                            args[2],
+                            args[3] if len(args) > 3 else "shared",
+                            icon_mode=icon_mode,
+                            icon_name=icon_name,
+                            apply_icon=True,
+                            expect_review=getattr(o, "expect_review", None),
+                        )
             icon = result.get("track_icon")
             if (
                 icon
@@ -720,18 +1306,37 @@ def main(o):
                 repo.file_action("add", [icon])
             return result
         if arg in ("install", "remove"):
+            extra_kind = apps_extra_kind(arg, args)
+            if extra_kind:
+                return apps_extra_action(extra_kind, arg, args)
             conf, prov = cfg.config_with_provenance()
-            return apps.apply(apps.lookup(apps.inventory(conf, provenance=prov), args[1]), arg, confirm)
+            return apps.apply(
+                apps.find_app(apps.inventory(conf, provenance=prov), args[1]), arg, confirm
+            )
         require(arg in ("", "all", "user", "catalog", "defaults", "unmanaged"), "Unknown apps view")
         conf, prov = cfg.config_with_provenance()
         return apps.inventory(conf, arg or "all", provenance=prov)
+    if op == "list":
+        require(len(args) in (1, 2), "Use omasync list apps|extras [view]")
+        section = args[0]
+        view = args[1] if len(args) == 2 else "all"
+        conf, prov = cfg.config_with_provenance()
+        if section == "apps":
+            require(view in ("defaults", "catalog", "user", "all"), "Unknown apps view")
+            return apps.apps_inventory(conf, view, provenance=prov)
+        if section == "extras":
+            require(view in apps.EXTRAS_VIEWS, "Unknown extras view")
+            return apps.extras_inventory(conf, view, provenance=prov)
+        raise ValueError("Use omasync list apps or list extras.")
     if op == "status":
         status = repo.status()
         if status["ready"] and status["configured"]:
             conf = cfg.config()
             notif = conf.get("notifications", {})
-            wants_timer = cfg.check_interval(conf) != "off" or any(
-                cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after")
+            wants_timer = (
+                cfg.check_interval(conf) != "off"
+                or notif.get("default_changes")
+                or any(cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after"))
             )
             if wants_timer:
                 status["timer"] = timer_status()
@@ -754,6 +1359,9 @@ def main(o):
         return repo.history(arg)
     if op == "compare":
         return repo.diff(args[1] if len(args) > 1 else None, arg)
+    if op == "show":
+        require(len(args) in (1, 2), "Expected a checkpoint hash and an optional file.")
+        return repo.show(arg, args[1] if len(args) > 1 else None)
     if op == "diff":
         return repo.diff(arg)
     if op == "restore":
@@ -936,6 +1544,61 @@ def _show_preview(value):
         header = f"{action} ({resolved})" if resolved != action else action
         lines.append(f"Preview {header} on {value.get('branch', '')}:")
         lines.extend("  " + f for f in value.get("files", []))
+    elif action in ("plugin-install", "theme-install"):
+        lines.append(f"Preview {action}: {value.get('name', '')}")
+        if value.get("url"):
+            lines.append("  " + str(value["url"]))
+        if value.get("pin"):
+            lines.append("  Pin: " + str(value["pin"]))
+        if value.get("slug"):
+            lines.append("  Folder: " + str(value["slug"]))
+    elif action.endswith("-adopt") and action.split("-", 1)[0] in ("plugin", "theme"):
+        scope = value.get("scope", "")
+        lines.append(f"Preview {action}" + (f" for {scope}" if scope else "") + ":")
+        candidates = value.get("candidates") or []
+        if candidates:
+            for item in candidates:
+                folder = item.get("extra_id", "")
+                url = item.get("url", "")
+                lines.append(f"  {folder}  {url}".rstrip())
+        else:
+            lines.append("  No adoptable items.")
+        for item in value.get("unsupported") or []:
+            lines.append("Note: " + str(item.get("value", "")))
+    elif action in ("plugin-remember", "theme-remember", "app-remember", "launcher-remember"):
+        lines.append(
+            f"Preview {action}: {value.get('name', '')} -> {value.get('preference', '')} "
+            f"({value.get('scope', '')})"
+        )
+        if value.get("icon_mode"):
+            lines.append("  Icon: " + str(value["icon_mode"]))
+        if value.get("icon_name"):
+            lines.append("  Theme icon: " + str(value["icon_name"]))
+        if value.get("launch_target"):
+            lines.append("  Opens: " + str(value["launch_target"]))
+        if value.get("icon"):
+            lines.append("  Uses icon: " + str(value["icon"]))
+        lines.extend("  Deletes icon: ~/" + icon for icon in value.get("removed_icons") or [])
+        lines.extend("  Replaces icon: ~/" + icon for icon in value.get("replaced_icons") or [])
+    elif action in ("launcher-install", "launcher-remove"):
+        lines.append(f"Preview {action.removeprefix('launcher-')} launcher: {value.get('name', '')}")
+        if action == "launcher-install":
+            kind, target = value["command"][1], value["command"][4]
+            shown = apps._display_url(target) if kind == "webapp" else apps._program_target(target)[0]
+            lines.append("  Opens: " + shown)
+        lines.extend("  Deletes icon: ~/" + icon for icon in value.get("removed_icons") or [])
+        lines.extend("  Replaces icon: ~/" + icon for icon in value.get("replaced_icons") or [])
+    elif action in (
+        "plugin-keep",
+        "plugin-skip",
+        "plugin-forget",
+        "theme-keep",
+        "theme-skip",
+        "theme-forget",
+    ):
+        lines.append(f"Preview {action}: {value.get('name', '')}")
+        if value.get("scope"):
+            lines.append("  Scope: " + str(value["scope"]))
     else:
         lines.append(f"Preview {action}:")
         lines.extend("  " + f for f in value.get("files", []))
@@ -946,7 +1609,42 @@ def _show_preview(value):
     return clean("\n".join(lines))
 
 
+def _remember_name(key, action, scope):
+    """Resolve a typed app name to the one to save. Names with a type prefix are already exact."""
+    require(action in (*cfg.SCHEMA["apps"], "skip", "forget"), "Unknown preference")
+    if key.startswith(("launcher:", "plugin:", "theme:")):
+        return key
+    require(action != "skip", "Only plugins and themes can be skipped.")
+    require(scope in cfg.profiles() + ["local"], "Unknown scope")
+    saved = load(layer(scope)).get("apps", {})
+    if action == "forget" and any(key in saved.get(group, []) for group in cfg.SCHEMA["apps"]):
+        return key
+
+    conf, prov = cfg.config_with_provenance()
+    return apps.saved_name(
+        apps.inventory(conf, provenance=prov),
+        key,
+        action,
+        known={*saved.get("aur", []), *apps.recorded_aur()},
+    )
+
+
+def _plan_note(value, args):
+    """Say how to make the listed changes, because a plan never makes them."""
+    pending = [x for x in value if not x.get("advisory") and x.get("kind") != "plugin-drift"]
+    if not pending:
+        return "Nothing to apply." if not value else ""
+    command = f"omasync profile use {args[0]}" if args else "omasync apply"
+    return f"Nothing has changed yet. Run {command} to review and make these changes."
+
+
 def show(value, *, preview=False):
+    if isinstance(value, dict) and isinstance(value.get("remove_preinstalls"), dict):
+        cleanup = value["remove_preinstalls"]
+        lines = ["Setup preview", "Preinstall removal: " + cleanup["status"]]
+        if cleanup["would_run"]:
+            lines.extend(cleanup["warnings"])
+        return clean("\n".join([*lines, value["note"]]))
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
@@ -955,6 +1653,38 @@ def show(value, *, preview=False):
             if not isinstance(x, dict):
                 return str(x)
             if "installed" in x:
+                if x.get("app_type") in ("plugin", "theme"):
+                    kind = x["app_type"]
+                    label = x.get("display_name") or x.get("extra_id") or x.get("name", "")
+                    folder = x.get("extra_id") or ""
+                    state = "Installed" if x.get("installed") else "Absent"
+                    preference = {
+                        "install": "Keep installed",
+                        "remove": "Keep removed",
+                        "skip": "Skip",
+                    }.get(x.get("desired", ""), "")
+                    if preference and x.get("preference_scope"):
+                        preference = f"{preference} ({x['preference_scope']})"
+                    if x.get("unmanaged") and not preference:
+                        preference = "Unmanaged"
+                    fields = [
+                        f"{kind:<6}",
+                        f"{label:<32}",
+                        f"{state:<10}",
+                        f"{preference:<24}",
+                        str(x.get("url") or "(unsupported remote)"),
+                    ]
+                    if folder and folder != label:
+                        fields.append(f"folder={folder}")
+                    if x.get("pin"):
+                        fields.append("@" + str(x["pin"])[:12])
+                    if x.get("linked"):
+                        fields.append("linked")
+                    if x.get("active_theme"):
+                        fields.append("active")
+                    if x.get("change"):
+                        fields.append(str(x["change"]))
+                    return " ".join(fields).rstrip()
                 display = x.get("display_name") or x["name"]
                 label = display if display == x["name"] else f"{display} [{x['name']}]"
                 category_path = "/".join(x.get("category_path") or [])
@@ -969,20 +1699,55 @@ def show(value, *, preview=False):
                 return (
                     f"{label:<40} {state:<10} {category_path:<16} {x.get('source', ''):<9} {preference} {x.get('change', '')}"
                 ).rstrip()
-            return "  ".join(
+            text = "  ".join(
                 str(x[k])[:10] if k == "id" else str(x[k])
                 for k in ("id", "kind", "code", "name", "value", "rule", "diff")
                 if k in x
             )
+            return text + "  (protected)" if x.get("protected") and len(x.get("code", "")) == 2 else text
 
         return clean("\n".join(map(line, value)) or "No entries.")
     if preview and isinstance(value, dict) and "action" in value:
         return _show_preview(value)
+    if isinstance(value, dict) and "message" in value and "removable" in value:
+        return clean(str(value["message"]))
+    if isinstance(value, dict) and value.get("action") == "adopt" and not preview:
+        lines = []
+        for result in value.get("adopted", []):
+            if isinstance(result, dict):
+                name = result.get("name", "")
+                preference = result.get("preference", "install")
+                scope = result.get("scope", "")
+                lines.append(
+                    f"adopt: {name} -> {preference} ({scope})"
+                    if scope
+                    else f"adopt: {name} -> {preference}"
+                )
+            else:
+                lines.append(f"adopt: {result}")
+        for result in value.get("skipped", []):
+            if isinstance(result, dict):
+                name = result.get("name", "")
+                scope = result.get("scope", "")
+                lines.append(f"skip: {name} ({scope})" if scope else f"skip: {name}")
+            else:
+                lines.append(f"skip: {result}")
+        for item in value.get("unsupported", []):
+            message = item.get("value", "") if isinstance(item, dict) else str(item)
+            lines.append("Note: " + str(message))
+        if value.get("note"):
+            lines.append(str(value["note"]))
+        return clean("\n".join(lines) or "No changes saved.")
     if isinstance(value, dict) and "action" in value and not preview:
         if "files" in value:
             return clean(f"{value['action']}: {', '.join(value['files'])}")
         if "name" in value:
-            return clean(f"{value['action']}: {value['name']}")
+            suffix = f" ({value['url']})" if value.get("url") else ""
+            return clean(f"{value['action']}: {value['name']}{suffix}")
+    if isinstance(value, dict) and value.get("removed"):
+        return clean(f"removed: {value.get('kind', '')} {value.get('name', '')}".strip())
+    if isinstance(value, dict) and "preference" in value and "name" in value and "scope" in value:
+        return clean(f"{value['preference']}: {value['name']} ({value['scope']})")
     if isinstance(value, dict) and "branch" in value and "ready" in value:
         if not value["ready"]:
             return "Run omasync setup."
@@ -992,6 +1757,20 @@ def show(value, *, preview=False):
             + "\n"
             + value["error"]
         ).strip()
+    if isinstance(value, dict) and "defaults" in value and set(value) <= {"saved", "defaults"}:
+        notes = {
+            "unset": "not set",
+            "unknown": "could not be read",
+            "unsaved": "not saved",
+            "unsupported": "cannot be saved by name",
+        }
+        lines = []
+        for row in value["defaults"]:
+            note = notes.get(row["state"]) or f"saved in {row['scope']}"
+            if row["state"] == "changed":
+                note = f"{row['scope']} has {row['saved']}"
+            lines.append(f"{row['name']}: {row['current'] or '—'} ({note})")
+        return clean("\n".join(lines))
     if isinstance(value, dict) and "findings" in value and "profile" in value:
         lines = [f"{value['profile']}  {value.get('repo', '')}".strip()]
         if value["findings"]:
@@ -1026,6 +1805,8 @@ def cli():
     parser.add_argument("--expect-review", default=None)
     parser.add_argument("--max-bytes", type=int, default=2048)
     parser.add_argument("--max-chars", type=int, default=200)
+    parser.add_argument("--icon", default=None)
+    parser.add_argument("--icon-name", default=None)
     parser.add_argument("command", nargs="?", default="help")
     parser.add_argument("args", nargs="*")
     want_panel = "--panel" in sys.argv[1:]
@@ -1056,7 +1837,8 @@ def cli():
         if o.panel:
             require(not o.terminal, "Run terminal commands without --panel.")
             if (
-                o.command in ("setup", "tick")
+                o.command == "tick"
+                or (o.command == "setup" and not o.dry_run)
                 or (
                     o.command in ("apply", "profile")
                     and not o.dry_run
@@ -1066,6 +1848,11 @@ def cli():
                     o.command == "apps"
                     and not o.dry_run
                     and o.args[:1] in (["install"], ["remove"], ["create"])
+                )
+                or (
+                    o.command in ("themes", "plugins")
+                    and not o.dry_run
+                    and o.args[:1] in (["adopt"], ["install"], ["remove"])
                 )
             ):
                 raise ValueError("Run this command in a terminal.")
@@ -1077,12 +1864,31 @@ def cli():
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
             )
+            or o.command == "list"
+            or (o.command == "defaults" and not o.args)
+            or (
+                o.command in ("themes", "plugins")
+                and (
+                    not o.args
+                    or o.args[0] in ("list", "all", "unmanaged")
+                    or (
+                        o.dry_run
+                        and o.args[0] in ("install", "remove", "adopt", "keep", "skip", "forget")
+                    )
+                )
+            )
             or (o.command == "timer" and o.args[:1] in ([], ["status"]))
         ):
             value = main(o)
         else:
             try:
-                with lock():
+                # These can change a default app, which the user has already reviewed.
+                installs = (
+                    o.command in ("apply", "setup")
+                    or (o.command == "profile" and o.args[:1] == ["use"])
+                    or (o.command == "apps" and o.args[:1] == ["install"])
+                )
+                with lock(), notifications.expected_defaults() if installs else contextlib.nullcontext():
                     value = main(o)
                     if o.command != "tick":
                         with non_cancellable("state", allow_abort=False):
@@ -1106,6 +1912,7 @@ def cli():
                 if o.command == "tick":
                     return 0
                 raise
+        value = printable(value)
         if value is not None:
             if o.panel:
                 print(encode_panel_envelope(value, o.command, dry_run=o.dry_run))
@@ -1114,7 +1921,11 @@ def cli():
                     value = value[:128000]
                 print(json.dumps(value, ensure_ascii=(o.command == "paste")))
             else:
-                print(show(value, preview=o.dry_run))
+                note = _plan_note(value, o.args) if o.command == "plan" else ""
+                if value or not note:
+                    print(show(value, preview=o.dry_run))
+                if note:
+                    print(clean(("\n" if value else "") + note))
         elif o.panel:
             print(encode_panel_envelope({}, o.command, dry_run=o.dry_run))
         if isinstance(value, dict) and "push_error" in value:

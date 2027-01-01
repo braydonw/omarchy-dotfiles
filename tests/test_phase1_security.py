@@ -2176,7 +2176,15 @@ assert "\\u202e" not in cleaned and "\\u0085" not in cleaned
         (qs_commons / "Color.qml").write_text(
             "pragma Singleton\nimport QtQuick\nQtObject {\n"
             "  property var popups: ({ text: '#ffffff' })\n"
+            "  property color accent: '#ffff00'\n"
             "}\n"
+        )
+        qs_ui = qml_dir / "qs/Ui"
+        qs_ui.mkdir()
+        (qs_ui / "qmldir").write_text("module qs.Ui\nPanelToolTip 1.0 PanelToolTip.qml\n")
+        (qs_ui / "PanelToolTip.qml").write_text(
+            "import QtQuick\nItem {\n  property string text\n  property real implicitContentWidth: 0\n"
+            "  property real leftPadding: 0\n  property real rightPadding: 0\n}\n"
         )
         qs_io = qml_dir / "Quickshell/Io"
         qs_io.mkdir(parents=True)
@@ -2209,6 +2217,7 @@ assert "\\u202e" not in cleaned and "\\u0085" not in cleaned
         )
         comp_link = qml_dir / "components"
         comp_link.symlink_to(ROOT / "components")
+        (qml_dir / "Actions.js").symlink_to(ROOT / "Actions.js")
 
         (qml_dir / "tst_field.qml").write_text(
             "import QtQuick\n"
@@ -2228,6 +2237,8 @@ assert "\\u202e" not in cleaned and "\\u0085" not in cleaned
             "    executable: '/fake/omasync'\n"
             "    strings: fakeStrings\n"
             "    maximumLength: 10\n"
+            "    property int edits: 0\n"
+            "    onTextEdited: edits += 1\n"
             "    Keys.onReturnPressed: event => { event.accepted = true; enterHit = true }\n"
             "    Keys.onDownPressed: event => { event.accepted = true; downHit = true }\n"
             "  }\n"
@@ -2274,6 +2285,31 @@ assert "\\u202e" not in cleaned and "\\u0085" not in cleaned
             "      MockBus.procs[0].finish(0)\n"
             "      compare(searchField.text, 'abXYef')\n"
             "      compare(searchField.pasteError, 'TR:pasteTooLong')\n"
+            "    }\n"
+            "    function test_clear_button() {\n"
+            "      searchField.text = ''\n"
+            "      searchField.edits = 0\n"
+            "      messageField.forceActiveFocus()\n"
+            "      // An empty field has no button, so the same spot only takes focus.\n"
+            "      mouseClick(searchField, 230, 16)\n"
+            "      compare(searchField.edits, 0)\n"
+            "      messageField.forceActiveFocus()\n"
+            "      searchField.text = 'abcdef'\n"
+            "      searchField.pasteError = 'old'\n"
+            "      mouseClick(searchField, 100, 16)\n"
+            "      compare(searchField.text, 'abcdef')\n"
+            "      messageField.forceActiveFocus()\n"
+            "      mouseClick(searchField, 230, 16)\n"
+            "      compare(searchField.text, '')\n"
+            "      compare(searchField.edits, 1)\n"
+            "      compare(searchField.pasteError, '')\n"
+            "      verify(searchField.activeFocus)\n"
+            "      searchField.undo()\n"
+            "      compare(searchField.text, 'abcdef')\n"
+            "      searchField.readOnly = true\n"
+            "      mouseClick(searchField, 230, 16)\n"
+            "      compare(searchField.text, 'abcdef')\n"
+            "      searchField.readOnly = false\n"
             "    }\n"
             "    function test_overlapping_requests_and_nonzero_exit() {\n"
             "      MockBus.reset()\n"

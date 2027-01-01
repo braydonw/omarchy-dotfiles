@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
+import "../Actions.js" as Actions
 
 TextInput {
   id: field
@@ -23,6 +24,7 @@ TextInput {
   font.family: Style.font.family
   font.pixelSize: Style.font.body
   verticalAlignment: TextInput.AlignVCenter
+  rightPadding: Style.space(26)
   clip: true
   maximumLength: 200
 
@@ -51,6 +53,13 @@ TextInput {
     pendingEnd = -1
     pendingSnapshot = ""
     _stopAllRunners()
+  }
+
+  function clearText() {
+    if (readOnly || !length) return
+    // This reports the change like typing, so the panel state that follows this field changes too.
+    remove(0, length)
+    forceActiveFocus()
   }
 
   function requestPaste(primary) {
@@ -151,6 +160,30 @@ TextInput {
       field.forceActiveFocus()
       field.requestPaste(true)
     }
+  }
+
+  Item {
+    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+    width: Style.space(22)
+    visible: field.length > 0 && !field.readOnly
+    Accessible.role: Accessible.Button
+    Accessible.name: field.tr("clearField", "Clear text")
+    Accessible.onPressAction: field.clearText()
+    Label {
+      anchors.centerIn: parent
+      text: Actions.icons(false).cancel
+      font.pixelSize: Style.font.icon
+      color: clearArea.containsMouse ? Commons.Color.accent : Commons.Color.popups.text
+      opacity: clearArea.containsMouse ? 1 : 0.65
+    }
+    MouseArea {
+      id: clearArea
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: field.clearText()
+    }
+    Hint { message: field.tr("clearField", "Clear text"); hot: parent.visible && clearArea.containsMouse }
   }
 
   Component {

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pty
+import re
 import shutil
 import signal
 import subprocess
@@ -250,6 +251,7 @@ class Phase2PanelTests(unittest.TestCase):
     cli = test_omasync.Omasync.cli
     py = test_omasync.Omasync.py
     write = test_omasync.Omasync.write
+    fake_pacman = test_omasync.Omasync.fake_pacman
 
     def panel(self, *args, fail=False):
         p = subprocess.run(
@@ -718,6 +720,15 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
                 st_on = json.loads(buf3.getvalue())
                 assert st_on["data"]["timer"] == {{"state": "inactive", "active_state": "inactive"}}, st_on
                 assert calls == ["called"], calls
+
+                # Reminders about changed default apps need the timer too.
+                (Path(cli_mod.cfg.SHARED)).write_text(
+                    'version = 1\\n[sync]\\ncheck_interval = "off"\\n[notifications]\\ndefault_changes = true\\n'
+                )
+                buf4 = io.StringIO()
+                with contextlib.redirect_stdout(buf4):
+                    assert cli_mod.cli() == 0
+                assert "timer" in json.loads(buf4.getvalue())["data"]
                 print("TIMER_GATE_OK")
                 """
             )
@@ -1016,6 +1027,7 @@ finally:
 
         # 5. apps remember executes inside non_cancellable boundary (Astra #6 / Neon #3)
         self.write(".config/omasync/config.toml", "version = 1\n")
+        self.fake_pacman(installed={"firefox": "firefox"})
         self.py(
             f"""
 import common, importlib.machinery, importlib.util
@@ -1525,13 +1537,23 @@ finally:
             "      p.emitStdout(JSON.stringify(obj))\n"
             "      p.finish(obj.ok ? 0 : 1)\n"
             "    }\n"
+            "    function searchField(o) {\n"
+            "      if (!o) return null\n"
+            "      if (o.maximumLength === 200 && o.hint === 'TR:search') return o\n"
+            "      const kids = o.children || []\n"
+            "      for (var i = 0; i < kids.length; i++) {\n"
+            "        const found = searchField(kids[i])\n"
+            "        if (found) return found\n"
+            "      }\n"
+            "      return null\n"
+            "    }\n"
             "    function test_queued_refresh_preserves_mutation_error_and_keep_error() {\n"
             "      MockBus.reset()\n"
             "      dash.resetPanel()\n"
             "      dash.ask('done', ['--yes', 'checkpoint-push', '--', 'msg', '.config/a'])\n"
             "      const mutProc = MockBus.procs[MockBus.procs.length - 1]\n"
             "      // Queue a refresh while mutation is running (reproduces old Dashboard.qml:213 bug)\n"
-            "      dash.switchTab(2)\n"
+            "      dash.switchTab(3)\n"
             "      dash.refresh()\n"
             "      // Now mutation fails with partial-success push_error\n"
             "      mutProc.emitStdout(JSON.stringify({\n"
@@ -1551,6 +1573,26 @@ finally:
             "      dash.reopenPanel()\n"
             "      compare(dash.problem, '')\n"
             "    }\n"
+            "    function test_plan_offers_apply_only_when_something_is_pending() {\n"
+            "      MockBus.reset()\n"
+            "      dash.resetPanel()\n"
+            "      dash.switchTab(4)\n"
+            "      finishLast({ v: 1, ok: true, data: { profile: 'shared' }, truncated: false })\n"
+            "      function plan(rows) {\n"
+            "        dash.detail = ''\n"
+            "        dash.action('plan')\n"
+            "        finishLast({ v: 1, ok: true, data: rows, truncated: false })\n"
+            "        return dash.detail\n"
+            "      }\n"
+            "      verify(plan([{ kind: 'install', name: 'mica' }]).endsWith('TR:planPending'))\n"
+            "      compare(dash.actions, ['back', 'apply'])\n"
+            "      verify(plan([{ kind: 'info', name: 'mica', advisory: true }]).indexOf('TR:planPending') < 0)\n"
+            "      compare(dash.actions, ['back'])\n"
+            "      compare(plan([]), 'TR:planEmpty')\n"
+            "      plan([{ kind: 'install', name: 'mica' }])\n"
+            "      dash.detail = ''\n"
+            "      compare(dash.planReady, false)\n"
+            "    }\n"
             "    function test_queued_refresh_after_icon_prompt_dismiss() {\n"
             "      MockBus.reset()\n"
             "      dash.resetPanel()\n"
@@ -1559,7 +1601,7 @@ finally:
             "      finishLast({ v: 1, ok: true, data: [{ name: 'zed', category_path: ['editor'], installed: true }], truncated: false })\n"
             "      dash.ask('done', ['apps', 'remember', 'zed', 'install', 'shared'])\n"
             "      const iconMut = MockBus.procs[MockBus.procs.length - 1]\n"
-            "      dash.switchTab(2)\n"
+            "      dash.switchTab(3)\n"
             "      compare(dash.pendingRefreshAfterMutation, true)\n"
             "      const preDoneProcs = MockBus.procs.length\n"
             "      iconMut.emitStdout(JSON.stringify({ v: 1, ok: true, data: { track_icon: '.local/share/icons/zed.png' }, truncated: false }))\n"
@@ -1593,22 +1635,23 @@ finally:
             "      appsAfterIcon.finish(0)\n"
             "      compare(dash.entries.length, 2)\n"
             "    }\n"
-            "    function test_detached_history_row_hides_restore_and_focuses_compare() {\n"
+            "    function test_detached_history_row_hides_restore_and_focuses_files() {\n"
             "      MockBus.reset()\n"
             "      dash.resetPanel()\n"
             "      fakeHost.applySummary({\n"
             "        ready: true, configured: true, branch: '(detached)', upstream: '',\n"
             "        profile: 'shared', ahead: 0, behind: 0, checked: 1700000000, files: []\n"
             "      })\n"
-            "      dash.switchTab(2)\n"
+            "      dash.switchTab(3)\n"
             "      const oid = 'd'.repeat(40)\n"
             "      finishLast({ v: 1, ok: true, data: [{ id: oid, time: 1700000001, name: 'Detached commit', sync: 'detached' }], truncated: false })\n"
             "      tryVerify(function() { return dash.entries.length === 1 }, 300)\n"
             "      dash.openRow(dash.entries[0])\n"
             "      compare(dash.actions, ['back', 'compare'])\n"
-            "      compare(dash.focusedAction, 'compare')\n"
+            "      compare(dash.focusedAction, '')\n"
+            "      finishLast({ v: 1, ok: true, data: [], truncated: false })\n"
             "    }\n"
-            "    function test_identity_cursor_restoration_across_all_4_tabs() {\n"
+            "    function test_identity_cursor_restoration_across_all_5_tabs() {\n"
             "      MockBus.reset()\n"
             "      // Tab 0 Changed: cursor follows .config/b when .config/0 is prepended\n"
             "      dash.resetPanel()\n"
@@ -1666,8 +1709,23 @@ finally:
             "      dash.reopenPanel()\n"
             "      finishLast({ v: 1, ok: true, data: [appList[1]], truncated: false })\n"
             "      tryVerify(function() { return dash.list.currentIndex === 0 && dash.list.current && dash.list.current.id === 'browser' }, 300)\n"
-            "      // Tab 2 History: full OID entry.id even with identical commit subjects, plus missing-row recovery!\n"
-            "      dash.switchTab(2)\n"
+            "      // Tab 2 Extras: folder cursor restoration & recovery in Launchers view\n"
+            "      dash.switchTab(2, 0)\n"
+            "      const extraList = [\n"
+            "        { name: 'launcher:Docs', display_name: 'Docs', category_path: ['launchers', 'web'], app_type: 'web', installed: true },\n"
+            "        { name: 'launcher:Stats', display_name: 'Stats', category_path: ['launchers', 'tui'], app_type: 'tui', installed: true, custom: true }\n"
+            "      ]\n"
+            "      finishLast({ v: 1, ok: true, data: extraList, truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.length === 2 }, 300)\n"
+            "      dash.list.currentIndex = 1\n"
+            "      dash.reopenPanel()\n"
+            "      finishLast({ v: 1, ok: true, data: extraList.concat([{ name: 'plugin:https://github.com/example/sample', display_name: 'Sample', extra_id: 'sample', category_path: ['plugins'], app_type: 'plugin', installed: true, supported: true, installer_kind: 'plugin' }]), truncated: false })\n"
+            "      tryVerify(function() { return dash.list.current && dash.list.current.id === 'tui' }, 300)\n"
+            "      dash.reopenPanel()\n"
+            "      finishLast({ v: 1, ok: true, data: extraList.slice(0, 1), truncated: false })\n"
+            "      tryVerify(function() { return dash.list.currentIndex === 0 && dash.list.current && dash.list.current.id === 'web' }, 300)\n"
+            "      // Tab 3 History: full OID entry.id even with identical commit subjects, plus missing-row recovery!\n"
+            "      dash.switchTab(3)\n"
             "      const oid1 = 'a'.repeat(40); const oid2 = 'b'.repeat(40); const oid3 = 'c'.repeat(40)\n"
             "      finishLast({ v: 1, ok: true, data: [{ id: oid1, time: 2, name: 'Same subject' }, { id: oid2, time: 1, name: 'Same subject' }], truncated: false })\n"
             "      dash.list.currentIndex = 1\n"
@@ -1677,8 +1735,8 @@ finally:
             "      dash.reopenPanel()\n"
             "      finishLast({ v: 1, ok: true, data: [{ id: oid3, time: 3, name: 'Same subject' }, { id: oid1, time: 2, name: 'Same subject' }], truncated: false })\n"
             "      tryVerify(function() { return dash.list.currentIndex === 1 && dash.list.current.id === oid1 }, 300)\n"
-            "      // Tab 3 Settings: preserves (group, key, name) across info refresh without separate timer row\n"
-            "      dash.switchTab(3)\n"
+            "      // Tab 4 Settings: preserves (group, key, name) across info refresh without separate timer row\n"
+            "      dash.switchTab(4)\n"
             "      finishLast({ v: 1, ok: true, data: { profile: 'shared', profiles: ['shared'], checks: '30m', sharedChecks: '30m', model: 'm', defaultModel: true }, truncated: false })\n"
             "      const checksRow = dash.list.model.find(r => r.key === 'checks')\n"
             "      const timerRow = dash.list.model.find(r => r.key === 'timer')\n"
@@ -1698,6 +1756,97 @@ finally:
             "      dash.reopenPanel()\n"
             "      finishLast({ v: 1, ok: true, data: { profile: 'shared', profiles: ['shared'], checks: '30m', sharedChecks: '30m', model: 'm', defaultModel: true }, truncated: false })\n"
             "      tryVerify(function() { return dash.list.currentIndex === 0 && dash.list.current && dash.list.current.name === 'shared' }, 300)\n"
+            "    }\n"
+            "    function test_five_tabs_subfilters_extras_navigation_search_and_path_isolation() {\n"
+            "      MockBus.reset()\n"
+            "      dash.resetPanel()\n"
+            "      compare(dash.tabs, ['files', 'apps', 'extras', 'history', 'settings'])\n"
+            "      dash.tab = 0; compare(dash.filters, ['changed', 'tracked', 'untracked', 'ignored']); compare(dash.tabName, 'files')\n"
+            "      dash.tab = 1; compare(dash.filters, ['user', 'defaults', 'catalog', 'all']); compare(dash.tabName, 'apps')\n"
+            "      dash.tab = 2; compare(dash.filters, ['launchers', 'plugins', 'themes']); compare(dash.tabName, 'extras')\n"
+            "      dash.tab = 3; compare(dash.filters, []); compare(dash.tabName, 'history')\n"
+            "      dash.tab = 4; compare(dash.filters, []); compare(dash.tabName, 'settings')\n"
+            "      // Extras -> Launchers shows Web and TUI folders directly without a Launchers wrapper\n"
+            "      dash.switchTab(2, 0)\n"
+            "      const extrasRows = [\n"
+            "        { name: 'launcher:Omarchy Maps', display_name: 'Omarchy Maps', category_path: ['launchers', 'web'], app_type: 'web', installed: true, stock_launcher: true, default: true },\n"
+            "        { name: 'launcher:Custom Docs', display_name: 'Custom Docs', category_path: ['launchers', 'web'], app_type: 'web', installed: true, custom: true, unmanaged: true },\n"
+            "        { name: 'launcher:Stats', display_name: 'Stats', category_path: ['launchers', 'tui'], app_type: 'tui', installed: true, custom: true, search_aliases: ['monitor'] }\n"
+            "      ]\n"
+            "      finishLast({ v: 1, ok: true, data: extrasRows, truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.length === 2 }, 300)\n"
+            "      compare(dash.extrasPath, ['launchers'])\n"
+            "      compare(dash.appRows.map(r => r.id), ['web', 'tui'])\n"
+            "      compare(dash.browsingAppFolder, false)\n"
+            "      dash.openRow(dash.appRows[0])\n"
+            "      tryVerify(function() { return dash.extrasPath.join('/') === 'launchers/web' }, 300)\n"
+            "      compare(dash.browsingAppFolder, true)\n"
+            "      compare(dash.appBreadcrumb(), 'TR:launchers / TR:category.launchers.web')\n"
+            "      compare(dash.appRows.length, 2)\n"
+            "      dash.list.currentIndex = 1\n"
+            "      dash.beginSearch()\n"
+            "      const field = searchField(dash)\n"
+            "      verify(!!field, 'search field missing')\n"
+            "      field.text = 'monitor'\n"
+            "      tryVerify(function() { return dash.appRows.length === 1 && dash.appRows[0].name === 'launcher:Stats' }, 300)\n"
+            "      dash.back()\n"
+            "      tryVerify(function() { return dash.extrasPath.join('/') === 'launchers/web' && dash.list.currentIndex === 1 }, 300)\n"
+            "      dash.back()\n"
+            "      tryVerify(function() { return dash.extrasPath.join('/') === 'launchers' && dash.list.current && dash.list.current.id === 'web' }, 300)\n"
+            "      // Apps and Extras keep separate folder paths\n"
+            "      dash.tab = 2\n"
+            "      dash.appPath = ['editor']\n"
+            "      dash.openAppFolder(['launchers', 'web'])\n"
+            "      compare(dash.extrasPath, ['launchers', 'web'])\n"
+            "      compare(dash.appPath, ['editor'])\n"
+            "      dash.tab = 1\n"
+            "      dash.extrasPath = ['themes']\n"
+            "      dash.openAppFolder(['editor'])\n"
+            "      compare(dash.appPath, ['editor'])\n"
+            "      compare(dash.extrasPath, ['themes'])\n"
+            "      dash.switchTab(1, 3)\n"
+            "      finishLast({ v: 1, ok: true, data: [{ name: 'neovim', display_name: 'Neovim', category_path: ['editor'], app_type: 'tui', installed: true }], truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.length === 1 }, 300)\n"
+            "      compare(dash.appPath, [])\n"
+            "      compare(dash.extrasPath, [])\n"
+            "      // Extras -> Plugins and Themes show flat items without wrapper folders\n"
+            "      dash.switchTab(2, 1)\n"
+            "      const pluginRow = { name: 'plugin:https://github.com/example/sample', display_name: 'Sample', extra_id: 'sample', category_path: ['plugins'], app_type: 'plugin', installed: true, supported: true, installer_kind: 'plugin' }\n"
+            "      finishLast({ v: 1, ok: true, data: [pluginRow], truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.length === 1 && !dash.appRows[0].folder }, 300)\n"
+            "      compare(dash.extrasPath, ['plugins'])\n"
+            "      compare(dash.browsingAppFolder, false)\n"
+            "      dash.switchTab(2, 2)\n"
+            "      const themeRow = { name: 'theme:https://github.com/example/omarchy-aurora-theme', display_name: 'Aurora', extra_id: 'aurora', category_path: ['themes'], app_type: 'theme', installed: true, supported: true, installer_kind: 'theme' }\n"
+            "      finishLast({ v: 1, ok: true, data: [themeRow], truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.length === 1 && !dash.appRows[0].folder }, 300)\n"
+            "      compare(dash.extrasPath, ['themes'])\n"
+            "      // Extras starts on Launchers with Web and TUI folders and wraps across 3 filters\n"
+            "      dash.switchTab(2, 0)\n"
+            "      finishLast({ v: 1, ok: true, data: extrasRows, truncated: false })\n"
+            "      tryVerify(function() { return dash.appRows.map(r => r.id).join(',') === 'web,tui' }, 300)\n"
+            "      dash.forceActiveFocus()\n"
+            "      keyClick(Qt.Key_3)\n"
+            "      compare(dash.sub, 2)\n"
+            "      compare(dash.extrasPath, ['themes'])\n"
+            "      keyClick(Qt.Key_1)\n"
+            "      compare(dash.sub, 0)\n"
+            "      compare(dash.extrasPath, ['launchers'])\n"
+            "      keyClick(Qt.Key_Left, Qt.ControlModifier)\n"
+            "      compare(dash.sub, 2)\n"
+            "      keyClick(Qt.Key_Right, Qt.ControlModifier)\n"
+            "      compare(dash.sub, 0)\n"
+            "      keyClick(Qt.Key_4)\n"
+            "      compare(dash.sub, 0)\n"
+            "      for (let i = 0; i < 6; i++) {\n"
+            "        const running = MockBus.procs.filter(p => p.running)\n"
+            "        if (!running.length) break\n"
+            "        const p = running[running.length - 1]\n"
+            "        p.emitStdout(JSON.stringify({ v: 1, ok: true, data: [], truncated: false }))\n"
+            "        p.finish(0)\n"
+            "        wait(20)\n"
+            "      }\n"
+            "      compare(MockBus.procs.filter(p => p.running).length, 0)\n"
             "    }\n"
             "    function test_compose_preview_errors_status_overflow_stale_reads_and_truncation() {\n"
             "      MockBus.reset()\n"
@@ -1719,7 +1868,7 @@ finally:
             "      // 2. Stale read & deferred queuedRead across Apps -> History -> Changed cannot land (Astra M1 / Neon L2)\n"
             "      dash.switchTab(1, 0)\n"
             "      const appP = MockBus.procs[MockBus.procs.length - 1]\n"
-            "      dash.switchTab(2)\n"
+            "      dash.switchTab(3)\n"
             "      const histP = MockBus.procs[MockBus.procs.length - 1]\n"
             "      dash.switchTab(0, 0)\n"
             "      histP.emitStdout(JSON.stringify({ v: 1, ok: true, data: [{ id: 'f'.repeat(40), time: 1, name: 'Stale' }], truncated: false }))\n"
@@ -1735,7 +1884,7 @@ finally:
             "      verify(dash.problem.indexOf('missingReviewToken') >= 0)\n"
             "      dash.back()\n"
             "      // 4. Truncated Apps/History list sets listOmittedBytes (Astra #7)\n"
-            "      dash.switchTab(2)\n"
+            "      dash.switchTab(3)\n"
             "      finishLast({ v: 1, ok: true, data: [{ id: 'e'.repeat(40), time: 1, name: 'One' }], truncated: true, omitted_bytes: 1234 })\n"
             "      compare(dash.listOmittedBytes, 1234)\n"
             "      // 5. Valid ready status with network.json error preserves local files & actions (Astra R2 H1 / Neon R2 H1)\n"
@@ -1943,6 +2092,1040 @@ finally:
             out, _ = proc.communicate(timeout=8)
             self.assertEqual(proc.returncode, 0, out)
             self.assertIn("QS_FILEVIEW_ATOMIC_OK", out)
+
+    def run_qml_case(self, qml_dir, filename, timeout=25):
+        p = subprocess.run(
+            [str(QMLTESTRUNNER), "-input", str(qml_dir / filename), "-import", str(qml_dir)],
+            cwd=qml_dir,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("0 failed, 0 skipped", p.stdout + p.stderr)
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_app_row_badges_install_button_and_plain_text_markup(self):
+        qml_dir = self.base / "qml_approw_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_approw.qml").write_text(
+            r"""
+import QtQuick
+import QtTest
+import qs.Commons
+import "Actions.js" as Actions
+import "components"
+Item {
+  id: root
+  width: 500; height: 300
+  property var entry: ({})
+  QtObject {
+    id: fakePanel
+    property string query: ""
+    property color warning: "#ccaa44"
+    property color accent: "#4488ff"
+    property color ink: "#ffffff"
+    property var actionIcons: ({ install: "installIcon" })
+    property var tr: ({
+      "tip.install": "Install %1",
+      "tip.unmanagedExtra": "Unmanaged extra",
+      "tip.unmanagedUnsupported": "Unmanaged unsupported",
+      "tip.manualInstall": "Manual install",
+      "skipShort": "Skip",
+      "installed": "Installed",
+      "help.aur": "AUR help"
+    })
+    function t(k) { return tr[k] !== undefined ? tr[k] : "TR:" + k }
+    function displayName(r) { return r.display_name || r.name }
+    function appCategoryLabel(p) { return p ? p.join(" / ") : "" }
+    function isAppDrifted(r) {
+      return !!(r && (r.change || r.unmanaged || (r.desired === "install" && !r.installed) || (r.desired === "remove" && r.installed)))
+    }
+    function preference(r) {
+      return r.desired === "install" ? "Keep installed" : r.desired === "remove" ? "Keep removed" : r.desired === "skip" ? "Skip install" : ""
+    }
+    function scopeLabel(s) { return s }
+    function scopePath(s) { return "~/.config/omasync/config.toml" }
+    function scopeFile(s) { return s === "local" ? "local.toml" : s === "shared" ? "config.toml" : s + ".toml" }
+    function openRow(r) {}
+    function terminal(args) {}
+  }
+  QtObject { id: fakeList; property var panel: fakePanel; property real width: 460 }
+  AppRow { id: row; index: 0; modelData: root.entry; list: fakeList }
+  TestCase {
+    name: "AppRowTests"
+    when: windowShown
+    function walk(o, out) {
+      if (!o) return
+      out.push(o)
+      var kids = o.children || []
+      for (var i = 0; i < kids.length; i++) walk(kids[i], out)
+    }
+    function objects() { var out = []; walk(root, out); return out }
+    function find(fn) {
+      var os = objects()
+      for (var i = 0; i < os.length; i++) if (fn(os[i])) return os[i]
+      return null
+    }
+    function findAll(fn) {
+      var os = objects(); var res = []
+      for (var i = 0; i < os.length; i++) if (fn(os[i])) res.push(os[i])
+      return res
+    }
+    function base(over) {
+      var e = {
+        name: "plugin:https://github.com/example/sample",
+        display_name: "Sample",
+        extra_id: "sample",
+        app_type: "plugin",
+        installed: true,
+        supported: true,
+        installer_kind: "plugin",
+        category_path: ["plugins"],
+        desired: "",
+        preference_scope: "",
+        preference_scopes: [],
+        unmanaged: false,
+        protected: false,
+        source: "GitHub",
+        version: ""
+      }
+      for (var k in over) e[k] = over[k]
+      return e
+    }
+    function test_skip_badge_and_unmanaged_warning_glyph() {
+      root.entry = base({desired: "skip", preference_scope: "shared", preference_scopes: ["shared"]})
+      wait(20)
+      var badge = find(function(o) { return o.text === "\u{F04AD}" })
+      verify(!!badge, "skip badge missing")
+      compare(badge.visible, true)
+      compare(badge.font.pixelSize, Math.round(Style.font.icon * 1.35))
+      var warn = find(function(o) { return o.text === "\u{F0026}" })
+      verify(!!warn, "warning glyph missing")
+      compare(warn.visible, false)
+      root.entry = base({installed: true, unmanaged: true, supported: true})
+      wait(20)
+      warn = find(function(o) { return o.text === "\u{F0026}" })
+      compare(warn.visible, true)
+      compare(warn.tip, "Unmanaged extra")
+      root.entry = base({installed: true, unmanaged: true, supported: false})
+      wait(20)
+      warn = find(function(o) { return o.text === "\u{F0026}" })
+      compare(warn.visible, true)
+      compare(warn.tip, "Unmanaged unsupported")
+    }
+    function test_quick_install_button_supported_and_unsupported() {
+      root.entry = base({installed: false, supported: true, desired: ""})
+      wait(20)
+      var btn = find(function(o) { return o.iconText === "installIcon" })
+      verify(!!btn, "install button missing")
+      compare(btn.visible, true)
+      root.entry = base({installed: false, supported: false, desired: ""})
+      wait(20)
+      btn = find(function(o) { return o.iconText === "installIcon" })
+      compare(btn.visible, false)
+      root.entry = base({installed: true, supported: true, desired: ""})
+      wait(20)
+      btn = find(function(o) { return o.iconText === "installIcon" })
+      compare(btn.visible, false)
+    }
+    function test_markup_metadata_is_plain_text_and_tooltips_are_neutralized() {
+      var markup = "<img src=\"https://example.invalid/x\">"
+      var markup2 = "<img src=\"https://example.invalid/y\">"
+      root.entry = base({
+        installed: false,
+        supported: true,
+        desired: "",
+        display_name: markup,
+        extra_id: markup2
+      })
+      wait(20)
+      var label = find(function(o) { return o.text === markup })
+      verify(!!label, "display label missing")
+      compare(label.textFormat, Text.PlainText)
+      compare(label.text, markup)
+      var btn = find(function(o) { return o.iconText === "installIcon" })
+      verify(!!btn, "install button missing")
+      verify(btn.tooltipText.indexOf("<") === -1, btn.tooltipText)
+      verify(btn.tooltipText.indexOf("\u2039img") !== -1, btn.tooltipText)
+      var tips = findAll(function(o) {
+        return typeof o.text === "string" && o.text.indexOf("\u2039img src=") !== -1
+      })
+      verify(tips.length >= 1, "expected neutralized tip text")
+      verify(tips[0].text.indexOf("<") === -1, tips[0].text)
+    }
+    function test_icons_alignment_aur_and_preference_tooltip() {
+      compare(Actions.preferenceIcon("install"), "\u{F0403}")
+      compare(Actions.preferenceIcon("remove"), "\u{F0404}")
+      compare(Actions.preferenceIcon("skip"), "\u{F04AD}")
+      compare(Actions.icons(false).forget, "\u{F073A}")
+      compare(Actions.icons(false).keep, "\u{F0403}")
+      compare(Actions.icons(false).save, "\u{F0403}")
+      compare(Actions.icons(false).exclude, "\u{F0404}")
+      compare(Actions.icons(false).skip, "\u{F04AD}")
+      root.entry = base({
+        installed: true,
+        unmanaged: true,
+        supported: true,
+        stock_launcher: true,
+        source: "AUR",
+        desired: "install",
+        preference_scope: "shared",
+        preference_scopes: ["shared"]
+      })
+      wait(20)
+      var warn = find(function(o) { return o.text === "\u{F0026}" })
+      var aur = find(function(o) { return o.text === "\u{F303}" })
+      var prefBadge = find(function(o) { return o.text === "\u{F0403}" })
+      var stock = find(function(o) { return o.text === "\ue900" })
+      verify(!!warn, "warning badge missing")
+      verify(!!aur, "AUR badge missing")
+      verify(!!prefBadge, "preference badge missing")
+      verify(!!stock, "stock badge missing")
+      compare(find(function(o) { return o.text === "AUR" }), null)
+      compare(find(function(o) { return o.text === "\u{F0205}" }), null)
+      var badges = [stock, warn, aur, prefBadge]
+      for (var i = 0; i < badges.length; i++) {
+        compare(badges[i].visible, true)
+        compare(badges[i].width, row.badgeWidth)
+        compare(badges[i].horizontalAlignment, Text.AlignHCenter)
+        verify(badges[i].Accessible.name.length > 0, "missing accessible name")
+      }
+      compare(String(warn.color).toLowerCase(), "#ccaa44")
+      compare(warn.tip, "Unmanaged extra")
+      compare(String(aur.color).toLowerCase(), "#4488ff")
+      compare(aur.tip, "AUR help")
+      compare(aur.Accessible.name, "AUR help")
+      compare(prefBadge.tip, "Keep installed · shared")
+      verify(prefBadge.tip.indexOf("~/.config") === -1, prefBadge.tip)
+      verify(prefBadge.tip.indexOf("/") === -1, prefBadge.tip)
+      compare(prefBadge.Accessible.name, prefBadge.tip)
+      var badgeRow = warn.parent
+      var order = [warn, stock, aur, prefBadge].map(function(b) { return badgeRow.children.indexOf(b) })
+      verify(order[0] < order[1] && order[1] < order[2] && order[2] < order[3], JSON.stringify(order))
+      compare(warn.transform.length, 1)
+      compare(warn.transform[0].x, -Style.space(2))
+      compare(stock.font.family, "omarchy")
+      compare(stock.font.pixelSize, Math.round(Style.font.icon * 0.85))
+      compare(stock.transform.length, 1)
+      compare(stock.transform[0].y, -Style.space(1))
+      compare(aur.font.pixelSize, Math.round(Style.font.icon * 0.86))
+      compare(prefBadge.font.pixelSize, Style.font.icon)
+    }
+  }
+}
+"""
+        )
+        self.run_qml_case(qml_dir, "tst_approw.qml")
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_apps_view_actions_metadata_scope_notes_and_drift_lines(self):
+        qml_dir = self.base / "qml_appsview_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_appsview.qml").write_text(
+            r"""
+import QtQuick
+import QtTest
+import "components"
+import "views"
+Item {
+  id: root
+  width: 500; height: 300
+  QtObject {
+    id: fakePanel
+    property int tab: 1
+    property string query: ""
+    property string scope: "shared"
+    property var appRows: []
+    property bool busy: false
+    property color ink: "#ffffff"
+    property color accent: "#4488ff"
+    property color warning: "#ccaa44"
+    property var tr: ({
+      "installed": "Installed",
+      "absent": "Not installed",
+      "activeTheme": "Active theme",
+      "linkedCheckout": "Linked checkout",
+      "expectedSlug": "expected folder: %1",
+      "unsupportedRemote": "Unsupported remote",
+      "labelStatus": "Status",
+      "labelCategory": "Category",
+      "labelType": "Type",
+      "labelOpens": "Opens",
+      "labelCommandFound": "Command found",
+      "yes": "Yes",
+      "no": "No",
+      "launcherRemoveNote": "Removing this shortcut does not uninstall the app.",
+      "appActions": "app actions",
+      "launcherAdoptNote": "adopt note",
+      "protectedLauncherNote": "protected launcher",
+      "manualUninstallNote": "manual note",
+      "labelTheme": "Theme",
+      "labelPlugin": "Plugin",
+      "labelRepository": "Repository",
+      "labelPin": "Pinned",
+      "labelSource": "Source",
+      "labelSaved": "Saved",
+      "unmanaged": "Unmanaged",
+      "unmanagedExtraNote": "Unmanaged extra note",
+      "unmanagedUnsupportedNote": "Unmanaged unsupported note",
+      "tip.driftKeep": "Keep drift",
+      "tip.driftExclude": "Exclude drift",
+      "keep": "Keep installed",
+      "exclude": "Keep removed",
+      "skip": "Skip install",
+      "alsoConfiguredIn": "Also configured in: %1",
+      "clearRevealsInherited": "Clearing %1 reveals %2",
+      "clearRevealsIgnored": "Clearing %1 will fall back to ignored in %2.",
+      "category.themes": "Themes",
+      "category.plugins": "Plugins",
+      "app.theme": "Theme",
+      "app.plugin": "Plugin",
+      "appExtraActions": "extra actions",
+      "unsupportedExtraNote": "unsupported note",
+      "protectedExtraNote": "protected note",
+      "emptyApps": "empty",
+      "loading": "loading",
+      "empty": "empty"
+    })
+    function t(k) { return tr[k] !== undefined ? tr[k] : k }
+    function listOf(v) { return !v || typeof v === "string" ? [] : (Array.isArray(v) ? v : []) }
+    function scopeLabel(s) { return s === "local" ? "This machine" : s === "shared" ? "All machines" : s }
+    function appCategoryLabel(p) {
+      return p && p.length ? (tr["category." + p.join(".")] || p[p.length - 1]) : ""
+    }
+    function appType(r) { return r.app_type ? (tr["app." + r.app_type] || r.app_type) : "" }
+    function preference(r) {
+      return r.desired === "install" ? tr.keep : r.desired === "remove" ? tr.exclude : r.desired === "skip" ? tr.skip : ""
+    }
+    function isAppDrifted(r) {
+      return !!(r && (r.change || r.unmanaged || (r.desired === "install" && !r.installed) || (r.desired === "remove" && r.installed)))
+    }
+    function openRow(r) {}
+  }
+  AppsView { id: apps; panel: fakePanel }
+  TestCase {
+    name: "AppsViewTests"
+    when: windowShown
+    function base(over) {
+      var e = {
+        name: "plugin:https://github.com/example/sample",
+        display_name: "Sample",
+        extra_id: "sample",
+        app_type: "plugin",
+        installed: true,
+        supported: true,
+        installer_kind: "plugin",
+        category_path: ["plugins"],
+        desired: "",
+        preference_scope: "",
+        preference_scopes: [],
+        unmanaged: false,
+        protected: false,
+        removable: true,
+        linked: false,
+        active_theme: false,
+        source: "GitHub",
+        url: "https://github.com/example/sample",
+        spec: "https://github.com/example/sample",
+        pin: "",
+        expected_slug: "",
+        version: "",
+        description: "",
+        note: "",
+        remove_reason: ""
+      }
+      for (var k in over) e[k] = over[k]
+      return e
+    }
+    function test_app_actions_supported_unsupported_active_linked_protected() {
+      var pinned = base({app_type:"web", name:"launcher:Demo", custom:true, desired:"install",
+        preference_scope:"local", preference_scopes:["shared","local"], preference_actions:{shared:"remove",local:"install"}})
+      compare(apps.appActions(pinned, "local"), ["remove","forget","exclude"])
+      compare(apps.appActions(pinned, "shared"), ["remove","keep","forget"])
+      compare(apps.appActions(pinned, "desktop"), ["remove","keep","exclude"])
+      compare(apps.appActions(base({}), "shared"), ["remove", "keep", "skip"])
+      compare(apps.appActions(base({installed: false}), "shared"), ["install", "keep", "skip"])
+      compare(
+        apps.appActions(base({installed: false, desired: "install", preference_scope: "shared", preference_scopes: ["shared"]}), "shared"),
+        ["install", "forget", "skip"]
+      )
+      compare(
+        apps.appActions(base({installed: true, desired: "install", preference_scope: "shared", preference_scopes: ["shared"]}), "local"),
+        ["remove", "keep", "skip"]
+      )
+      compare(apps.appActions(base({app_type: "theme", active_theme: true, removable: false}), "shared"), ["keep", "skip"])
+      compare(apps.appActions(base({linked: true, removable: false}), "shared"), ["keep", "skip"])
+      compare(apps.appActions(base({protected: true, removable: true}), "shared"), ["keep", "skip"])
+      compare(apps.appActions(base({supported: false, removable: true}), "shared"), ["remove"])
+      compare(
+        apps.appActions(base({supported: false, removable: true, desired: "install", preference_scope: "shared", preference_scopes: ["shared"]}), "shared"),
+        ["remove", "forget"]
+      )
+      compare(apps.appActions(base({supported: false, removable: false}), "shared"), [])
+      compare(
+        apps.appActions(base({app_type: "theme", supported: false, removable: false, desired: "skip", preference_scope: "local", preference_scopes: ["local"]}), "local"),
+        ["forget"]
+      )
+    }
+    function test_metadata_scope_notes_and_drift_line() {
+      var pin = "a".repeat(40)
+      var theme = base({
+        app_type: "theme",
+        installed: true,
+        version: "1.2.3",
+        active_theme: true,
+        category_path: ["themes"],
+        extra_id: "aurora",
+        expected_slug: "aurora",
+        pin: pin,
+        source: "GitHub",
+        url: "https://github.com/example/omarchy-aurora-theme",
+        desired: "install",
+        preference_scope: "shared",
+        preference_scopes: ["shared"]
+      })
+      var rows = apps.metadataRows(theme)
+      var byLabel = {}
+      for (var i = 0; i < rows.length; i++) byLabel[rows[i].label] = rows[i].value
+      compare(byLabel["Status:"], "Installed (1.2.3) · Active theme")
+      compare(byLabel["Category:"], "Themes")
+      compare(byLabel["Type:"], "Theme")
+      compare(byLabel["Theme:"], "aurora")
+      compare(byLabel["Repository:"], "https://github.com/example/omarchy-aurora-theme")
+      compare(byLabel["Pinned:"], "a".repeat(12))
+      compare(byLabel["Source:"], "GitHub")
+      compare(byLabel["Saved:"], "\u{F0403} Keep installed (All machines)")
+
+      var plugin = base({
+        app_type: "plugin",
+        installed: false,
+        display_name: "Sample",
+        extra_id: "sample",
+        source: "GitHub",
+        url: "",
+        supported: false
+      })
+      var pRows = apps.metadataRows(plugin)
+      var pBy = {}
+      for (var j = 0; j < pRows.length; j++) pBy[pRows[j].label] = pRows[j].value
+      compare(pBy["Status:"], "Not installed")
+      compare(pBy["Plugin:"], "sample")
+      compare(pBy["Type:"], "Plugin")
+      compare(pBy["Repository:"], "Unsupported remote")
+
+      var mismatch = base({app_type: "theme", installed: true, extra_id: "folder", expected_slug: "aurora"})
+      var mRows = apps.metadataRows(mismatch)
+      var mBy = {}
+      for (var k = 0; k < mRows.length; k++) mBy[mRows[k].label] = mRows[k].value
+      compare(mBy["Theme:"], "folder (expected folder: aurora)")
+
+      fakePanel.scope = "shared"
+      var scoped = base({
+        desired: "install",
+        preference_scope: "shared",
+        preference_scopes: ["shared", "desktop"],
+        inherited_scope: "desktop",
+        inherited_action: "install"
+      })
+      compare(apps.scopeNotes(scoped), "Also configured in: desktop\nClearing All machines reveals desktop")
+      var ignored = base({
+        desired: "install",
+        preference_scope: "shared",
+        preference_scopes: ["shared"],
+        inherited_scope: "local",
+        inherited_action: "ignore"
+      })
+      compare(apps.scopeNotes(ignored), "Clearing All machines will fall back to ignored in This machine.")
+      compare(apps.scopeNotes(base({})), "")
+
+      compare(apps.driftLine(base({change: "ahead of pin"})), "\u{F0026}  ahead of pin")
+      compare(apps.driftLine(base({unmanaged: true, supported: true})), "\u{F0026}  Unmanaged extra note")
+      compare(apps.driftLine(base({unmanaged: true, supported: false})), "\u{F0026}  Unmanaged unsupported note")
+      compare(apps.driftLine(base({installed: false, desired: "install"})), "\u{F0026}  Keep drift")
+      compare(apps.driftLine(base({installed: true, desired: "skip"})), "")
+      compare(apps.driftLine(base({installed: true})), "")
+    }
+    function test_launcher_detail_rows_and_remove_note() {
+      function rowMap(r) {
+        var out = {}
+        var rows = apps.metadataRows(r)
+        for (var i = 0; i < rows.length; i++) out[rows[i].label] = rows[i].value
+        return out
+      }
+      var system = base({
+        name: "launcher:Foot",
+        display_name: "Foot",
+        category_path: ["launchers", "system"],
+        app_type: "native",
+        installed: true,
+        default: true,
+        stock_launcher: true,
+        custom: false,
+        launch_target: "foot",
+        launch_found: true
+      })
+      var sm = rowMap(system)
+      compare(sm["Opens:"], "foot")
+      compare(sm["Command found:"], "Yes")
+      compare(apps.footer(system).indexOf("Removing this shortcut does not uninstall the app."), 0)
+
+      var tui = base({
+        name: "launcher:Monitor",
+        display_name: "Monitor",
+        category_path: ["launchers", "tui"],
+        app_type: "tui",
+        installed: true,
+        custom: true,
+        launch_target: "htop",
+        launch_found: false
+      })
+      var tm = rowMap(tui)
+      compare(tm["Opens:"], "htop")
+      compare(tm["Command found:"], "No")
+      compare(apps.footer(tui).indexOf("Removing this shortcut does not uninstall the app."), 0)
+      compare(apps.footer(Object.assign({}, tui, {change: "Target differs"})).indexOf("Removing this shortcut does not uninstall the app."), -1)
+
+      var web = base({
+        name: "launcher:Docs",
+        display_name: "Docs",
+        category_path: ["launchers", "web"],
+        app_type: "web",
+        installed: true,
+        default: true,
+        launch_target: "https://docs.example/"
+      })
+      var wm = rowMap(web)
+      compare(wm["Opens:"], "https://docs.example/")
+      compare(wm["Command found:"], undefined)
+      compare(apps.description(Object.assign({}, web, {description: "https://docs.example/?key=secret"})), "")
+      compare(apps.description(Object.assign({}, web, {launch_target: "", description: "https://docs.example/?key=secret"})), "")
+      compare(apps.footer(web).indexOf("Removing this shortcut does not uninstall the app."), -1)
+
+      var absentSystem = base({
+        name: "launcher:Foot",
+        category_path: ["launchers", "system"],
+        app_type: "native",
+        installed: false,
+        default: true,
+        stock_launcher: true,
+        launch_target: "foot",
+        launch_found: true
+      })
+      compare(apps.footer(absentSystem).indexOf("Removing this shortcut does not uninstall the app."), -1)
+
+      var unclear = base({
+        name: "launcher:Broken",
+        category_path: ["launchers", "system"],
+        app_type: "native",
+        installed: true,
+        default: true,
+        stock_launcher: true
+      })
+      var um = rowMap(unclear)
+      compare(um["Opens:"], undefined)
+      compare(um["Command found:"], undefined)
+    }
+  }
+}
+"""
+        )
+        self.run_qml_case(qml_dir, "tst_appsview.qml")
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_help_view_icon_glyphs_and_aur_accessibility(self):
+        qml_dir = self.base / "qml_helpview_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_helpview.qml").write_text(
+            r"""
+import QtQuick
+import QtTest
+import "views"
+Item {
+  id: root
+  width: 500; height: 600
+  QtObject {
+    id: fakePanel
+    property string tabName: "apps"
+    property color accent: "#4488ff"
+    property color ink: "#ffffff"
+    property var actionIcons: ({ back: "backIcon" })
+    property var host: ({ glyphs: ({}) })
+    property var tr: ({ "help.aur": "AUR help" })
+    function t(k) { return tr[k] !== undefined ? tr[k] : "TR:" + k }
+    function toggleHelp() {}
+  }
+  HelpView { id: help; panel: fakePanel; width: 500; height: 600 }
+  TestCase {
+    name: "HelpViewTests"
+    when: windowShown
+    function walk(o, out) {
+      if (!o) return
+      out.push(o)
+      var kids = o.children || []
+      for (var i = 0; i < kids.length; i++) walk(kids[i], out)
+    }
+    function objects() { var out = []; walk(root, out); return out }
+    function find(fn) {
+      var os = objects()
+      for (var i = 0; i < os.length; i++) if (fn(os[i])) return os[i]
+      return null
+    }
+    function test_help_icons() {
+      compare(help.termLabel("aur"), "\u{F303}")
+      compare(help.termTip("aur"), "AUR help")
+      compare(String(help.termColor("aur")).toLowerCase(), "#4488ff")
+      compare(help.termTip("keep"), "")
+      compare(help.termLabel("keep"), "\u{F0403}  TR:keep")
+      compare(help.termLabel("save"), "\u{F0403}  TR:save")
+      compare(help.termLabel("exclude"), "\u{F0404}  TR:exclude")
+      compare(help.termLabel("skip"), "\u{F04AD}  TR:skip")
+      compare(help.termLabel("forget"), "\u{F073A}  TR:forget")
+      compare(help.termLabel("drift"), "\u{F0026}  TR:drift")
+      compare(help.termLabel("unmanaged"), "\u{F0026}  TR:unmanaged")
+      wait(20)
+      var aur = find(function(o) { return o.text === "\u{F303}" })
+      verify(!!aur, "AUR help term missing")
+      compare(String(aur.color).toLowerCase(), "#4488ff")
+      compare(aur.tip, "AUR help")
+      compare(aur.Accessible.name, "AUR help")
+      compare(find(function(o) { return o.text === "TR:aur" }), null)
+    }
+  }
+}
+"""
+        )
+        self.run_qml_case(qml_dir, "tst_helpview.qml")
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_dashboard_scope_row_skip_action_and_divider(self):
+        qml_dir = self.base / "qml_dashboard_extras_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_dashboard_extras.qml").write_text(
+            r"""
+import QtQuick
+import QtTest
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+Item {
+  width: 526; height: 484
+  QtObject {
+    id: fakeHost
+    property string executable: "/fake/omasync"
+    property bool fetching: false
+    property int refreshCount: 0
+    property bool closed: false
+    signal summaryAboutToChange()
+    property var summary: ({
+      ready: true, configured: true, branch: "main", upstream: "origin/main",
+      profile: "shared", ahead: 0, behind: 0, checked: 1700000000,
+      files: []
+    })
+    function applySummary(next) { summaryAboutToChange(); summary = next }
+    function refresh() { refreshCount += 1 }
+    function close() { closed = true }
+  }
+  QtObject {
+    id: fakeStrings
+    property var tr: ({
+      "scope": "Applies to",
+      "sharedScope": "All machines",
+      "localScope": "This machine",
+      "keep": "Keep installed",
+      "exclude": "Keep removed",
+      "skip": "Skip install",
+      "skipShort": "Skip",
+      "remove": "Uninstall",
+      "install": "Install",
+      "back": "Back",
+      "forget": "Clear preference",
+      "clearPreference": "Clear %1",
+      "tip.keep": "Include",
+      "tip.exclude": "Offer remove",
+      "tip.skip": "Skip note",
+      "help.skip": "Skip help",
+      "helpTitle": "%1 help",
+      "loading": "Working",
+      "hint": "Hint",
+      "keys": "Keys",
+      "actionKeys": "Actions",
+      "filterHint": "Filter",
+      "reviewKeys": "Review",
+      "reviewCancel": "Cancel",
+      "emptyApps": "Empty",
+      "noMatchingApps": "No match",
+      "app.plugin": "Plugin",
+      "app.theme": "Theme",
+      "labelStatus": "Status",
+      "labelCategory": "Category",
+      "labelType": "Type",
+      "labelPlugin": "Plugin",
+      "labelTheme": "Theme",
+      "labelRepository": "Repository",
+      "labelPin": "Pinned",
+      "labelSource": "Source",
+      "labelSaved": "Saved",
+      "unsupportedRemote": "Unsupported",
+      "unmanaged": "Unmanaged",
+      "unmanagedExtraNote": "Unmanaged note",
+      "unsupportedExtraNote": "Unsupported note",
+      "appExtraActions": "Extra actions",
+      "installed": "Installed"
+    })
+    function t(k) { return tr[k] !== undefined ? tr[k] : "TR:" + k }
+    function tn(k, n) { return "TR:" + k + ":" + n + ":%1" }
+  }
+  Dashboard {
+    id: dash
+    anchors.fill: parent
+    host: fakeHost
+    strings: fakeStrings
+  }
+  TestCase {
+    name: "DashboardExtrasTests"
+    when: windowShown
+    function walk(o, out) {
+      if (!o) return
+      out.push(o)
+      var kids = o.children || []
+      for (var i = 0; i < kids.length; i++) walk(kids[i], out)
+    }
+    function objects() { var out = []; walk(dash, out); return out }
+    function find(fn) {
+      var os = objects()
+      for (var i = 0; i < os.length; i++) if (fn(os[i])) return os[i]
+      return null
+    }
+    function findAll(fn) {
+      var os = objects(); var res = []
+      for (var i = 0; i < os.length; i++) if (fn(os[i])) res.push(os[i])
+      return res
+    }
+    function base(over) {
+      var e = {
+        name: "plugin:https://github.com/example/sample",
+        display_name: "Sample",
+        extra_id: "sample",
+        app_type: "plugin",
+        installed: true,
+        supported: true,
+        installer_kind: "plugin",
+        category_path: ["plugins"],
+        desired: "",
+        preference_scope: "",
+        preference_scopes: [],
+        unmanaged: true,
+        protected: false,
+        removable: true,
+        linked: false,
+        active_theme: false,
+        source: "GitHub",
+        url: "https://github.com/example/sample",
+        spec: "https://github.com/example/sample",
+        pin: "",
+        expected_slug: "",
+        version: "",
+        description: "",
+        note: "",
+        remove_reason: ""
+      }
+      for (var k in over) e[k] = over[k]
+      return e
+    }
+    function openItem(e) {
+      dash.tab = 2
+      dash.item = e
+      dash.scope = "shared"
+      dash.problem = ""
+      dash.detail = ""
+      dash.pending = null
+      dash.composing = false
+      dash.appPath = []
+      wait(20)
+    }
+    function scopeRowObj() {
+      var label = find(function(o) { return o.text === "Applies to:" })
+      verify(!!label, "scope label missing")
+      return label.parent
+    }
+    function test_scope_row_hidden_for_unsupported_extras() {
+      openItem(base({supported: false, app_type: "plugin"}))
+      compare(scopeRowObj().visible, false)
+      openItem(base({supported: false, app_type: "theme", name: "theme:unsupported:forest", extra_id: "forest"}))
+      compare(scopeRowObj().visible, false)
+      openItem(base({supported: true, app_type: "plugin"}))
+      compare(scopeRowObj().visible, true)
+    }
+    function test_skip_action_and_action_row_divider() {
+      openItem(base({supported: true}))
+      compare(dash.actions, ["back", "remove", "keep", "skip"])
+      dash.action("skip")
+      verify(!!dash.pending, "pending missing")
+      compare(dash.pending.args, ["--yes", "apps", "remember", "plugin:https://github.com/example/sample", "skip", "shared"])
+      compare(dash.pending.description, "apps remember plugin:https://github.com/example/sample skip shared")
+      dash.pending = null
+      wait(20)
+      var rows = findAll(function(o) { return typeof o.showDivider === "boolean" })
+      verify(rows.length >= 4, JSON.stringify(rows.length))
+      var byData = {}
+      for (var i = 0; i < rows.length; i++) byData[rows[i].modelData] = rows[i].showDivider
+      compare(byData["back"], false)
+      compare(byData["remove"], false)
+      compare(byData["keep"], true)
+      compare(byData["skip"], false)
+      openItem(base({installed: false, supported: true, desired: ""}))
+      compare(dash.actions, ["back", "install", "keep", "skip"])
+      wait(20)
+      rows = findAll(function(o) { return typeof o.showDivider === "boolean" })
+      byData = {}
+      for (var j = 0; j < rows.length; j++) byData[rows[j].modelData] = rows[j].showDivider
+      compare(byData["install"], false)
+      compare(byData["keep"], true)
+      compare(byData["skip"], false)
+    }
+    function test_extra_remember_preserves_exact_url_casing() {
+      var row = base({
+        app_type: "theme",
+        installer_kind: "theme",
+        category_path: ["themes"],
+        name: "theme:https://github.com/example/omarchy-rose-theme",
+        url: "https://github.com/Example/Omarchy-Rose-Theme",
+        spec: "https://github.com/Example/Omarchy-Rose-Theme",
+        extra_id: "omarchy-rose-theme",
+        display_name: "Omarchy Rose Theme",
+        installed: true,
+        supported: true,
+        unmanaged: true,
+        desired: "skip",
+        preference_scope: "shared",
+        preference_scopes: ["shared"]
+      })
+      var expectedTarget = "theme:https://github.com/Example/Omarchy-Rose-Theme"
+      var cases = [["keep", "install"], ["skip", "skip"], ["forget", "forget"]]
+      for (var i = 0; i < cases.length; i++) {
+        var actionName = cases[i][0]
+        row = Object.assign({}, row, {desired: actionName === "skip" ? "install" : "skip"})
+        openItem(row)
+        compare(dash.actions.indexOf(row.desired === "install" ? "keep" : "skip"), -1)
+        verify(dash.actions.indexOf(actionName) >= 0, "action missing: " + actionName)
+        dash.action(actionName)
+        verify(!!dash.pending, "pending missing for " + actionName)
+        compare(dash.pending.args, ["--yes", "apps", "remember", expectedTarget, cases[i][1], "shared"])
+        verify(dash.pending.description.indexOf(expectedTarget) >= 0, dash.pending.description)
+        dash.pending = null
+        wait(20)
+      }
+    }
+    function test_clear_preference_action_reuses_preference_icon_and_urgent_color() {
+      openItem(base({
+        desired: "install",
+        preference_scope: "shared",
+        preference_scopes: ["shared"]
+      }))
+      verify(dash.actions.indexOf("forget") >= 0, JSON.stringify(dash.actions))
+      compare(dash.actionIcon("forget"), "\u{F0403}")
+      compare(dash.actionTip("forget"), "Clear Keep installed")
+      wait(20)
+      var button = find(function(o) {
+        return o.icon === "\u{F0403}" && o.label === "Clear preference"
+      })
+      verify(!!button, "clear preference button missing")
+      compare(button.tip, "Clear Keep installed")
+      verify(button.tip.charAt(button.tip.length - 1) !== ".", button.tip)
+      compare(String(button.iconColor).toLowerCase(), "#dd4444")
+    }
+  }
+}
+"""
+        )
+        self.run_qml_case(qml_dir, "tst_dashboard_extras.qml")
+
+    def test_i18n_keys_exist_for_help_apps_and_dashboard(self):
+        en = json.loads((ROOT / "i18n/en.json").read_text())
+
+        def literal_keys_in_calls(source):
+            keys = []
+            n = len(source)
+            pattern = re.compile(r"\b(?:t|tr|tn|count)\s*\(")
+            for match in pattern.finditer(source):
+                if "function " in source[max(0, match.start() - 14) : match.start()]:
+                    continue
+                start = match.end() - 1
+                depth = 0
+                j = start
+                in_str = None
+                esc = False
+                while j < n:
+                    ch = source[j]
+                    if in_str:
+                        if esc:
+                            esc = False
+                        elif ch == "\\":
+                            esc = True
+                        elif ch == in_str:
+                            in_str = None
+                    else:
+                        if ch in ('"', "'"):
+                            in_str = ch
+                        elif ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    j += 1
+                arg = source[start + 1 : j]
+                for lit in re.finditer(r'"((?:[^"\\]|\\.)*)"', arg):
+                    pre = arg[: lit.start()]
+                    post = arg[lit.end() :]
+                    if re.search(r"[=!]==?\s*$", pre) or re.match(r"^\s*[=!]==?", post):
+                        continue
+                    keys.append(lit.group(1))
+            return keys
+
+        for rel in (
+            "views/HelpView.qml",
+            "views/AppsView.qml",
+            "components/AppRow.qml",
+            "AppGroups.js",
+            "Dashboard.qml",
+        ):
+            source = (ROOT / rel).read_text()
+            for key in literal_keys_in_calls(source):
+                if not key or len(key) == 1:
+                    continue
+                if key.endswith(".") or key in (
+                    "app.",
+                    "tip.",
+                    "help.",
+                    "key.",
+                    "shortcut.",
+                    "category.",
+                    "legend.",
+                    "file.",
+                ):
+                    continue
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.+-]*", key):
+                    with self.subTest(file=rel, key=key):
+                        self.assertIn(key, en)
+                        self.assertTrue(en[key])
+
+        help_qml = (ROOT / "views/HelpView.qml").read_text()
+        sections_block = help_qml.split("readonly property var sections:", 1)[1].split(
+            "readonly property var shortcuts:", 1
+        )[0]
+        tip_list = {
+            "ownerOnly",
+            "user",
+            "defaults",
+            "catalog",
+            "all",
+            "launchers",
+            "plugins",
+            "themes",
+            "changed",
+            "tracked",
+            "untracked",
+            "ignored",
+            "keep",
+            "exclude",
+            "skip",
+        }
+        for body in re.findall(r"\[([^\[\]]+)\]", sections_block):
+            items = re.findall(r'"([^"]+)"', body)
+            self.assertTrue(items)
+            with self.subTest(helpSectionTitle=items[0]):
+                self.assertIn(items[0], en)
+            for term in items[1:]:
+                with self.subTest(helpTerm=term):
+                    if len(term) == 1:
+                        key = "tip.conflict" if term == "U" else "file." + term
+                        self.assertIn(key, en)
+                        continue
+                    self.assertIn(term, en)
+                    meaning = "tip." + term if term in tip_list else "help." + term.removeprefix("app.")
+                    if term.startswith("history."):
+                        meaning = term.removesuffix("Short")
+                    self.assertIn(meaning, en)
+                    self.assertTrue(en[meaning])
+        shortcuts_block = help_qml.split("readonly property var shortcuts:", 1)[1].split(
+            "readonly property var folderGlyphs:", 1
+        )[0]
+        shortcut_names = {"navigate", "actions", "refresh", "back"}
+        for _name, body in re.findall(r"(\w+):\s*\[(.*?)\]", shortcuts_block, re.DOTALL):
+            shortcut_names.update(re.findall(r'"([^"]+)"', body))
+        for name in sorted(shortcut_names):
+            with self.subTest(shortcut=name):
+                self.assertIn("key." + name, en)
+                self.assertIn("shortcut." + name, en)
+        for key in (
+            "files",
+            "apps",
+            "extras",
+            "launchers",
+            "plugins",
+            "themes",
+            "history",
+            "settings",
+            "helpTitle",
+            "helpKeys",
+            "shortcuts",
+            "icons",
+            "back",
+        ):
+            self.assertIn(key, en)
+        for key, value in en.items():
+            if key.startswith("tip.") and isinstance(value, str):
+                with self.subTest(tooltip=key):
+                    self.assertFalse(value.rstrip().endswith("."), value)
+        for legend in ("clean", "dirty", "ahead", "behind", "diverged", "error", "busy", "setup"):
+            self.assertIn("legend." + legend, en)
+        for app_type in ("native", "web", "tui", "cli", "system", "plugin", "theme", "unknown"):
+            self.assertIn("app." + app_type, en)
+            self.assertIn("help." + app_type, en)
+        for category in (
+            "desktop",
+            "launchers",
+            "launchers.system",
+            "launchers.web",
+            "launchers.tui",
+            "browser",
+            "service",
+            "editor",
+            "terminal",
+            "ai",
+            "ai.desktop",
+            "ai.cli",
+            "dictation",
+            "development",
+            "cli",
+            "tui",
+            "gaming",
+            "plugins",
+            "themes",
+            "system",
+            "system.core",
+            "system.appearance",
+            "system.libraries",
+            "other",
+        ):
+            self.assertIn("category." + category, en)
+        for tip in ("keep", "exclude", "skip"):
+            self.assertIn("tip." + tip, en)
+        self.assertIn("filterHintExtras", en)
+        self.assertIn("key.filtersExtras", en)
+        dashboard_qml = (ROOT / "Dashboard.qml").read_text()
+        self.assertIn('page.t("tip.scopePath").arg(page.scopeFile(modelData))', dashboard_qml)
+        settings_qml = (ROOT / "views/SettingsView.qml").read_text()
+        self.assertIn("row.panel.scopePath(row.entry.name)", settings_qml)
 
 
 if __name__ == "__main__":

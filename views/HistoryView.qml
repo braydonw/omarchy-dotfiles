@@ -6,7 +6,7 @@ import "../components/Safe.js" as Safe
 
 EntryList {
   id: history
-  model: panel.tab === 2 ? panel.filtered : []
+  model: panel.tab === 3 ? panel.filtered : []
   delegate: EntryRow {
     id: row
     readonly property string syncState: row.entry.sync || "synced"

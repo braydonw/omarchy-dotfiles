@@ -16,7 +16,7 @@ MAX_LABEL_LEN = 80
 
 TOP_ORDER = (
     "desktop",
-    "web",
+    "launchers",
     "browser",
     "service",
     "editor",
@@ -32,144 +32,29 @@ TOP_ORDER = (
 )
 
 SUB_ORDER = {
-    "web": ("builtin", "custom"),
+    "launchers": ("web", "tui", "system"),
     "ai": ("desktop", "cli"),
-    "system": ("core", "fonts", "libraries", "launchers"),
+    "system": ("core", "appearance", "libraries"),
 }
 
-DISPLAY_OVERRIDES = {
-    "cursor-bin": "Cursor",
-    "grok-cli": "Grok Build",
-    "bitwarden": "Bitwarden",
-    "bitwarden-cli": "Bitwarden CLI",
-    "visual-studio-code-bin": "VSCode",
-    "nordvpn-bin": "NordVPN",
-    "tailscale": "Tailscale",
-    "1password": "1Password",
-    "dropbox": "Dropbox",
-    "signal-desktop": "Signal",
-    "slack-desktop": "Slack",
-    "notion-desktop": "Notion",
-    "once-bin": "ONCE",
-    "sunshine": "Sunshine",
-    "microsoft": "Microsoft 365",
-    "dingtalk-bin": "DingTalk",
-    "wechat-bin": "WeChat",
-    "google-chrome": "Chrome",
-    "chromium": "Chromium",
-    "brave-bin": "Brave",
-    "brave-origin-bin": "Brave Origin",
-    "microsoft-edge-stable-bin": "Edge",
-    "firefox": "Firefox",
-    "zen-browser-bin": "Zen",
-    "ladybird-bin": "Ladybird",
-    "alacritty": "Alacritty",
-    "foot": "Foot",
-    "ghostty": "Ghostty",
-    "kitty": "Kitty",
-    "zed": "Zed",
-    "helix": "Helix",
-    "vim": "Vim",
-    "omarchy-emacs": "Emacs",
-    "sublime-text-4": "Sublime Text",
-    "nvim": "Neovim",
-    "neovim": "Neovim",
-    "plain": "Plain",
-    "superwhisper-bin": "Superwhisper",
-    "voxtype-bin": "Voxtype",
-    "hex-bin": "Hex",
-    "ai-herdr-desktop": "Herdr Desktop",
-    "hermes-desktop": "Hermes Desktop",
-    "openai-codex-desktop": "ChatGPT Desktop",
-    "claude-desktop": "Claude Desktop",
-    "t3code-bin": "T3 Code",
-    "lmstudio-bin": "LM Studio",
-    "opencode-desktop": "OpenCode Desktop",
-    "amp-desktop-bin": "Amp Desktop",
-    "antigravity": "Antigravity Desktop",
-    "grok-bot": "Grok Bot",
-    "openclaw": "OpenClaw",
-    "perplexity": "Perplexity",
-    "claude-code": "Claude Code",
-    "openai-codex": "Codex",
-    "opencode": "OpenCode",
-    "amp-cli": "Amp",
-    "antigravity-cli": "Antigravity",
-    "github-copilot-cli": "GitHub Copilot",
-    "crush-bin": "Crush",
-    "cursor-cli": "Cursor CLI",
-    "deepseek-dsh": "DeepSeek Harness",
-    "devin-cli": "Devin",
-    "freebuff": "Freebuff",
-    "kilocode-cli": "Kilo",
-    "kimi-code": "Kimi Code",
-    "minimax-code": "MiniMax Code",
-    "muse-code": "Muse Code",
-    "oh-my-pi": "Oh My Pi",
-    "openrouter-ori": "Ori",
-    "qwen-code": "Qwen Code",
-    "ollama": "Ollama",
-    "ollama-cuda": "Ollama",
-    "ollama-rocm": "Ollama",
-    "ollama-vulkan": "Ollama",
-    "basecamp-cli": "Basecamp CLI",
-    "hey-cli": "HEY CLI",
-    "cloudflare-cli": "Cloudflare CLI",
-    "github-cli": "GitHub CLI",
-    "hunk": "Hunk",
-    "docker-dbs": "Docker DB",
-    "gaming-tools": "Gaming Tools",
-    "gpu-lib32": "32-bit GPU Libraries",
-    "geforce-now": "NVIDIA GeForce NOW",
-    "xbox-cloud": "Xbox Cloud Gaming",
-    "xpadneo-dkms": "Xbox Controllers",
-    "battlenet": "Battle.net",
-    "epic-games-launcher-bin": "Epic Games",
-    "heroic-games-launcher-bin": "Heroic Launcher",
-    "minecraft-launcher": "Minecraft",
-    "moonlight-qt": "Moonlight",
-    "retroarch": "RetroArch",
-    "steam": "Steam",
-    "lutris": "Lutris",
-    "dev-ruby": "Ruby on Rails",
-    "dev-node": "Node.js",
-    "dev-bun": "Bun",
-    "dev-deno": "Deno",
-    "dev-go": "Go",
-    "dev-python": "Python",
-    "dev-php": "PHP",
-    "dev-laravel": "Laravel",
-    "dev-symfony": "Symfony",
-    "dev-elixir": "Elixir",
-    "dev-phoenix": "Phoenix",
-    "dev-zig": "Zig",
-    "dev-rust": "Rust",
-    "dev-java": "Java",
-    "dev-dotnet": ".NET",
-    "dev-ocaml": "OCaml",
-    "dev-clojure": "Clojure",
-    "dev-scala": "Scala",
-    "obsidian": "Obsidian",
-    "libreoffice-fresh": "LibreOffice",
-    "localsend": "LocalSend",
-    "folio": "Folio",
-    "omacalc": "Omacalc",
-    "omacut": "Omacut",
-    "omasnap": "Omasnap",
-    "omaview": "Omaview",
-    "omawrite": "Omawrite",
-    "pinta": "Pinta",
-    "aether": "Aether",
-    "fantasi": "Fantasi",
-    "flowtunes": "Flowtunes",
-    "gliff": "Gliff",
-    "hype": "Hype",
-    "monologue": "Monologue",
-    "papers": "Papers",
-    "signed": "Signed",
-    "gnome-disk-utility": "Disks",
-    "sqlitebrowser": "DB Browser for SQLite",
-}
+# Package families that are always part of the system.
+_SYSTEM_FAMILIES = (
+    "bluez",
+    "cups",
+    "fcitx5",
+    "gvfs-",
+    "hypr",
+    "linux-",
+    "nvidia-",
+    "omarchy-",
+    "pipewire-",
+    "wireplumber",
+    "xdg-",
+    "xorg-",
+)
+
+# Folders of commands, where the package name is what you type.
+_COMMAND_FOLDERS = frozenset({"cli", "tui", "development", "other"})
 
 _WRAPPER = "omarchy-launch-floating-terminal-with-presentation"
 _PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
@@ -243,15 +128,6 @@ _ROUTE_KEYS = {
     ("gaming", "gpu-lib32"): "gpu-lib32",
 }
 
-_STOCK_INTERNAL_LAUNCHERS = frozenset(
-    {
-        "foot",
-        "omarchy-browser",
-        "omarchy-launch-editor",
-        "omarchy-terminal",
-    }
-)
-
 _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     # Bundled desktop apps
     "aether": ("desktop",),
@@ -277,7 +153,6 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     # Browsers, terminals, editors, dictation
     "google-chrome": ("browser",),
     "foot": ("terminal",),
-    "nvim": ("editor",),
     "neovim": ("editor",),
     "plain": ("editor",),
     "vi": ("editor",),
@@ -358,34 +233,10 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "yt-dlp": ("cli",),
     "zbar": ("cli",),
     "zoxide": ("cli",),
-    # Fonts & themes
-    "adwaita-cursors": ("system", "fonts"),
-    "gnome-themes-extra": ("system", "fonts"),
-    "maplemono-nf-cn-basic": ("system", "fonts"),
-    "noto-fonts": ("system", "fonts"),
-    "noto-fonts-cjk-vf": ("system", "fonts"),
-    "noto-fonts-emoji": ("system", "fonts"),
-    "omarchy-themes-intros": ("system", "fonts"),
-    "omarchy-themes-loops": ("system", "fonts"),
-    "terminus-font": ("system", "fonts"),
-    "ttf-jetbrains-mono-nerd-basic": ("system", "fonts"),
-    "woff2-font-awesome": ("system", "fonts"),
+    # Appearance: fonts, cursors, icon packs, GTK themes, and theme media
+    "maplemono-nf-cn-basic": ("system", "appearance"),
     # Libraries & runtimes
-    "dotnet-runtime": ("system", "libraries"),
-    "libsecret": ("system", "libraries"),
-    "libvips": ("system", "libraries"),
-    "libyaml": ("system", "libraries"),
     "lua51": ("system", "libraries"),
-    "mariadb-libs": ("system", "libraries"),
-    "postgresql-libs": ("system", "libraries"),
-    "python-gobject": ("system", "libraries"),
-    "python-poetry-core": ("system", "libraries"),
-    "qt6-base": ("system", "libraries"),
-    "qt6-declarative": ("system", "libraries"),
-    "qt6-imageformats": ("system", "libraries"),
-    "qt6-multimedia": ("system", "libraries"),
-    "qt6-svg": ("system", "libraries"),
-    "qt6-wayland": ("system", "libraries"),
     "qtengine": ("system", "libraries"),
     "tesseract-data-eng": ("system", "libraries"),
     "wlroots0.20": ("system", "libraries"),
@@ -397,15 +248,9 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "avahi": ("system", "core"),
     "base-devel": ("system", "core"),
     "bash-completion": ("system", "core"),
-    "bluez": ("system", "core"),
-    "bluez-tools": ("system", "core"),
-    "bluez-utils": ("system", "core"),
     "bolt": ("system", "core"),
     "brightnessctl": ("system", "core"),
     "crun": ("system", "core"),
-    "cups": ("system", "core"),
-    "cups-filters": ("system", "core"),
-    "cups-pk-helper": ("system", "core"),
     "ddcutil": ("system", "core"),
     "dmidecode": ("system", "core"),
     "dosfstools": ("system", "core"),
@@ -414,28 +259,12 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "exfatprogs": ("system", "core"),
     "expac": ("system", "core"),
     "fakeroot": ("system", "core"),
-    "fcitx5": ("system", "core"),
-    "fcitx5-chewing": ("system", "core"),
-    "fcitx5-chinese-addons": ("system", "core"),
-    "fcitx5-gtk": ("system", "core"),
-    "fcitx5-hangul": ("system", "core"),
-    "fcitx5-mozc": ("system", "core"),
-    "fcitx5-qt": ("system", "core"),
-    "fcitx5-table-extra": ("system", "core"),
     "fontconfig": ("system", "core"),
     "ghostscript": ("system", "core"),
     "gnome-keyring": ("system", "core"),
     "gpu-screen-recorder": ("system", "core"),
     "greetd": ("system", "core"),
     "grim": ("system", "core"),
-    "gvfs-mtp": ("system", "core"),
-    "gvfs-nfs": ("system", "core"),
-    "gvfs-smb": ("system", "core"),
-    "hyprland": ("system", "core"),
-    "hyprland-guiutils": ("system", "core"),
-    "hyprland-preview-share-picker": ("system", "core"),
-    "hyprpicker": ("system", "core"),
-    "hyprsunset": ("system", "core"),
     "inetutils": ("system", "core"),
     "inotify-tools": ("system", "core"),
     "inxi": ("system", "core"),
@@ -445,12 +274,6 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "mkinitcpio": ("system", "core"),
     "networkmanager": ("system", "core"),
     "nss-mdns": ("system", "core"),
-    "omarchy-boot-secure": ("system", "core"),
-    "omarchy-hyprland-titlebars": ("system", "core"),
-    "omarchy-local-ai": ("system", "core"),
-    "omarchy-nvim": ("system", "core"),
-    "omarchy-power-profiles-daemon": ("system", "core"),
-    "omarchy-screensaver": ("system", "core"),
     "owe": ("system", "core"),
     "owe-lockfeed": ("system", "core"),
     "pacman-contrib": ("system", "core"),
@@ -476,12 +299,8 @@ _CURATED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "usbutils": ("system", "core"),
     "uwsm": ("system", "core"),
     "wireless-regdb": ("system", "core"),
-    "wireplumber": ("system", "core"),
     "wl-clipboard": ("system", "core"),
     "wtype": ("system", "core"),
-    "xdg-terminal-exec": ("system", "core"),
-    "xdg-user-dirs": ("system", "core"),
-    "xorg-xrandr": ("system", "core"),
     "yay": ("system", "core"),
 }
 
@@ -830,7 +649,7 @@ def menu_entries(
         if menu_id == "install.ai.cli.ollama":
             entries["ollama"] = {
                 "key": "ollama",
-                "display_name": DISPLAY_OVERRIDES["ollama"],
+                "display_name": _sanitize_label(spec.get("label", ""), "ollama"),
                 "category_path": ["ai", "cli"],
                 "search_aliases": _dedupe_aliases(sorted(_OLLAMA_PACKAGES)),
                 "installer_kind": "manual",
@@ -853,12 +672,11 @@ def menu_entries(
 
         key = parsed["key"]
         raw_label = spec.get("label", key)
-        display_name = DISPLAY_OVERRIDES.get(key, _sanitize_label(raw_label, key))
+        display_name = _sanitize_label(raw_label, key)
         eligible = _eval_when(spec.get("when", ""), region=region, arch=arch, page_size=page_size)
         aliases = _dedupe_aliases(
             key,
             display_name,
-            "" if key in DISPLAY_OVERRIDES else raw_label,
             menu_id.rsplit(".", 1)[-1],
             parsed["route"][-1] if parsed["route"] else "",
         )
@@ -876,6 +694,30 @@ def menu_entries(
             "menu_only": parsed["installer_kind"] != "omarchy",
         }
     return entries
+
+
+def menu_labels(om_path: Path) -> dict[str, str]:
+    """Map simplified names to the labels Omarchy's own menu uses for apps."""
+    menu_file = Path(om_path) / "default/omarchy/omarchy-menu.jsonc"
+    raw = read_bounded(menu_file, MAX_JSONC_BYTES, root=Path(om_path))
+    try:
+        data = parse_jsonc((raw or b"{}").decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return {}
+    known: dict[str, str] = {}
+    for menu_id, spec in data.items():
+        parts = str(menu_id).split(".")
+        if not isinstance(spec, dict) or "action" not in spec or len(parts) < 3:
+            continue
+        if parts[0] != "install" and parts[:2] != ["setup", "default"]:
+            continue
+        if label := _sanitize_label(spec.get("label", ""), ""):
+            if parts[0] == "setup":
+                known.setdefault(label_key(parts[-1]), label)
+            if parts[0] == "setup" or _menu_category_path(menu_id):
+                known.setdefault(label_key(label), label)
+    known.pop("", None)
+    return known
 
 
 def _normalize_command_entry(
@@ -931,7 +773,7 @@ def _normalize_command_entry(
         cat_path = ["other"]
         norm_op = op_category
 
-    display_name = DISPLAY_OVERRIDES.get(key, _sanitize_label(choice_label, key))
+    display_name = _sanitize_label(choice_label, key)
     aliases = _dedupe_aliases(key, display_name, extra_aliases)
     return {
         "key": key,
@@ -976,9 +818,7 @@ def discover_catalog(
         if target_key and target_key in catalog:
             existing = catalog[target_key]
             # Keep command catalog's authoritative route and op_category.
-            existing["display_name"] = DISPLAY_OVERRIDES.get(
-                target_key, _sanitize_label(item["display_name"], existing["display_name"])
-            )
+            existing["display_name"] = _sanitize_label(item["display_name"], existing["display_name"])
             if item["category_path"]:
                 existing["category_path"] = list(item["category_path"])
             existing["search_aliases"] = _dedupe_aliases(
@@ -991,11 +831,12 @@ def discover_catalog(
             if item["note"]:
                 existing["note"] = item["note"]
             existing["menu_only"] = False
+            existing["in_menu"] = True
             continue
 
         catalog[menu_key] = {
             "key": menu_key,
-            "display_name": DISPLAY_OVERRIDES.get(menu_key, item["display_name"]),
+            "display_name": item["display_name"],
             "category_path": list(item["category_path"]),
             "search_aliases": _dedupe_aliases(menu_key, item["display_name"], item["search_aliases"]),
             "installer_kind": item["installer_kind"],
@@ -1108,6 +949,7 @@ def _read_desktop_metadata(
         return None
     manifest = raw_manifest.decode("utf-8", errors="replace")
 
+    found = []
     for entry in re.findall(r"^usr/share/applications/([^/\n]+\.desktop)$", manifest, re.MULTILINE):
         fields = _parse_desktop_fields(Path(applications_dir) / entry, root=Path(applications_dir))
         if not fields:
@@ -1120,8 +962,47 @@ def _read_desktop_metadata(
         cat_path = _category_from_desktop_fields(fields) or (
             ["tui"] if fields.get("Terminal", "").lower() == "true" else ["desktop"]
         )
-        return (cat_path, display)
-    return None
+        found.append((cat_path, display))
+    if not found:
+        return None
+    # A suite such as LibreOffice ships one entry per program, so use the words they share.
+    shared = os.path.commonprefix([display.split() for _, display in found])
+    return (found[0][0], " ".join(shared) or found[0][1])
+
+
+def is_package_name(text: str) -> bool:
+    return bool(_PKG_RE.fullmatch(text))
+
+
+def label_key(text: str) -> str:
+    """Reduce a name to letters and digits, so `nodejs` matches `Node.js`."""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _package_label(
+    key: str,
+    cat_path: list[str],
+    known: dict[str, str],
+    desktop_name: str,
+    provider: str | None,
+    command: str,
+) -> str:
+    """Name a package from Omarchy's menu or its desktop file, never from a list kept here.
+
+    System packages and command-line tools without either keep their exact package name.
+    """
+    if cat_path[0] == "system":
+        return _sanitize_label(key, key)
+    base = re.sub(r"-(bin|cli)$", "", key)
+    label = known.get(label_key(provider or key)) or known.get(label_key(base))
+    if not label and cat_path[0] not in _COMMAND_FOLDERS:
+        label = desktop_name or " ".join(word.capitalize() for word in re.split(r"[-_]", base))
+    return _sanitize_label(_cli_label(key, label) if label else command, key)
+
+
+def _cli_label(key: str, label: str) -> str:
+    """Tell a command-line companion from the app it shares a name with."""
+    return f"{label} CLI" if key.endswith("-cli") and "cli" not in label.lower().split() else label
 
 
 def classify_package(
@@ -1132,37 +1013,50 @@ def classify_package(
     local_db: Path | None = None,
     applications_dir: Path | None = None,
     version: str = "",
+    known: dict[str, str] | None = None,
+    provider: str | None = None,
 ) -> tuple[list[str], str, list[str]]:
     """Classify an installed or catalog package into (category_path, display_name, search_aliases)."""
+    known = known or {}
+    cat_path = None
+    aliases = ()
     if catalog_entry is not None:
         cat_path = list(catalog_entry.get("category_path") or ["other"])
-        display = _sanitize_label(
-            DISPLAY_OVERRIDES.get(key, catalog_entry.get("display_name", key)),
-            key,
-        )
-        aliases = _dedupe_aliases(key, display, catalog_entry.get("search_aliases", ()))
-        return (cat_path, display, aliases)
+        aliases = catalog_entry.get("search_aliases", ())
+        label = catalog_entry.get("display_name", key)
+        if label != label.lower():  # A real name from the menu, not a command argument.
+            display = _sanitize_label(_cli_label(key, label) if cat_path == ["cli"] else label, key)
+            return (cat_path, display, _dedupe_aliases(key, display, aliases))
+    elif curated := _CURATED_CATEGORIES.get(key) or _CURATED_CATEGORIES.get(provider):
+        cat_path = list(curated)
+    elif key.startswith(_SYSTEM_FAMILIES):
+        cat_path = _guess_category(key, app_type)  # Even when it ships a settings window.
 
-    if key in _CURATED_CATEGORIES:
-        cat_path = list(_CURATED_CATEGORIES[key])
-        display = _sanitize_label(DISPLAY_OVERRIDES.get(key, key), key)
-        return (cat_path, display, _dedupe_aliases(key, display))
+    meta = None
+    if (
+        local_db is not None
+        and applications_dir is not None
+        and version
+        and (cat_path is None or cat_path[0] not in (*_COMMAND_FOLDERS, "system"))
+    ):
+        meta = _read_desktop_metadata(provider or key, version, local_db, applications_dir)
+    desktop_name = meta[1] if meta else ""
+    if cat_path is None:
+        cat_path = meta[0] if meta else _guess_category(key, app_type)
+    display = _package_label(
+        key, cat_path, known, desktop_name, provider, (catalog_entry or {}).get("display_name") or key
+    )
+    return (cat_path, display, _dedupe_aliases(key, display, desktop_name, aliases))
 
-    if local_db is not None and applications_dir is not None and version:
-        meta = _read_desktop_metadata(key, version, local_db, applications_dir)
-        if meta is not None:
-            cat_path, display = meta
-            display = _sanitize_label(DISPLAY_OVERRIDES.get(key, display), key)
-            return (cat_path, display, _dedupe_aliases(key, display))
 
-    display = _sanitize_label(DISPLAY_OVERRIDES.get(key, key), key)
+def _guess_category(key: str, app_type: str) -> list[str]:
     low = key.lower()
     if (
         low.startswith(("ttf-", "otf-", "noto-fonts"))
         or low.endswith(("-font", "-fonts", "-themes", "-theme", "-icons", "-cursors"))
         or any(tok in low for tok in ("-font-", "-themes-", "-icons-", "-cursors-"))
     ):
-        cat_path = ["system", "fonts"]
+        cat_path = ["system", "appearance"]
     elif (
         low.endswith(("-libs", "-runtime"))
         or low.startswith(
@@ -1181,11 +1075,7 @@ def classify_package(
         or (low.startswith("lib") and not low.startswith("libreoffice"))
     ):
         cat_path = ["system", "libraries"]
-    elif (
-        low.startswith(("linux-", "nvidia-", "pipewire-", "xorg-", "omarchy-"))
-        or low.endswith(("-dkms", "-ucode"))
-        or app_type == "system"
-    ):
+    elif low.startswith(_SYSTEM_FAMILIES) or low.endswith(("-dkms", "-ucode")) or app_type == "system":
         cat_path = ["system", "core"]
     elif app_type == "tui":
         cat_path = ["tui"]
@@ -1195,7 +1085,7 @@ def classify_package(
         cat_path = ["desktop"]
     else:
         cat_path = ["other"]
-    return (cat_path, display, _dedupe_aliases(key, display))
+    return cat_path
 
 
 def classify_launcher(
@@ -1208,28 +1098,25 @@ def classify_launcher(
     catalog_paths: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], str, list[str]]:
     """Classify a desktop launcher into (category_path, display_name, search_aliases)."""
-    display = _sanitize_label(title, title)
     fields = _parse_desktop_fields(desktop_path) if desktop_path is not None else None
     desktop_name = _sanitize_label(fields.get("Name", ""), "") if fields else ""
-    aliases = _dedupe_aliases(display, title, desktop_name)
-    if stock and title in _STOCK_INTERNAL_LAUNCHERS:
-        return (["system", "launchers"], display, aliases)
-    if app_type == "web":
-        return (["web", "builtin" if stock and not custom else "custom"], display, aliases)
-    if (
-        fields
-        and not custom
-        and not stock
-        and (fields.get("NoDisplay", "").lower() == "true" or fields.get("Hidden", "").lower() == "true")
+    display = "Agent" if stock and title == "omarchy-agent" else _sanitize_label(title, title)
+    if desktop_name and (
+        re.fullmatch(r"omarchy-agent-[a-z0-9-]+", title) or (stock and app_type not in ("web", "tui"))
     ):
-        return (["system", "launchers"], display, aliases)
+        display = desktop_name
+    aliases = _dedupe_aliases(display, title, desktop_name)
+    if app_type == "web":
+        return (["launchers", "web"], display, aliases)
     if app_type == "tui":
-        return (["tui"], display, aliases)
+        return (["launchers", "tui"], display, aliases)
+    if stock:
+        return (["launchers", "system"], display, aliases)
     if fields:
         cat_path = _category_from_desktop_fields(fields)
         if cat_path:
             return (cat_path, display, aliases)
-    if not custom and not stock and catalog_paths:
+    if not custom and catalog_paths:
         low = title.lower()
         matched = catalog_paths.get(low) or catalog_paths.get(f"{low}-bin")
         if matched and matched[0] not in ("other", "system"):

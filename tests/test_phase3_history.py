@@ -313,7 +313,8 @@ class Phase3HistoryTests(unittest.TestCase):
             'if (item.id) return item.sync === "unpulled" ? ["back","compare","pull"] : ["back","compare","restore"]',
             dashboard_qml,
         )
-        self.assertIn('if (tabIdx === 2) return r.id ? "commit:" + String(r.id) : ""', dashboard_qml)
+        self.assertIn("if (tabIdx === 1 || tabIdx === 2) return AppGroups.rowKey(r)", dashboard_qml)
+        self.assertIn('if (tabIdx === 3) return r.id ? "commit:" + String(r.id) : ""', dashboard_qml)
 
     def test_history_preserves_git_order_with_skewed_author_dates(self):
         self.push_main()

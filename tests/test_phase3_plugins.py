@@ -231,6 +231,7 @@ spec = cfg.parse_plugin_spec("https://github.com/Example/Sample")
 assert spec == {
     "raw": "https://github.com/Example/Sample",
     "canonical": "https://github.com/example/sample",
+    "https_url": "https://github.com/Example/Sample",
     "clone_url": "https://github.com/Example/Sample.git",
     "owner": "Example",
     "repo": "Sample",
@@ -364,13 +365,31 @@ for bad in ("https://gitlab.com/o/r", "https://github.com/o/r@main"):
 import configuration as cfg
 cfg.apps.inventory = lambda config, **kw: []
 wrong = "https://github.com/example/sample-pro"
-assert cfg.operations({"plugins": {"install": [wrong]}}) == [{
+ops = cfg.operations({"plugins": {"install": [wrong]}})
+assert len(ops) == 2, ops
+plugin_op = next(item for item in ops if item["kind"] == "plugin")
+assert plugin_op == {
     "kind": "plugin",
     "name": wrong,
     "url": "https://github.com/example/sample-pro.git",
     "canonical": "https://github.com/example/sample-pro",
     "pin": "",
-}]
+}, plugin_op
+unmanaged = next(item for item in ops if item["kind"] == "plugin-unmanaged")
+assert unmanaged == {
+    "kind": "plugin-unmanaged",
+    "advisory": True,
+    "name": "https://github.com/example/sample",
+    "plugin_id": "example.sample",
+    "extra_id": "example.sample",
+    "url": "https://github.com/Example/Sample",
+    "supported": True,
+    "unsupported_reason": "",
+    "value": (
+        "Unmanaged plugin example.sample (https://github.com/example/sample). "
+        "Run omasync plugins adopt or add to [plugins]."
+    ),
+}, unmanaged
 assert cfg.operations({"plugins": {"install": ["https://github.com/EXAMPLE/SAMPLE.git"]}}) == []
 assert cfg.operations({"plugins": {"install": ["https://github.com/example/sample"]}}) == []
 exact = "https://github.com/Example/Sample@" + __C1__

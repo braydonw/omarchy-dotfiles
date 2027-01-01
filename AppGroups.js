@@ -1,15 +1,15 @@
 .pragma library
 
 var TOP_ORDER = [
-  "desktop", "web", "browser", "service", "editor",
+  "desktop", "launchers", "browser", "service", "editor",
   "terminal", "ai", "dictation", "development", "cli",
-  "tui", "gaming", "system", "other"
+  "tui", "gaming", "plugins", "themes", "system", "other"
 ]
 
 var SUB_ORDER = {
-  web: ["builtin", "custom"],
+  launchers: ["web", "tui", "system"],
   ai: ["desktop", "cli"],
-  system: ["core", "fonts", "libraries", "launchers"]
+  system: ["core", "appearance", "libraries"]
 }
 
 function toList(v) {
@@ -59,22 +59,24 @@ function categoryPathLabel(path, t) {
   return labels.join(" / ")
 }
 
-function breadcrumbText(path, filterLabel, t) {
+function breadcrumbText(path, filterLabel, t, skip) {
   var parts = toList(path).filter(function(seg) { return !!seg })
+  var skipCount = Number(skip) || 0
   var labels = []
   if (filterLabel) labels.push(String(filterLabel))
   for (var i = 0; i < parts.length; i++) {
+    if (i < skipCount) continue
     labels.push(categoryLabel(parts.slice(0, i + 1), t))
   }
   return labels.join(" / ")
 }
 
 function isDrifted(r) {
-  return !!(r && (r.change || (r.desired === "install" && !r.installed) || (r.desired === "remove" && !!r.installed)))
+  return !!(r && (r.change || r.unmanaged || (r.desired === "install" && !r.installed) || (r.desired === "remove" && !!r.installed)))
 }
 
 function entryLabel(r) {
-  return String((r && (r.display_name || r.name)) || "").replace(/^launcher:/, "")
+  return String((r && (r.display_name || r.name)) || "").replace(/^(launcher|plugin|theme):/, "")
 }
 
 function rowKey(r) {
@@ -103,8 +105,14 @@ function matchesQuery(r, q, t) {
     String(r.desired || ""),
     String(r.change || ""),
     String(r.preference_scope || ""),
+    String(r.url || ""),
+    String(r.extra_id || ""),
+    String(r.expected_slug || ""),
+    String(r.pin || ""),
+    r.unmanaged ? tr("unmanaged") : "",
     r.app_type ? tr("app." + r.app_type) : "",
-    r.desired === "install" ? tr("keep") : r.desired === "remove" ? tr("exclude") : "",
+    r.desired === "install" ? tr("keep") : r.desired === "remove" ? tr("exclude") : r.desired === "skip" ? tr("skip") : "",
+    r.desired === "skip" ? tr("skipShort") : "",
     r.desired ? tr("configured") : "",
     r.custom ? tr("custom") : "",
     r.default ? tr("defaults") : "",
@@ -204,10 +212,12 @@ function buildRows(entries, path, query, t) {
   return folderRows.concat(directApps)
 }
 
-function validPath(entries, path) {
+function validPath(entries, path, minimum) {
   var list = toList(entries)
+  var base = toList(minimum)
   var p = toList(path)
-  while (p.length > 0) {
+  if (base.length && !startsWithPath(p, base)) p = base.slice()
+  while (p.length > base.length) {
     var found = false
     for (var i = 0; i < list.length; i++) {
       if (startsWithPath(normPath(list[i]), p)) {

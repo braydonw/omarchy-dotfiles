@@ -1,27 +1,28 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
-import ctypes
 import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
-import tempfile
-import time
-from pathlib import Path
+import subprocess
+import tomllib
 
 import app_catalog
 import apps
+import extras
 import launchers
-import secret_scan
 import tasks
 from common import (
     CONFIG,
     HOME,
     LOCAL,
+    NAME,
     OM,
     SHARED,
+    atomic,
     backup,
     clean,
     dump,
@@ -31,121 +32,61 @@ from common import (
     non_cancellable,
     open_dir_chain,
     profile,
+    read_bytes_under,
     read_json_under,
     read_text_under,
+    render_update,
     require,
     run,
-    scrubbed_git_env,
+    unlink_under,
     update,
 )
 
+ctypes = extras.ctypes
+secret_scan = extras.secret_scan
+scrubbed_git_env = extras.scrubbed_git_env
+
+
+parse_plugin_spec = extras.parse_plugin_spec
+parse_theme_spec = extras.parse_theme_spec
+normalize_github_origin = extras.normalize_github_origin
+installed_themes = extras.installed_themes
+current_theme_slug = extras.current_theme_slug
+is_bundled_theme = extras.is_bundled_theme
+snapshot = extras.snapshot
+plugin_drift = extras.plugin_drift
+theme_drift = extras.theme_drift
+unmanaged_plugins = extras.unmanaged_plugins
+unmanaged_themes = extras.unmanaged_themes
+plan_items = extras.plan_items
+inventory_rows = extras.inventory_rows
+install_plugin = extras.install_plugin
+install_theme = extras.install_theme
+remove_plugin = extras.remove_plugin
+remove_theme = extras.remove_theme
+check_removable = extras.check_removable
+preview_remove = extras.preview_remove
+
+_plugin_git = extras._plugin_git
+_plugin_pin_drift = extras._plugin_pin_drift
+_checkout_plugin = extras._checkout_plugin
+_validate_plugin_manifest = extras._validate_plugin_manifest
+_verify_staged_clean = extras._verify_staged_clean
+_rename_noreplace = extras._rename_noreplace
+_path_exists = extras._path_exists
+
+STOCK_GROUPS = ("install", "remove", "ignore")
 SCHEMA = {
     "apps": ("install", "remove", "aur", "packages", "ignore"),
-    "webapps": ("install", "remove", "ignore"),
-    "launchers": ("web", "tui"),
+    "launchers": ("omarchy", "web", "tui"),
     "plugins": ("install", "skip"),
-    "defaults": ("browser", "terminal", "editor", "dictation", "agent"),
+    "themes": ("install", "skip"),
+    "defaults": ("agent", "browser", "dictation", "editor", "terminal"),
     "sync": ("check_interval",),
-    "notifications": ("remote_changes", "uncommitted_after", "unpushed_after"),
-    "setup": ("run",),
+    "notifications": ("remote_changes", "default_changes", "uncommitted_after", "unpushed_after"),
+    "setup": ("run", "remove_preinstalls"),
 }
-
-PLUGIN_OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-PLUGIN_REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}")
-PLUGIN_PIN_RE = re.compile(r"[0-9a-fA-F]{40}")
-PLUGIN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-PLUGIN_SPEC_HELP = (
-    "Use a GitHub HTTPS plugin URL like https://github.com/owner/repo[.git][@<40-hex-commit>]."
-)
-_RENAME_NOREPLACE = 1
-
-
-def parse_plugin_spec(value):
-    require(
-        isinstance(value, str) and value.isprintable() and 0 < len(value) < 250,
-        PLUGIN_SPEC_HELP,
-    )
-    require(not value.startswith("-"), "Plugin URL cannot start with '-'.")
-    require(
-        not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value),
-        "Plugin URL cannot contain whitespace or control characters.",
-    )
-    require("?" not in value and "#" not in value, PLUGIN_SPEC_HELP)
-    require(value[:8].lower() == "https://", PLUGIN_SPEC_HELP)
-    rest = value[8:]
-    require("/" in rest, PLUGIN_SPEC_HELP)
-    host, tail = rest.split("/", 1)
-    require(host.lower() == "github.com", "Plugin URL host must be github.com.")
-    require(tail.count("@") <= 1, "Plugin URL only allows a single @<40-hex-commit> pin.")
-    path, pin = tail, ""
-    if "@" in tail:
-        path, raw_pin = tail.split("@", 1)
-        require(
-            PLUGIN_PIN_RE.fullmatch(raw_pin) is not None,
-            "Plugin pin must be a full 40-character hexadecimal commit SHA.",
-        )
-        pin = raw_pin.lower()
-    segments = path.split("/")
-    require(len(segments) == 2 and all(segments), "Plugin URL must contain owner and repository only.")
-    owner, raw_repo = segments
-    require(PLUGIN_OWNER_RE.fullmatch(owner) is not None, f"Invalid GitHub owner: {owner!r}")
-    repo = raw_repo[:-4] if raw_repo.lower().endswith(".git") else raw_repo
-    require(
-        PLUGIN_REPO_RE.fullmatch(repo) is not None and repo not in (".", "..", ".git"),
-        f"Invalid GitHub repository: {raw_repo!r}",
-    )
-    return {
-        "raw": value,
-        "canonical": f"https://github.com/{owner.lower()}/{repo.lower()}",
-        "clone_url": f"https://github.com/{owner}/{repo}.git",
-        "owner": owner,
-        "repo": repo,
-        "pin": pin,
-    }
-
-
-def normalize_github_origin(url):
-    if not isinstance(url, str):
-        return ""
-    url = url.strip()
-    if not url or "?" in url or "#" in url:
-        return ""
-    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
-        return ""
-    lower = url.lower()
-    host, path = "", ""
-    if lower.startswith("https://"):
-        rest = url[8:]
-        if "@" in rest or "/" not in rest:
-            return ""
-        host, path = rest.split("/", 1)
-    elif lower.startswith("ssh://"):
-        rest = url[6:]
-        if "/" not in rest:
-            return ""
-        authority, path = rest.split("/", 1)
-        if authority.lower() != "git@github.com":
-            return ""
-        host = "github.com"
-    elif lower.startswith("git@github.com:"):
-        host = "github.com"
-        path = url[len("git@github.com:") :]
-    else:
-        return ""
-    if host.lower() != "github.com":
-        return ""
-    path = path.rstrip("/")
-    parts = path.split("/")
-    if len(parts) != 2:
-        return ""
-    owner, repo = parts
-    if repo.lower().endswith(".git"):
-        repo = repo[:-4]
-    if PLUGIN_OWNER_RE.fullmatch(owner) is None or PLUGIN_REPO_RE.fullmatch(repo) is None:
-        return ""
-    if repo in (".", "..", ".git"):
-        return ""
-    return f"https://github.com/{owner.lower()}/{repo.lower()}"
+LOCAL_ONLY = ("machine", "repository", "checkpoints")
 
 
 def profiles():
@@ -175,7 +116,23 @@ def identity(section, value, group=None, *, pinned=frozenset()):
         return apps.canonical_key(value, literal=(group in ("aur", "packages")), pinned=pinned)
     if section == "plugins":
         return parse_plugin_spec(value)["canonical"]
+    if section == "themes":
+        return parse_theme_spec(value)["canonical"]
     return value
+
+
+def _merge_stock_groups(out, table):
+    for key, val in table.items():
+        require(key in STOCK_GROUPS, f"Unknown setting: launchers.omarchy.{key}")
+        require(
+            isinstance(val, list) and len(val) <= 500, f"Expected a list for launchers.omarchy.{key}"
+        )
+        for v in val:
+            launchers.stock_name(v)
+            for group in STOCK_GROUPS:
+                if group in out:
+                    out[group] = [x for x in out[group] if x != v]
+            out.setdefault(key, []).append(v)
 
 
 def merge(layers, local_layer=None):
@@ -188,13 +145,42 @@ def merge(layers, local_layer=None):
             if section == "version":
                 continue
             require(section in SCHEMA and isinstance(table, dict), f"Unknown section: {section}")
+            if section == "launchers":
+                out = cfg.setdefault("launchers", {})
+                for key, val in table.items():
+                    require(key in SCHEMA["launchers"], f"Unknown setting: launchers.{key}")
+                    if key == "omarchy":
+                        require(isinstance(val, dict), "Expected a [launchers.omarchy] table")
+                        stock = out.setdefault("omarchy", {})
+                        _merge_stock_groups(stock, val)
+                        continue
+                    require(
+                        isinstance(val, list) and len(val) <= 500,
+                        f"Expected a list for launchers.{key}",
+                    )
+                    for v in val:
+                        title = launchers.validate(key, v)
+                        require(title not in seen, f"Duplicate launcher: {title}")
+                        seen.add(title)
+                        if source is local_layer:
+                            v = dict(v, _local=True)
+                        resolved = identity(section, v, key, pinned=pinned)
+                        for group in ("web", "tui"):
+                            entries = out.get(group, [])
+                            out[group] = [
+                                x
+                                for x in entries
+                                if identity(section, x, group, pinned=pinned) != resolved
+                            ]
+                        out.setdefault(key, []).append(v)
+                continue
             out = cfg.setdefault(section, {})
             for key, val in table.items():
                 require(key in SCHEMA[section], f"Unknown setting: {section}.{key}")
                 if section == "defaults":
                     out[key] = name(val)
-                elif key == "remote_changes":
-                    require(type(val) is bool, "remote_changes must be true or false")
+                elif key in ("remote_changes", "default_changes", "remove_preinstalls"):
+                    require(type(val) is bool, f"{key} must be true or false")
                     out[key] = val
                 elif section in ("sync", "notifications"):
                     delay = seconds(val)
@@ -206,15 +192,11 @@ def merge(layers, local_layer=None):
                         isinstance(val, list) and len(val) <= 500, f"Expected a list for {section}.{key}"
                     )
                     for v in val:
-                        if section == "launchers":
-                            title = launchers.validate(key, v)
-                            require(title not in seen, f"Duplicate launcher: {title}")
-                            seen.add(title)
-                            if source is local_layer:
-                                v = dict(v, _local=True)
-                            ident = v
-                        elif section == "plugins":
+                        if section == "plugins":
                             parse_plugin_spec(v)
+                            ident = v
+                        elif section == "themes":
+                            parse_theme_spec(v)
                             ident = v
                         else:
                             require(
@@ -226,6 +208,8 @@ def merge(layers, local_layer=None):
                                 name(v)
                         resolved = identity(section, ident, key, pinned=pinned)
                         for group, entries in out.items():
+                            if section == "setup" and group != "run":
+                                continue
                             out[group] = [
                                 x
                                 for x in entries
@@ -234,29 +218,24 @@ def merge(layers, local_layer=None):
                         if section == "apps" and key in ("aur", "packages"):
                             pinned.add(v)
                         out.setdefault(key, []).append(v)
-    web_names = {
-        v
-        for source in layers
-        for entries in source.get("webapps", {}).values()
-        if isinstance(entries, list)
-        for v in entries
-        if isinstance(v, str)
-    }
-    launcher_names = {
-        v["name"]
-        for source in layers
-        for entries in source.get("launchers", {}).values()
-        if isinstance(entries, list)
-        for v in entries
-        if isinstance(v, dict) and isinstance(v.get("name"), str)
-    }
-    overlap = sorted(web_names & launcher_names)
+    stock_names = {title for titles in launchers.stock_preferences(cfg).values() for title in titles}
+    launcher_names = set(launchers.definitions(cfg))
+    overlap = sorted(stock_names & launcher_names)
     require(
         not overlap,
-        "Use webapps only for stock launchers and launchers for custom launchers: " + ", ".join(overlap),
+        "Use launchers.omarchy only for stock launchers and launchers.web or launchers.tui for custom ones: "
+        + ", ".join(overlap),
     )
     custom = launchers.definitions(cfg)
     require(len({launchers.slug(t) for t in custom}) == len(custom), "Conflicting launcher icon names")
+    theme_slugs = {}
+    for raw in cfg.get("themes", {}).get("install", []):
+        spec = parse_theme_spec(raw)
+        slug = spec["slug"]
+        previous = theme_slugs.get(slug)
+        if previous is not None and previous != spec["canonical"]:
+            raise ValueError(f"Conflicting theme folder name: {slug}")
+        theme_slugs[slug] = spec["canonical"]
     return cfg
 
 
@@ -266,7 +245,7 @@ def _layers(which=None):
     data = [("shared", load(SHARED))]
     if which != "shared":
         data.append((which, load(layer(which))))
-    local_layer = {k: v for k, v in load(LOCAL).items() if k in SCHEMA or k == "version"}
+    local_layer = {k: v for k, v in load(LOCAL).items() if k not in LOCAL_ONLY}
     data.append(("local", local_layer))
     return data, local_layer
 
@@ -276,10 +255,42 @@ def config(which=None):
     return merge([source for _, source in data], local_layer)
 
 
+def _stock_history(history, scope_name, table):
+    if not isinstance(table, dict):
+        return
+    for group, entries in table.items():
+        if group == "ignore":
+            action = "ignore"
+        elif group in ("install", "remove"):
+            action = group
+        else:
+            continue
+        for v in entries:
+            history.setdefault("launcher:" + v, []).append((scope_name, action))
+
+
+class Provenance(dict):
+    """Where each saved preference comes from, and the last layer that mentions each name."""
+
+    def __init__(self):
+        super().__init__()
+        self.ranks = {}
+        self.events = {}
+
+    def inherited(self, names):
+        """Return the choice that clearing the latest one reveals when these names mean one package."""
+        events = [(rank, scope, action) for k in names for rank, scope, action in self.events.get(k, [])]
+        latest = max((rank for rank, _, _ in events), default=0)
+        below = [event for event in events if event[0] < latest]
+        _, scope, action = max(below, key=lambda event: event[0], default=(0, "", ""))
+        return scope, action
+
+
 def config_with_provenance(which=None):
     data, local_layer = _layers(which)
     cfg = merge([source for _, source in data], local_layer)
     history = {}
+    extra_history = {}
     pinned = set()
     for scope_name, source in data:
         apps_table = source.get("apps", {})
@@ -295,21 +306,31 @@ def config_with_provenance(which=None):
                 for v in entries:
                     k = identity("apps", v, group, pinned=pinned)
                     history.setdefault(k, []).append((scope_name, "ignore"))
-        web_table = source.get("webapps", {})
-        for group, entries in web_table.items():
-            if group in ("install", "remove"):
-                for v in entries:
-                    history.setdefault("launcher:" + v, []).append((scope_name, group))
-            elif group == "ignore":
-                for v in entries:
-                    history.setdefault("launcher:" + v, []).append((scope_name, "ignore"))
         launchers_table = source.get("launchers", {})
+        if not isinstance(launchers_table, dict):
+            launchers_table = {}
+        _stock_history(history, scope_name, launchers_table.get("omarchy"))
         for kind in ("web", "tui"):
             for v in launchers_table.get(kind, []):
                 history.setdefault("launcher:" + v["name"], []).append(
                     (scope_name, v.get("state", "install"))
                 )
-    prov = {}
+        for section, parser, prefix in (
+            ("plugins", parse_plugin_spec, "plugin:"),
+            ("themes", parse_theme_spec, "theme:"),
+        ):
+            table = source.get(section, {})
+            if not isinstance(table, dict):
+                continue
+            for group in ("install", "skip"):
+                for raw in table.get(group, []):
+                    spec = parser(raw)
+                    key = prefix + spec["canonical"]
+                    extra_history.setdefault(key, []).append((scope_name, group, raw, spec["pin"]))
+    prov = Provenance()
+    order = [scope_name for scope_name, _ in data]
+    prov.ranks = {k: order.index(events[-1][0]) for k, events in history.items()}
+    prov.events = {k: [(order.index(s), s, a) for s, a in events] for k, events in history.items()}
     for k, events in history.items():
         scopes = []
         for scope_name, action in events:
@@ -338,9 +359,41 @@ def config_with_provenance(which=None):
                 "inherited_scope": inh_scope,
                 "inherited_action": inh_action,
             }
+        entry["actions_by_scope"] = dict(events)
         if is_literal:
             entry["literal"] = True
         prov[k] = entry
+    for k, events in extra_history.items():
+        scopes = []
+        for scope_name, _action, _raw, _pin in events:
+            if scope_name not in scopes:
+                scopes.append(scope_name)
+        last_scope, last_action, last_raw, last_pin = events[-1]
+        remaining = [event for event in events if event[0] != last_scope]
+        if remaining:
+            inh_scope, inh_action, _inh_raw, inh_pin = remaining[-1]
+        else:
+            inh_scope, inh_action, inh_pin = "", "", ""
+        spec_by_scope = {}
+        raw_by_scope = {}
+        pin_by_scope = {}
+        for scope_name, action, raw, pin in events:
+            spec_by_scope[scope_name] = {"raw": raw, "pin": pin, "action": action}
+            raw_by_scope[scope_name] = raw
+            pin_by_scope[scope_name] = pin
+        prov[k] = {
+            "scope": last_scope,
+            "scopes": scopes,
+            "inherited_scope": inh_scope,
+            "inherited_action": inh_action,
+            "action": last_action,
+            "raw": last_raw,
+            "pin": last_pin,
+            "inherited_pin": inh_pin,
+            "spec_by_scope": spec_by_scope,
+            "raw_by_scope": raw_by_scope,
+            "pin_by_scope": pin_by_scope,
+        }
     return cfg, prov
 
 
@@ -349,62 +402,408 @@ def validate(which=None):
         tasks.snapshot(task)
 
 
-def remember(key, action, scope):
-    require(scope in profiles() + ["local"], "Unknown scope")
-    file = layer(scope)
-    section = "webapps" if key.startswith("launcher:") else "apps"
-    item = key[9:] if section == "webapps" else name(key)
-    existing_web = section == "webapps" and (
-        any(item in load(file).get("webapps", {}).get(k, []) for k in SCHEMA["webapps"])
-        or (apps.OM / "applications" / (item + ".desktop")).is_file()
+def _normalize_extra_section(section):
+    normalized = {"plugin": "plugins", "theme": "themes"}.get(section, section)
+    require(normalized in ("plugins", "themes"), f"Unknown extras section: {section}")
+    return normalized
+
+
+def _extra_parser(section):
+    return parse_plugin_spec if section == "plugins" else parse_theme_spec
+
+
+def _strip_extra_key(section, key_or_url):
+    require(
+        isinstance(key_or_url, str) and key_or_url.isprintable() and bool(key_or_url.strip()),
+        "Invalid preference target.",
     )
-    if section == "webapps" and item not in apps.launchers() and not existing_web:
+    value = key_or_url.strip()
+    prefix = "plugin:" if section == "plugins" else "theme:"
+    other = "theme:" if section == "plugins" else "plugin:"
+    if value.startswith(other):
+        raise ValueError(f"Expected a {section[:-1]} entry.")
+    return value.removeprefix(prefix)
+
+
+def _raw_canonical(raw, parser):
+    if not isinstance(raw, str):
+        return None
+    try:
+        return parser(raw)["canonical"]
+    except (ValueError, TypeError):
+        return None
+
+
+def _edit_extra_layer(layer_data, section, key_or_url, action):
+    require(action in ("install", "skip", "forget"), "Unknown preference")
+    parser = _extra_parser(section)
+    spec = parser(_strip_extra_key(section, key_or_url))
+    canonical = spec["canonical"]
+    old_section = layer_data.get(section, {})
+    if not isinstance(old_section, dict):
+        old_section = {}
+    groups = {
+        "install": list(old_section.get("install", [])),
+        "skip": list(old_section.get("skip", [])),
+    }
+    existing = None
+    for grp, entries in old_section.items():
+        if grp not in SCHEMA[section] or not isinstance(entries, list):
+            continue
+        for raw in entries:
+            if _raw_canonical(raw, parser) == canonical:
+                existing = (grp, raw, parser(raw))
+    if action in ("install", "skip"):
+        entry = spec["raw"]
+        if not spec["pin"]:
+            # Preserve the effective same-layer pin (last match in merge order);
+            # otherwise keep URL casing.
+            if existing and existing[2]["pin"]:
+                entry = existing[1]
+            else:
+                entry = spec["https_url"]
+        for group in ("install", "skip"):
+            groups[group] = [raw for raw in groups[group] if _raw_canonical(raw, parser) != canonical]
+        groups[action].append(entry)
+        groups[action] = [
+            value
+            for _, value in sorted(
+                enumerate(groups[action]),
+                key=lambda pair: (_raw_canonical(pair[1], parser) or pair[1].lower(), pair[0]),
+            )
+        ]
+    else:
+        for group in ("install", "skip"):
+            groups[group] = [raw for raw in groups[group] if _raw_canonical(raw, parser) != canonical]
+    new_section = dict(old_section)
+    for group in ("install", "skip"):
+        new_section[group] = groups[group]
+    new_layer = dict(layer_data)
+    new_layer[section] = new_section
+    return new_layer, canonical
+
+
+def _merge_with_simulated(which, simulated_layers):
+    data, local_layer = _layers(which)
+    sources = [simulated_layers.get(scope_name, source) for scope_name, source in data]
+    if "local" in simulated_layers:
+        local_layer = simulated_layers["local"]
+    return merge(sources, local_layer)
+
+
+def _plan_extra_edits(section, assignments):
+    section = _normalize_extra_section(section)
+    assignments = list(assignments)
+    states = {}
+    order = []
+    results = []
+    for assignment in assignments:
+        require(len(assignment) == 3, "Expected (target, action, scope) assignments.")
+        key_or_url, action, scope = assignment
+        require(scope in profiles() + ["local"], "Unknown scope")
+        if scope not in states:
+            path = layer(scope)
+            data = load(path)
+            states[scope] = {"file": path, "original": data, "current": data}
+            order.append(scope)
+        state = states[scope]
+        new_layer, canonical = _edit_extra_layer(state["current"], section, key_or_url, action)
+        state["current"] = new_layer
+        results.append({"name": canonical, "scope": scope, "preference": action})
+    modified = []
+    for scope in order:
+        state = states[scope]
+        original_section = state["original"].get(section, {})
+        if not isinstance(original_section, dict):
+            original_section = {}
+        current_section = state["current"].get(section, {})
+        if not isinstance(current_section, dict):
+            current_section = {}
+        changes = {}
+        for group in SCHEMA[section]:
+            old_list = original_section.get(group, [])
+            new_list = current_section.get(group, [])
+            if old_list != new_list:
+                changes[group] = new_list
+        if not changes:
+            continue
         if scope == "local":
-            cfg = config()
+            simulated = {
+                key: value
+                for key, value in state["current"].items()
+                if key in SCHEMA or key == "version"
+            }
         else:
+            simulated = state["current"]
+        modified.append(
+            {
+                "scope": scope,
+                "file": state["file"],
+                "changes": changes,
+                "simulated": simulated,
+            }
+        )
+    if modified:
+        simulated_layers = {item["scope"]: item["simulated"] for item in modified}
+        affected = set()
+        for item in modified:
+            scope = item["scope"]
+            if scope in ("shared", "local"):
+                affected.update(profiles())
+            else:
+                affected.add(scope)
+        for which in sorted(affected):
+            if which not in profiles():
+                continue
+            _merge_with_simulated(which, simulated_layers)
+    return modified, results
+
+
+def _commit_extra_edits(section, modified):
+    if not modified:
+        return
+    rendered = []
+    for item in modified:
+        text = render_update(item["file"], section, item["changes"])
+        if text is not None:
+            rendered.append((item["file"], text))
+    _write_rendered(rendered)
+
+
+def _write_rendered(rendered):
+    """Back up and write every rendered file, or restore them all when one fails."""
+    if not rendered:
+        return
+    originals = {}
+    for path, _text in rendered:
+        try:
+            originals[path] = read_bytes_under(HOME, path, max_bytes=8_000_000, default=None)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Unable to read configuration before writing {path}: {exc}") from None
+    backup([path for path, _text in rendered])
+    written = []
+    attempted = []
+    for path, text in rendered:
+        attempted.append(path)
+        try:
+            atomic(path, text)
+        except Exception as exc:
+            failed_rollbacks = []
+            for done_path in attempted:
+                original = originals[done_path]
+                try:
+                    if original is None:
+                        unlink_under(HOME, done_path, missing_ok=True)
+                    else:
+                        atomic(done_path, original)
+                except (OSError, ValueError):
+                    failed_rollbacks.append(str(done_path))
+            if failed_rollbacks:
+                raise ValueError(
+                    clean(
+                        f"Failed to write {path}: {exc}. Rollback incomplete; review these files "
+                        f"manually: {', '.join(failed_rollbacks)}."
+                    )
+                ) from None
+            try:
+                current = read_bytes_under(HOME, path, max_bytes=8_000_000, default=None)
+            except (OSError, ValueError):
+                failed_changed = True
+            else:
+                failed_changed = current != originals[path]
+            rolled_back = len(written) + (1 if failed_changed else 0)
+            if rolled_back:
+                raise ValueError(
+                    clean(
+                        f"Failed to write {path}: {exc}. Rolled back changes to {rolled_back} "
+                        "configuration file(s)."
+                    )
+                ) from None
+            raise
+        written.append((path, text))
+
+
+def remember_extra(section, key_or_url, action, scope):
+    section = _normalize_extra_section(section)
+    modified, results = _plan_extra_edits(section, [(key_or_url, action, scope)])
+    _commit_extra_edits(section, modified)
+    return results[0]
+
+
+def apply_bulk_extras(section, assignments):
+    section = _normalize_extra_section(section)
+    modified, results = _plan_extra_edits(section, assignments)
+    _commit_extra_edits(section, modified)
+    return results
+
+
+def _stock_preference_names(file):
+    paths = {SHARED, LOCAL, file}
+    paths.update(layer(p) for p in profiles() if p not in ("shared", "local"))
+    names = set()
+    for path in sorted(paths):
+        table = launchers.stock_preferences(load(path))
+        for group in STOCK_GROUPS:
+            entries = table.get(group, [])
+            if isinstance(entries, list):
+                names.update(x for x in entries if isinstance(x, str))
+    return names
+
+
+NOT_REVIEWED = "A review applies only to a custom launcher. Review this change again."
+
+
+def check_launcher_edit(scope, text):
+    """Refuse launcher text that would stop any profile from loading."""
+    data = tomllib.loads(text)
+    if scope == "local":
+        data = {key: value for key, value in data.items() if key not in LOCAL_ONLY}
+    for which in profiles() if scope in ("shared", "local") else [scope]:
+        try:
+            _merge_with_simulated(which, {scope: data})
+        except ValueError as exc:
+            raise ValueError(f"Saving this would break the {which} configuration: {exc}") from None
+
+
+def _remember_launcher(
+    title, action, scope, *, apply_icon, icon_mode, icon_name, dry_run, expect_review
+):
+    file = layer(scope)
+    cfg, shown, in_effect = {}, None, False
+    # Clearing needs no merged configuration, so it can also repair one that no longer loads.
+    if action != "forget":
+        here = config()
+        cfg, shown = here, launchers.definitions(here).get(title)
+        if scope != "local":
             # Never promote a machine-only URL or icon when editing a shared preference.
-            layers = [load(SHARED)]
-            if scope != "shared":
-                layers.append(load(file))
-            cfg = merge(layers)
             require(
-                action == "forget" or item not in launchers.definitions(load(LOCAL)),
+                title not in launchers.definitions(load(LOCAL)),
                 "Forget the local override before sharing this launcher.",
             )
-        return launchers.remember(cfg, item, action, scope)
-    require(action in SCHEMA[section] + ("forget",), "Unknown preference")
-    old = load(file).get(section, {})
-    prior_pinned = set()
-    if section == "apps":
-        check_layers = [load(SHARED)]
-        if scope != "shared":
-            if scope == "local" and profile() != "shared":
-                check_layers.append(load(layer(profile())))
-            check_layers.append(load(file))
-        for src in check_layers:
-            tbl = src.get("apps", {})
-            prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
-    old_pinned = (
-        set(old.get("aur", [])) | set(old.get("packages", [])) if section == "apps" else frozenset()
+            cfg = merge([load(SHARED)] + ([load(file)] if scope != "shared" else []))
+        # Update the installed shortcut only when this scope decides it on this machine.
+        order = list(dict.fromkeys(["shared", profile(), "local"]))
+        above = order[order.index(scope) + 1 :] if scope in order else None
+        decides = above is not None and not any(
+            title in launchers.definitions(load(layer(other))) for other in above
+        )
+        in_effect = apply_icon and decides and bool(icon_mode or icon_name or not shown)
+    result = launchers.remember(
+        cfg,
+        title,
+        action,
+        scope,
+        icon_mode=icon_mode,
+        icon_name=icon_name,
+        shown=shown,
+        check=lambda text: check_launcher_edit(scope, text),
+        in_effect=in_effect,
+        dry_run=dry_run,
+        expect_review=expect_review,
     )
-    target = identity(section, item, action, pinned=prior_pinned) if section == "apps" else item
+    if dry_run:
+        kind, entry = result.pop("definition")
+        target = entry[launchers.FIELDS[kind]]
+        result["app_type"] = kind
+        result["launch_target"] = (
+            apps._display_url(target) if kind == "web" else apps._program_target(target)[0]
+        )
+        result["icon"] = entry.get("icon") or launchers.expected_icon(kind, entry)
+    return result
+
+
+def remember(
+    key,
+    action,
+    scope,
+    *,
+    icon_mode=None,
+    icon_name=None,
+    apply_icon=False,
+    dry_run=False,
+    expect_review=None,
+):
+    require(scope in profiles() + ["local"], "Unknown scope")
+    if icon_mode is not None or icon_name is not None:
+        require(
+            isinstance(key, str) and key.startswith("launcher:"),
+            "Icon options apply only to custom launchers.",
+        )
+    if isinstance(key, str) and key.startswith(("plugin:", "theme:")):
+        require(icon_mode is None and icon_name is None, "Icon options apply only to custom launchers.")
+        section_name = "plugins" if key.startswith("plugin:") else "themes"
+        return remember_extra(section_name, key, action, scope)
+    file = layer(scope)
+    is_launcher = key.startswith("launcher:")
+    item = key[9:] if is_launcher else name(key)
+    if is_launcher:
+        launchers.stock_name(item)
+        stock_like = (
+            item in _stock_preference_names(file)
+            or item in apps.launchers()
+            or (apps.OM / "applications" / (item + ".desktop")).is_file()
+        )
+        # Omarchy can later ship a launcher with this name. Clearing must still reach the saved entry.
+        saved = action == "forget" and item in launchers.definitions(load(file))
+        if saved or not stock_like:
+            return _remember_launcher(
+                item,
+                action,
+                scope,
+                apply_icon=apply_icon,
+                icon_mode=icon_mode,
+                icon_name=icon_name,
+                dry_run=dry_run,
+                expect_review=expect_review,
+            )
+        require(icon_mode is None and icon_name is None, "Icon options apply only to custom launchers.")
+        require(expect_review is None, NOT_REVIEWED)
+        require(action in STOCK_GROUPS + ("forget",), "Unknown preference")
+        old = launchers.stock_preferences(load(file))
+        changes = {}
+        for group in STOCK_GROUPS:
+            current = old.get(group, [])
+            require(isinstance(current, list), f"Expected a list for launchers.omarchy.{group}")
+            entries = [x for x in current if x != item]
+            if group == action:
+                entries.append(item)
+            entries.sort(key=lambda s: (s.lower(), s))
+            if entries != current:
+                changes[group] = entries
+        if changes and action != "forget":
+            check_launcher_edit(scope, render_update(file, "launchers.omarchy", changes))
+        if changes and not dry_run:
+            backup([file])
+            update(file, "launchers.omarchy", changes)
+        return {"name": item, "scope": scope, "preference": action}
+    require(icon_mode is None and icon_name is None, "Icon options apply only to custom launchers.")
+    require(expect_review is None, NOT_REVIEWED)
+    require(action in SCHEMA["apps"] + ("forget",), "Unknown preference")
+    old = load(file).get("apps", {})
+    prior_pinned = set()
+    check_layers = [load(SHARED)]
+    if scope != "shared":
+        if scope == "local" and profile() != "shared":
+            check_layers.append(load(layer(profile())))
+        check_layers.append(load(file))
+    for src in check_layers:
+        tbl = src.get("apps", {})
+        prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
+    old_pinned = set(old.get("aur", [])) | set(old.get("packages", []))
+    target = identity("apps", item, action, pinned=prior_pinned)
     write_group = action
-    if section == "apps" and action == "install":
+    if action == "install":
         if target in old.get("packages", []):
             write_group = "packages"
         elif target in old.get("aur", []):
             write_group = "aur"
-    if (
-        section == "apps"
-        and action in ("remove", "ignore")
-        and (item not in prior_pinned or item in old_pinned)
-    ):
+    if action in ("remove", "ignore") and (item not in prior_pinned or item in old_pinned):
         aliased = apps.PACKAGE_ALIASES.get(item, item)
         require(
             aliased == item,
             f"{item} aliases {aliased} in apps.{action}; use {aliased} for the Omarchy package or manage {item} directly.",
         )
-    if section == "apps" and write_group == "install" and target not in prior_pinned:
+    if write_group == "install" and target not in prior_pinned:
         entry = app_catalog.menu_entries(apps.OM).get(target)
         if entry and entry.get("installer_kind") == "manual":
             if target == "ollama":
@@ -413,20 +812,30 @@ def remember(key, action, scope):
                 )
             raise ValueError(f"Install {target} manually or pin a concrete package under apps.packages.")
     changes = {}
-    for k in SCHEMA[section]:
+    # One layer holds one choice per package, whichever of its names was saved.
+    same = apps.same_package(target, (x for k in SCHEMA["apps"] for x in old.get(k, [])))
+    if action == "forget":
+        # When the two names disagree, clearing one keeps the other's choice.
+        saved = {
+            x: k if k in ("remove", "ignore") else "install"
+            for k in SCHEMA["apps"]
+            for x in old.get(k, [])
+        }
+        same = {x for x in same if saved.get(target, saved[x]) == saved[x]}
+    for k in SCHEMA["apps"]:
         entries = [
             x
             for x in old.get(k, [])
-            if (identity(section, x, k, pinned=prior_pinned) if section == "apps" else x) != target
+            if x not in same and identity("apps", x, k, pinned=prior_pinned) != target
         ]
         if k == write_group:
             entries.append(item)
         entries.sort(key=lambda s: (s.lower(), s))
         if entries != old.get(k, []):
             changes[k] = entries
-    if changes:
+    if changes and not dry_run:
         backup([file])
-        update(file, section, changes)
+        update(file, "apps", changes)
     return {"name": item, "scope": scope, "preference": action}
 
 
@@ -443,207 +852,176 @@ def plan(which=None):
     return operations(cfg, provenance=prov)
 
 
-def _plugin_git(path, *args, timeout=5, isolate_config=False, allow_https_only=False):
-    env_extra = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
-    if isolate_config:
-        env_extra.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
-    if allow_https_only:
-        env_extra["GIT_ALLOW_PROTOCOL"] = "https"
-    return run(
-        "git",
-        "-C",
-        str(path),
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "submodule.recurse=false",
-        *args,
-        check=False,
-        env=scrubbed_git_env(env_extra),
-        replace_env=True,
-        max_stdout=64_000,
-        max_stderr=64_000,
-        timeout=timeout,
-        return_result=True,
-    )
+def _setter_choices(text):
+    """Read the names from the last `case "$1" in` block, whatever its indentation or comments."""
+    found, open_blocks = [], []
+    for raw in text.splitlines():
+        line = re.sub(r"(^|\s)#.*", "", raw)
+        if match := re.match(r"\s*case\s+(\S+)\s+in\b", line):
+            if not re.search(r"\besac\b", line):
+                open_blocks.append((match[1].strip('"') in ("$1", "${1}", "${1:-}"), []))
+        elif re.match(r"\s*esac\b", line) and open_blocks:
+            setter, arms = open_blocks.pop()
+            if setter and arms:
+                found = arms
+        elif open_blocks and (
+            match := re.match(r"\s*\(?\s*([\w.\"'-]+(?:\s*\|\s*[\w.\"'-]+)*)\s*\)", line)
+        ):
+            open_blocks[-1][1].append({item.strip().strip("\"'") for item in match[1].split("|")})
+    return found
 
 
-def _result_text(result):
+def default_choices(kind):
+    """Return the names Omarchy accepts for one default, with names for the same choice together.
+
+    Omarchy stores some choices under another name than it accepts. Its own script lists the names
+    that mean the same thing together, as in `zed | zeditor)`. A script without a list instead
+    runs one installer per choice, so those installers are the choices. Return None when neither
+    can be read.
+    """
+    text = apps.installer_text(OM / f"bin/omarchy-default-{name(kind)}")
+    if choices := _setter_choices(text):
+        return choices
+    if match := re.search(r"\b(omarchy-install-[\w-]+-)\$", text):
+        return [{p.name.removeprefix(match[1])} for p in sorted((OM / "bin").glob(match[1] + "*"))]
+    return None
+
+
+def same_default(kind, one, other):
+    return one == other or any({one, other} <= names for names in default_choices(kind) or [])
+
+
+def settable_default(kind, value):
+    """Report whether Omarchy can set this value by name on another machine."""
+    choices = default_choices(kind)
+    if not NAME.fullmatch(value):
+        return False
+    if choices is None:
+        # Omarchy prints a desktop file's ID for an app it has no name for.
+        return not value.endswith(".desktop")
+    return any(value in names for names in choices)
+
+
+def current_default(kind):
+    """Return Omarchy's current choice, an empty string when none is set, or None when unknown."""
+    try:
+        result = run("omarchy", "default", kind, check=False, return_result=True)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        # Omarchy reports a missing choice as an error for some defaults.
+        error = result.stderr.decode("utf-8", errors="replace")
+        return "" if re.match(r"No\b.*\b(configured|selected|set)\b", error) else None
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
-def _plugin_origin(root):
-    env = scrubbed_git_env({"GIT_TERMINAL_PROMPT": "0"})
-    try:
-        raw = run(
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.hooksPath=/dev/null",
-            "config",
-            "--get",
-            "remote.origin.url",
-            check=False,
-            env=env,
-            replace_env=True,
-            max_stdout=4096,
-            max_stderr=4096,
-            timeout=5,
-        )
-        if raw:
-            return raw.strip()
-        text = read_text_under(
-            root, root / ".git/config", max_bytes=262_144, default="", errors="replace"
-        )
-    except (OSError, ValueError):
-        return ""
-    if not text:
-        return ""
-    try:
-        fallback = run(
-            "git",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "config",
-            "--no-includes",
-            "--file",
-            "-",
-            "--get",
-            "remote.origin.url",
-            check=False,
-            data=text,
-            env=env,
-            replace_env=True,
-            max_stdout=4096,
-            max_stderr=4096,
-            timeout=5,
-        )
-    except (OSError, ValueError):
-        return ""
-    return fallback.strip() if isinstance(fallback, str) else ""
-
-
-def _installed_plugins():
-    plugins_dir = HOME / ".config/omarchy/plugins"
-    installed = []
-    if not plugins_dir.is_dir():
-        return installed
-    try:
-        entries = sorted(plugins_dir.iterdir())
-    except OSError:
-        return installed
-    for entry in entries:
-        linked = entry.is_symlink()
-        try:
-            # Linked development checkouts may be symlinks at the plugin folder level.
-            root = entry.resolve(strict=True) if linked else entry
-            if not root.is_dir():
-                continue
-        except (OSError, RuntimeError, ValueError):
-            continue
-        origin = _plugin_origin(root)
-        installed.append(
-            {
-                "id": entry.name,
-                "path": root,
-                "linked": linked,
-                "origin": origin,
-                "canonical": normalize_github_origin(origin),
-            }
-        )
-    return installed
-
-
-def _plugin_pin_drift(installed_entry, spec):
-    pin = spec["pin"]
-    if not pin:
-        return None
-    path = installed_entry["path"]
-    pinned = _plugin_git(path, "cat-file", "-e", f"{pin}^{{commit}}")
-    if pinned.returncode != 0:
-        return {
-            "state": "unavailable",
-            "message": (
-                f"Pinned commit {pin[:12]} is not present locally for plugin {installed_entry['id']}."
-            ),
+def default_rows():
+    """Compare each current Omarchy default with the one the configuration saves."""
+    layers, _ = _layers()
+    rows = []
+    for kind in SCHEMA["defaults"]:
+        saved = scope = ""
+        for layer_name, source in layers:
+            if value := source.get("defaults", {}).get(kind):
+                saved, scope = name(value), layer_name
+        current = current_default(kind)
+        if current is None:
+            state = "unknown"
+        elif not current:
+            state = "unset"
+        elif saved and same_default(kind, current, saved):
+            state = "saved"
+        elif not settable_default(kind, current):
+            state = "unsupported"
+        else:
+            state = "changed" if saved else "unsaved"
+        row = {
+            "name": kind,
+            "current": current or "",
+            "saved": saved,
+            "scope": scope,
+            "state": state,
         }
-    head_result = _plugin_git(path, "rev-parse", "--verify", "HEAD")
-    if head_result.returncode != 0:
-        return {
-            "state": "unavailable",
-            "message": f"Installed plugin {installed_entry['id']} has no resolvable HEAD commit.",
-        }
-    head = _result_text(head_result).lower()
-    if head == pin:
-        return None
-    ancestor = _plugin_git(path, "merge-base", "--is-ancestor", pin, head)
-    if ancestor.returncode == 0:
-        return {
-            "state": "ahead",
-            "message": (
-                f"Installed plugin {installed_entry['id']} is ahead of pinned commit "
-                f"{pin[:12]} (HEAD {head[:12]} contains the pin)."
-            ),
-        }
+        if state in ("changed", "unsaved"):
+            row["review_token"] = _default_token([_default_change(row)])
+        rows.append(row)
+    return rows
+
+
+def _default_change(row, scope=None):
     return {
-        "state": "diverged",
-        "message": (
-            f"Installed plugin {installed_entry['id']} has diverged from pinned commit "
-            f"{pin[:12]} (HEAD {head[:12]} does not contain the pin)."
-        ),
+        "name": row["name"],
+        "current": row["current"],
+        "saved": row["saved"],
+        "scope": scope or row["scope"] or "shared",
     }
 
 
-def _plugin_drift_item(spec, installed_entry, drift):
-    return {
-        "kind": "plugin-drift",
-        "name": spec["raw"],
-        "plugin_id": installed_entry["id"],
-        "pin": spec["pin"],
-        "state": drift["state"],
-        "advisory": True,
-        "linked": installed_entry["linked"],
-        "value": drift["message"],
-    }
+def _default_token(changes):
+    return hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
 
 
-def _installed_by_canonical(installed):
-    mapping = {}
-    for entry in installed:
-        if entry["canonical"]:
-            mapping.setdefault(entry["canonical"], []).append(entry)
-    return mapping
-
-
-def plugin_drift(cfg):
-    installed = _installed_plugins()
-    by_canonical = _installed_by_canonical(installed)
-    drift_rows = []
-    for raw in cfg.get("plugins", {}).get("install", []):
-        spec = parse_plugin_spec(raw)
-        if not spec["pin"]:
+def save_defaults(kind, scope=None, *, dry_run=False, expect_review=None):
+    """Save one current default, or every default that differs, where it is already set."""
+    require(kind == "all" or kind in SCHEMA["defaults"], f"Unknown default: {kind}")
+    order = [layer_name for layer_name, _ in _layers()[0]]
+    require(scope is None or scope in order, f"Choose one of these scopes: {', '.join(order)}")
+    rows = [row for row in default_rows() if kind in ("all", row["name"])]
+    if kind != "all":
+        state, current = rows[0]["state"], rows[0]["current"]
+        require(state != "unknown", f"Could not read Omarchy's default {kind}.")
+        require(state != "unset", f"Omarchy has no default {kind} set.")
+        require(state != "unsupported", f"Omarchy cannot set {current} by name.")
+    changes = []
+    for row in rows:
+        if row["state"] not in ("changed", "unsaved"):
             continue
-        for entry in by_canonical.get(spec["canonical"], []):
-            drift = _plugin_pin_drift(entry, spec)
-            if drift:
-                drift_rows.append(_plugin_drift_item(spec, entry, drift))
-    return drift_rows
+        change = _default_change(row, scope)
+        require(
+            not row["scope"] or order.index(change["scope"]) >= order.index(row["scope"]),
+            f"The {row['scope']} settings override {row['name']}. Save it there instead.",
+        )
+        changes.append(change)
+    token = _default_token(changes)
+    require(
+        expect_review in (None, token),
+        "A default app or its saved setting changed after the review. Refresh and review it again.",
+    )
+    edits = {}
+    for change in changes:
+        edits.setdefault(change["scope"], {})[change["name"]] = change["current"]
+    # Render every file before writing any of them.
+    rendered = [
+        (layer(target), render_update(layer(target), "defaults", values))
+        for target, values in edits.items()
+    ]
+    if dry_run:
+        return {"changes": changes, "review_token": token}
+    _write_rendered(rendered)
+    return {"saved": [change["name"] for change in changes], "defaults": default_rows()}
 
 
 def operations(cfg, provenance=None):
     result = []
-    rows = (
-        apps.inventory(cfg, provenance=provenance)
-        if provenance is not None and getattr(apps.inventory, "_accepts_provenance", False)
-        else apps.inventory(cfg)
-    )
+    extra_snap = extras.snapshot()
+    if getattr(apps.inventory, "_accepts_provenance", False):
+        rows = apps.inventory(cfg, provenance=provenance, extra_snapshot=extra_snap)
+    else:
+        rows = apps.inventory(cfg)
     for r in rows:
-        if r["desired"] and (
-            (r["desired"] == "install") != r["installed"]
-            or (r["desired"] == "install" and r.get("change"))
+        if r.get("app_type") in ("plugin", "theme") or str(r.get("name", "")).startswith(
+            ("plugin:", "theme:")
+        ):
+            continue
+        require(
+            not r.get("conflict"),
+            f"{r.get('conflict')} are the same package, but the same settings file has different "
+            "choices for them. Clear one of them.",
+        )
+        if r.get("desired") not in ("install", "remove"):
+            continue
+        if (r["desired"] == "install") != r["installed"] or (
+            r["desired"] == "install" and r.get("change")
         ):
             if r["desired"] == "remove" and not apps.can_remove(r):
                 continue
@@ -651,575 +1029,31 @@ def operations(cfg, provenance=None):
                 continue
             operation = {"kind": r["desired"], "name": r["name"], "app": r}
             if r.get("custom"):
-                operation["value"] = " · ".join(filter(None, [r["description"], r["change"]]))
+                notes = [r["description"], r["change"]]
+                try:
+                    effects = launchers.icon_effects(r, r["desired"])
+                except (OSError, ValueError) as exc:
+                    effects = {}
+                    notes.append(f"blocked: {exc}")
+                operation.update(effects)
+                r["reviewed_icons"] = effects.get("removed_icons", [])
+                notes += [f"deletes icon ~/{icon}" for icon in effects.get("removed_icons", [])]
+                notes += [f"replaces icon ~/{icon}" for icon in effects.get("replaced_icons", [])]
+                operation["value"] = " · ".join(filter(None, notes))
             result.append(operation)
     installing = {item["name"] for item in result if item["kind"] == "install"}
+    # A default that cannot be matched to a package could have another choice under that name.
+    unknown = [r["unresolved"] for r in rows if r.get("unresolved")]
+    packages = any(not key.startswith("launcher:") for key in installing)
+    require(not (unknown and packages), unknown[0] if unknown else "")
     result.extend(tasks.plan(cfg.get("setup", {}).get("run", []), installing))
     for k, v in cfg.get("defaults", {}).items():
-        current = run("omarchy", "default", k, check=False)
+        current = current_default(k) or ""
         resets = any(item["kind"] == "install" and item["app"]["category"] == k for item in result)
-        if current != v or resets:
+        if resets or not same_default(k, current, v):
             result.append({"kind": "default", "name": k, "value": v, "current": current})
-    installed = _installed_plugins()
-    by_canonical = _installed_by_canonical(installed)
-    for raw in cfg.get("plugins", {}).get("install", []):
-        spec = parse_plugin_spec(raw)
-        matches = by_canonical.get(spec["canonical"], [])
-        if not matches:
-            result.append(
-                {
-                    "kind": "plugin",
-                    "name": spec["raw"],
-                    "url": spec["clone_url"],
-                    "canonical": spec["canonical"],
-                    "pin": spec["pin"],
-                }
-            )
-            continue
-        if spec["pin"]:
-            for entry in matches:
-                drift = _plugin_pin_drift(entry, spec)
-                if drift:
-                    result.append(_plugin_drift_item(spec, entry, drift))
+    result.extend(extras.plan_items(cfg, snapshot=extra_snap))
     return sorted(result, key=lambda r: r["kind"] == "remove")
-
-
-def _error_text(result):
-    return (result.stderr or result.stdout or b"").decode("utf-8", errors="replace").strip()
-
-
-def _path_exists(path):
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-def _check_plugin_dir(path):
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"Refusing symlink for plugin directory: {path}")
-    if not stat.S_ISDIR(st.st_mode):
-        raise ValueError(f"Expected directory for plugins: {path}")
-    return True
-
-
-def _ensure_plugin_parent():
-    config_dir = HOME / ".config"
-    try:
-        config_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise ValueError(f"Unable to prepare plugin directory: {exc}") from None
-    omarchy_dir = config_dir / "omarchy"
-    plugins_dir = omarchy_dir / "plugins"
-    if not _check_plugin_dir(omarchy_dir):
-        omarchy_dir.mkdir(mode=0o755)
-    _check_plugin_dir(plugins_dir)
-    return omarchy_dir, plugins_dir
-
-
-def _ensure_plugins_dir(omarchy_dir, plugins_dir):
-    if not _check_plugin_dir(omarchy_dir):
-        raise ValueError(f"Missing plugin parent directory: {omarchy_dir}")
-    if not _check_plugin_dir(plugins_dir):
-        try:
-            plugins_dir.mkdir(mode=0o755)
-        except FileExistsError:
-            pass
-        if not _check_plugin_dir(plugins_dir):
-            raise ValueError(f"Unable to create plugin directory: {plugins_dir}")
-
-
-def _plugin_resolve_url(stage, target):
-    return run(
-        "git",
-        "-C",
-        str(stage),
-        "-c",
-        "core.hooksPath=/dev/null",
-        "ls-remote",
-        "--get-url",
-        target,
-        env=scrubbed_git_env({"GIT_TERMINAL_PROMPT": "0"}),
-        replace_env=True,
-        max_stdout=4096,
-        max_stderr=4096,
-        timeout=5,
-    )
-
-
-def _verify_plugin_origin(stage, spec):
-    secret_scan.validate_remote_url(spec["clone_url"])
-    result = _plugin_git(stage, "config", "--get", "remote.origin.url", isolate_config=True)
-    require(result.returncode == 0, "Plugin clone is missing remote.origin.url.")
-    stored = _result_text(result)
-    secret_scan.validate_remote_url(stored)
-    require(
-        normalize_github_origin(stored) == spec["canonical"],
-        f"Plugin origin does not match {spec['canonical']}.",
-    )
-    effective = _plugin_resolve_url(stage, "origin")
-    secret_scan.validate_remote_url(effective)
-    require(
-        normalize_github_origin(effective) == spec["canonical"],
-        f"Plugin effective origin does not match {spec['canonical']}.",
-    )
-    require(
-        _plugin_resolve_url(stage, effective) == effective,
-        "Remote URL rewrite is ambiguous (chained insteadOf). Review Git url.*.insteadOf configuration.",
-    )
-
-
-def _plugin_commit_oid(stage, spec):
-    pin = spec["pin"]
-    if pin:
-        check = _plugin_git(stage, "cat-file", "-t", pin, isolate_config=True)
-        object_type = _result_text(check) if check.returncode == 0 else ""
-        if object_type != "commit":
-            run(
-                "git",
-                "-C",
-                str(stage),
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "submodule.recurse=false",
-                "-c",
-                "protocol.allow=never",
-                "-c",
-                "protocol.https.allow=always",
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "origin",
-                pin,
-                check=False,
-                env=scrubbed_git_env(
-                    {
-                        "GIT_TERMINAL_PROMPT": "0",
-                        "GIT_CONFIG_GLOBAL": "/dev/null",
-                        "GIT_CONFIG_NOSYSTEM": "1",
-                        "GIT_ALLOW_PROTOCOL": "https",
-                    }
-                ),
-                replace_env=True,
-                timeout=120,
-                max_stdout=64_000,
-                max_stderr=64_000,
-            )
-            check = _plugin_git(stage, "cat-file", "-t", pin, isolate_config=True)
-            object_type = _result_text(check) if check.returncode == 0 else ""
-        require(
-            object_type == "commit",
-            f"Pinned commit {pin} is not available in {spec['canonical']}.",
-        )
-        resolved = _plugin_git(stage, "rev-parse", "--verify", f"{pin}^{{commit}}", isolate_config=True)
-        require(
-            resolved.returncode == 0 and _result_text(resolved).lower() == pin,
-            f"Pinned commit {pin} could not be resolved to the exact commit object.",
-        )
-        return pin
-    resolved = _plugin_git(
-        stage, "rev-parse", "--verify", "HEAD^{commit}", timeout=10, isolate_config=True
-    )
-    oid = _result_text(resolved).lower()
-    require(
-        resolved.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", oid) is not None,
-        f"Unable to resolve HEAD commit for {spec['canonical']}.",
-    )
-    return oid
-
-
-def _checkout_plugin(stage, target_oid):
-    result = _plugin_git(
-        stage,
-        "checkout",
-        "--no-recurse-submodules",
-        "--detach",
-        target_oid,
-        "--",
-        timeout=30,
-        isolate_config=True,
-        allow_https_only=True,
-    )
-    require(
-        result.returncode == 0,
-        f"Unable to check out plugin commit {target_oid}: {_error_text(result)}".strip(),
-    )
-    head = _plugin_git(
-        stage, "rev-parse", "--verify", "HEAD", isolate_config=True, allow_https_only=True
-    )
-    require(
-        head.returncode == 0 and _result_text(head).lower() == target_oid,
-        f"Plugin checkout did not land on commit {target_oid}.",
-    )
-
-
-def _validate_plugin_tree(root):
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
-        current = Path(dirpath)
-        for entry_name in [*dirnames, *filenames]:
-            entry = current / entry_name
-            try:
-                st = os.lstat(entry)
-            except OSError as exc:
-                raise ValueError(f"Unable to inspect plugin file: {exc}") from None
-            if stat.S_ISLNK(st.st_mode):
-                raise ValueError(
-                    f"Symlinks are not allowed inside a plugin folder: {entry.relative_to(root)}"
-                )
-            if entry_name == ".git" and stat.S_ISDIR(st.st_mode) and entry_name in dirnames:
-                dirnames.remove(entry_name)
-
-
-def _validate_plugin_manifest(root):
-    try:
-        manifest = read_json_under(root, root / "manifest.json", max_bytes=262_144)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Invalid plugin manifest.json: {exc}") from None
-    require(isinstance(manifest, dict) and manifest, "Plugin manifest.json is missing or empty.")
-    require(
-        type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"] == 1,
-        "Unsupported plugin schemaVersion (expected 1).",
-    )
-    for field in ("id", "name", "version", "kinds", "entryPoints"):
-        require(field in manifest, f"Plugin manifest missing required field: {field}")
-    plugin_id = manifest["id"]
-    require(isinstance(plugin_id, str) and plugin_id != "", "Plugin manifest id is empty.")
-    require(
-        PLUGIN_ID_RE.fullmatch(plugin_id) is not None and ".." not in plugin_id,
-        f"Invalid plugin id: {plugin_id!r}",
-    )
-    require(
-        not plugin_id.startswith("omarchy."),
-        f"Plugin id uses the reserved omarchy.* namespace: {plugin_id}",
-    )
-    return plugin_id
-
-
-def _installed_plugin_ids():
-    ids = set()
-    for entry in _installed_plugins():
-        ids.add(entry["id"])
-        try:
-            manifest = read_json_under(entry["path"], entry["path"] / "manifest.json", max_bytes=262_144)
-        except (OSError, ValueError):
-            continue
-        if isinstance(manifest, dict):
-            manifest_id = manifest.get("id")
-            if isinstance(manifest_id, str) and manifest_id:
-                ids.add(manifest_id)
-    if shutil.which("omarchy-plugin-catalog"):
-        try:
-            result = run(
-                "omarchy-plugin-catalog",
-                check=False,
-                timeout=10,
-                max_stdout=4_000_000,
-                max_stderr=64_000,
-                return_result=True,
-            )
-        except (OSError, ValueError):
-            result = None
-        if result is not None and result.returncode == 0:
-            try:
-                catalog = json.loads(result.stdout.decode("utf-8", errors="replace"))
-            except ValueError:
-                catalog = []
-            if isinstance(catalog, list):
-                for item in catalog:
-                    if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
-                        ids.add(item["id"])
-    return ids
-
-
-def _rename_noreplace(source, destination, *, src_dir_fd=None, dst_dir_fd=None):
-    libc = ctypes.CDLL(None, use_errno=True)
-    fn = getattr(libc, "renameat2", None)
-    require(
-        fn is not None,
-        f"Atomic no-replace rename (renameat2) is unavailable for publishing {destination}.",
-    )
-    fn.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    fn.restype = ctypes.c_int
-    src_path = Path(source)
-    dst_path = Path(destination)
-    close_src = False
-    close_dst = False
-    try:
-        if src_dir_fd is None:
-            src_dir_fd = os.open(
-                str(src_path.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-            )
-            close_src = True
-        if dst_dir_fd is None:
-            dst_dir_fd = os.open(
-                str(dst_path.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-            )
-            close_dst = True
-        ctypes.set_errno(0)
-        rc = fn(
-            src_dir_fd,
-            os.fsencode(src_path.name),
-            dst_dir_fd,
-            os.fsencode(dst_path.name),
-            _RENAME_NOREPLACE,
-        )
-    finally:
-        if close_src and src_dir_fd is not None:
-            os.close(src_dir_fd)
-        if close_dst and dst_dir_fd is not None:
-            os.close(dst_dir_fd)
-    if rc == 0:
-        return
-    err = ctypes.get_errno()
-    if err == errno.EEXIST:
-        raise FileExistsError(err, os.strerror(err), str(destination))
-    if err in (errno.EINVAL, errno.ENOSYS):
-        raise OSError(
-            err,
-            f"Atomic no-replace rename (renameat2) is not supported on this filesystem: {destination}",
-            str(destination),
-        )
-    raise OSError(err, os.strerror(err), str(destination))
-
-
-def _plugin_listed(plugin_id):
-    result = run(
-        "omarchy-plugin-list",
-        "--json",
-        check=False,
-        timeout=5,
-        max_stdout=1_000_000,
-        max_stderr=64_000,
-        return_result=True,
-    )
-    if result.returncode != 0:
-        return False
-    try:
-        items = json.loads(result.stdout.decode("utf-8", errors="replace"))
-    except ValueError:
-        return False
-    return isinstance(items, list) and any(
-        isinstance(item, dict) and item.get("id") == plugin_id for item in items
-    )
-
-
-def _activate_plugin(plugin_id):
-    for binary in ("omarchy-shell", "omarchy-plugin-list", "omarchy-plugin-enable"):
-        require(shutil.which(binary) is not None, f"Missing required command: {binary}")
-    rescan = run(
-        "omarchy-shell",
-        "shell",
-        "rescanPlugins",
-        check=False,
-        timeout=15,
-        max_stdout=64_000,
-        max_stderr=64_000,
-        return_result=True,
-    )
-    require(
-        rescan.returncode == 0,
-        _error_text(rescan) or "omarchy-shell shell rescanPlugins failed.",
-    )
-    deadline = time.monotonic() + 2.0
-    listed = False
-    while True:
-        listed = _plugin_listed(plugin_id)
-        if listed or time.monotonic() >= deadline:
-            break
-        time.sleep(0.1)
-    require(listed, f"Plugin {plugin_id} was not discovered after rescanning shell plugins.")
-    enable = run(
-        "omarchy-plugin-enable",
-        plugin_id,
-        check=False,
-        timeout=15,
-        max_stdout=64_000,
-        max_stderr=64_000,
-        return_result=True,
-    )
-    require(
-        enable.returncode == 0,
-        _error_text(enable) or f"omarchy plugin enable {plugin_id} failed.",
-    )
-
-
-def _verify_staged_clean(stage, target_oid, plugin_id):
-    """Recheck staged commit, worktree cleanliness, symlinks, and manifest immediately before publish."""
-    head = _plugin_git(stage, "rev-parse", "--verify", "HEAD", isolate_config=True)
-    require(
-        head.returncode == 0 and _result_text(head).lower() == target_oid,
-        f"Staged plugin HEAD changed after review (expected {target_oid}).",
-    )
-    status = _plugin_git(
-        stage, "status", "--porcelain=v1", "-uall", "--ignore-submodules=none", isolate_config=True
-    )
-    require(
-        status.returncode == 0 and not _result_text(status),
-        "Staged plugin checkout was modified after review; refusing to publish.",
-    )
-    _validate_plugin_tree(stage)
-    require(
-        _validate_plugin_manifest(stage) == plugin_id,
-        "Staged plugin manifest changed after review; refusing to publish.",
-    )
-
-
-def install_plugin(spec_or_raw, confirm, *, trust_plugins=False):
-    if isinstance(spec_or_raw, dict):
-        raw = spec_or_raw.get("raw") or spec_or_raw.get("name")
-    else:
-        raw = spec_or_raw
-    spec = parse_plugin_spec(raw)
-    omarchy_dir, plugins_dir = _ensure_plugin_parent()
-    # Resolve any global/system url.*.insteadOf rewrite before connecting to a remote host.
-    secret_scan.validate_remote_url(spec["clone_url"])
-    effective_url = _plugin_resolve_url(omarchy_dir, spec["clone_url"])
-    secret_scan.validate_remote_url(effective_url)
-    require(
-        normalize_github_origin(effective_url) == spec["canonical"],
-        f"Plugin effective origin does not match {spec['canonical']}.",
-    )
-    require(
-        _plugin_resolve_url(omarchy_dir, effective_url) == effective_url,
-        "Remote URL rewrite is ambiguous (chained insteadOf). Review Git url.*.insteadOf configuration.",
-    )
-    env = scrubbed_git_env(
-        {
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_ALLOW_PROTOCOL": "https",
-        }
-    )
-    stage = None
-    target = None
-    plugin_id = ""
-    published = False
-    try:
-        stage = Path(tempfile.mkdtemp(prefix=".omasync-plugin-stage.", dir=str(omarchy_dir)))
-        os.chmod(stage, 0o700)
-        run(
-            "git",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "submodule.recurse=false",
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "protocol.https.allow=always",
-            "clone",
-            "--no-checkout",
-            "--no-recurse-submodules",
-            "--",
-            effective_url,
-            str(stage),
-            env=env,
-            replace_env=True,
-            timeout=120,
-        )
-        _verify_plugin_origin(stage, spec)
-        target_oid = _plugin_commit_oid(stage, spec)
-        _checkout_plugin(stage, target_oid)
-        _validate_plugin_tree(stage)
-        plugin_id = _validate_plugin_manifest(stage)
-        target = plugins_dir / plugin_id
-        require(not _path_exists(target), f"Plugin destination already exists: {target}")
-        existing_ids = _installed_plugin_ids()
-        require(plugin_id not in existing_ids, f"Plugin ID is already installed: {plugin_id}")
-        require(shutil.which("omarchy") is not None, "omarchy is required to validate plugins.")
-        validation = run(
-            "omarchy",
-            "plugin",
-            "validate",
-            str(stage),
-            check=False,
-            timeout=30,
-            max_stdout=64_000,
-            max_stderr=64_000,
-            return_result=True,
-        )
-        require(
-            validation.returncode == 0,
-            f"Plugin validation failed: {_error_text(validation) or 'omarchy plugin validate failed'}",
-        )
-        if not trust_plugins:
-            label = (
-                f"pinned commit {target_oid}" if spec["pin"] else f"unpinned HEAD commit {target_oid}"
-            )
-            confirm(
-                clean(
-                    f"Install plugin {plugin_id} from {spec['canonical']} at {label}? "
-                    "Plugins run unsandboxed."
-                )
-            )
-        _verify_staged_clean(stage, target_oid, plugin_id)
-        _ensure_plugins_dir(omarchy_dir, plugins_dir)
-        target = plugins_dir / plugin_id
-        omarchy_fd = open_dir_chain(
-            HOME, (".config", "omarchy"), create=False, path_label=str(omarchy_dir)
-        )
-        try:
-            plugins_fd = os.open(
-                "plugins",
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                dir_fd=omarchy_fd,
-            )
-            try:
-                try:
-                    os.lstat(plugin_id, dir_fd=plugins_fd)
-                except FileNotFoundError:
-                    pass
-                else:
-                    raise ValueError(f"Plugin destination already exists: {target}")
-                try:
-                    _rename_noreplace(
-                        stage.name,
-                        plugin_id,
-                        src_dir_fd=omarchy_fd,
-                        dst_dir_fd=plugins_fd,
-                    )
-                except FileExistsError:
-                    raise ValueError(f"Plugin destination already exists: {target}") from None
-            finally:
-                os.close(plugins_fd)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise ValueError(f"Refusing symlink for plugin directory: {plugins_dir}") from None
-            raise
-        finally:
-            os.close(omarchy_fd)
-        published = True
-    except BaseException:
-        if stage is not None and not published:
-            shutil.rmtree(stage, ignore_errors=True)
-        raise
-    try:
-        _activate_plugin(plugin_id)
-    except Exception as exc:  # noqa: BLE001
-        raise ValueError(
-            clean(
-                f"Plugin {plugin_id} was installed at {target} but activation failed: {exc}. "
-                f"Recover with: omarchy-shell shell rescanPlugins && omarchy plugin enable {plugin_id}"
-            )
-        ) from None
-    return plugin_id
 
 
 def _has_custom_icon_files(dir_fd, depth=0):
@@ -1271,14 +1105,30 @@ def refresh_custom_icons():
 def apply(which, confirm, choose, recover=None, *, trust_plugins=False):
     cfg, prov = config_with_provenance(which)
     selected = [
-        item for item in choose(operations(cfg, provenance=prov)) if item.get("kind") != "plugin-drift"
+        item
+        for item in choose(operations(cfg, provenance=prov))
+        if not (item.get("advisory") or item.get("kind") == "plugin-drift")
     ]
     for item in selected:
-        if item.get("kind") == "setup":
+        kind = item.get("kind")
+        if kind not in ("install", "remove", "setup", "default", "plugin", "theme"):
+            raise ValueError(f"Unsupported plan operation: {kind}")
+        if kind == "setup":
             tasks.verify(item)
-    # Package installs run first, then setup tasks, then removals.
+        # Refuse an icon conflict before changing anything.
+        if kind == "install" and item["app"].get("custom"):
+            launchers.icon_effects(item["app"], kind)
+    # Package installs run first, then setup tasks, then extras/defaults, then removals.
     ordered = sorted(
-        selected, key=lambda item: {"install": 0, "setup": 1, "remove": 3}.get(item["kind"], 2)
+        selected,
+        key=lambda item: {
+            "install": 0,
+            "setup": 1,
+            "plugin": 2,
+            "theme": 2,
+            "default": 2,
+            "remove": 3,
+        }.get(item["kind"], 2),
     )
     skipped = []
     for item in ordered:
@@ -1294,7 +1144,9 @@ def apply(which, confirm, choose, recover=None, *, trust_plugins=False):
             run("omarchy", "default", key, item["value"], interactive=True)
         elif item["kind"] == "plugin":
             install_plugin(item, confirm, trust_plugins=trust_plugins)
-        else:
+        elif item["kind"] == "theme":
+            install_theme(item, confirm)
+        elif item["kind"] in ("install", "remove"):
             while True:
                 try:
                     apps.apply(item["app"], item["kind"], confirm)
@@ -1311,6 +1163,8 @@ def apply(which, confirm, choose, recover=None, *, trust_plugins=False):
                         raise
                     skipped.append(key)
                     break
+        else:
+            raise ValueError(f"Unsupported plan operation: {item['kind']}")
     if which and which != profile():
         update(LOCAL, "machine", {"profile": which})
     refresh_custom_icons()

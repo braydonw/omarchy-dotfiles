@@ -34,7 +34,7 @@ RowLayout {
     Label { text: panel.s.profile || ""; Layout.maximumWidth: panel.width*0.20 }
     HoverHandler { id: profileHover; cursorShape: Qt.PointingHandCursor }
     TapHandler { enabled: !panel.modal && panel.ready; onTapped: panel.showProfiles() }
-    Hint { hot: profileHover.hovered; message: panel.t("tip.profile").arg(panel.s.profile || "") }
+    Hint { hot: profileHover.hovered; message: panel.t("tip.profile").arg(panel.s.profile || "") + (panel.s.profile ? "\n" + panel.scopeFile(panel.s.profile) : "") }
   }
   Item { Layout.fillWidth: true }
   RowLayout {

@@ -1,5 +1,17 @@
 version = 1
 
+[sync]
+# Fetch origin without changing local files. Set to "off" to disable remote checks.
+check_interval = "30m"
+
+[notifications]
+remote_changes = true
+default_changes = true
+# Sticky local reminders use the status timer even when remote checks are off.
+# Set either delay to "off" to disable it, or use minutes, hours, or days.
+uncommitted_after = "24h"
+unpushed_after = "4h"
+
 [apps]
 install = []
 remove = []
@@ -7,9 +19,21 @@ remove = []
 packages = []
 aur = []
 
-[webapps]
-install = []
-remove = []
+[setup]
+# First setup only. Review removal of web apps, TUIs, icons, and selected packages.
+remove_preinstalls = false
+# Each name is a folder in ~/.config/omasync/setup/ with an executable install script, which runs as
+# your user after packages. Optional packages and services files beside it list required Arch packages
+# and system services, one per line.
+# run = ["example"]
+
+[defaults]
+# Use the names that `omarchy default browser`, `omarchy default editor`, and so on print.
+# agent = "opencode"
+# browser = "firefox"
+# dictation = "voxtype"
+# editor = "nvim"
+# terminal = "ghostty"
 
 [plugins]
 # HTTPS GitHub URLs, optionally pinned with @<40-hex-commit>.
@@ -17,18 +41,26 @@ install = []
 # Put machine-local exclusions in local.toml under [plugins].skip.
 skip = []
 
-[defaults]
-# browser = "firefox"
+[themes]
+# HTTPS GitHub URLs, optionally pinned with @<40-hex-commit>.
+install = []
+# Put machine-local exclusions in local.toml under [themes].skip.
+skip = []
 
-[sync]
-# Fetch origin without changing local files. Set to "off" to disable remote checks.
-check_interval = "30m"
+[launchers.omarchy]
+# Shortcuts that Omarchy ships. Use their desktop filenames without .desktop.
+install = []
+remove = []
+ignore = []
 
-[notifications]
-remote_changes = true
-# Sticky local reminders use the status timer even when remote checks are off.
-# Set either delay to "off" to disable it, or use minutes, hours, or days.
-uncommitted_after = "24h"
-unpushed_after = "4h"
+# Custom shortcuts look like these. Give each a unique, non-stock name.
+# [[launchers.web]]
+# name = "Field Notes"
+# url = "https://notes.example.org/"
+# icon = "web-browser"
 
-# Omasync appends [[launchers.web]] and [[launchers.tui]] entries below.
+# [[launchers.tui]]
+# name = "Work Queue"
+# command = "sample-queue"
+# style = "float"
+# icon = "utilities-terminal"

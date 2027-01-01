@@ -87,6 +87,14 @@ EXCLUDE_HEADER = (
 )
 MANAGED_IGNORE_HEADERS = {"# Global", "# Unanchored", "# Home", "# Dotfiles", "# Anchored"}
 ZERO_OID = "0" * 40
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+DIFF_FLAGS = (
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 OWNER_ONLY_NOTE = (
     "Git does not preserve file permissions (files written by Omasync default to 0600); "
     "verify these owner-only files contain no secrets before sharing: "
@@ -231,15 +239,27 @@ def subject(paths):
     return f"Update {len(paths)} configuration files"
 
 
+# Surrogates stand for bytes that are not valid UTF-8, which the panel and JSON cannot represent.
+UNSUPPORTED_NAME = re.compile("[\x00-\x1f\ud800-\udfff\ufffd]")
+
+
 def relative(path):
     p = Path(path).expanduser()
     if p.is_absolute():
         p = p.relative_to(HOME)
     require(p.parts and ".." not in p.parts and ".git" not in p.parts, f"Invalid home path: {path}")
     s = str(p)
-    require(not any(ord(c) < 32 for c in s) and "\ufffd" not in s, "Unsupported file name")
+    require(not UNSUPPORTED_NAME.search(s), "Unsupported file name")
     require((HOME / p).parent.resolve() == (HOME / p).parent, f"Symlinked parent: {s}")
     return s
+
+
+def check_ignorable(folder, names):
+    """Ignoring a folder writes a rule for each tracked file, so every name must fit on one line."""
+    require(
+        not any(map(UNSUPPORTED_NAME.search, names)),
+        f"{folder} holds a tracked file with an unsupported name. Rename it before ignoring the folder.",
+    )
 
 
 def sensitive(s, extra_internal=()):
@@ -248,7 +268,8 @@ def sensitive(s, extra_internal=()):
         re.search(
             r"(^|/)(\.env($|\.)|id_(rsa|ed25519)|.*\.(pem|p12|key)$|.*credentials.*|.*secrets?.*)",
             s,
-            re.IGNORECASE,
+            # Names may contain newlines, so match across them and at each line.
+            re.IGNORECASE | re.DOTALL | re.MULTILINE,
         )
     )
 
@@ -412,6 +433,10 @@ class Repo:
         cmd0 = str(args[0]) if args else ""
         env = self._git_env(literal=literal, index=index, no_replace=no_replace, cmd0=cmd0)
         return run(*cmd, env=env, replace_env=True, **kw)
+
+    def git_names(self, *args, **kw):
+        """Run Git and keep file names exact: undecodable bytes survive a round trip back to Git."""
+        return os.fsdecode(self.git(*args, raw=True, **kw))
 
     def git_bytes(self, *args, literal=True, index=None, no_hooks=True, no_replace=True, **kw):
         cmd = self._git_cmd(args, no_hooks=no_hooks, no_replace=no_replace)
@@ -579,8 +604,10 @@ class Repo:
             target_to_row[key] = row
         if not targets:
             return
-        data = "".join(t + "\0" for t in targets).encode()
-        rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))
+        data = os.fsencode("".join(t + "\0" for t in targets))
+        rules = iter(
+            zlist(self.git_names("check-ignore", "-v", "-z", "--stdin", data=data, check=False))
+        )
         for source, num, pattern, path in zip(rules, rules, rules, rules):
             if path in target_to_row:
                 target_to_row[path]["rule"] = f"{source}:{num}  {pattern}"
@@ -589,16 +616,20 @@ class Repo:
         ]
         if missing_dirs:
             probes = {row["name"] + "__omasync_probe__": row for row in missing_dirs}
-            data = "".join(p + "\0" for p in probes).encode()
-            rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))
+            data = os.fsencode("".join(p + "\0" for p in probes))
+            rules = iter(
+                zlist(self.git_names("check-ignore", "-v", "-z", "--stdin", data=data, check=False))
+            )
             for source, num, pattern, path in zip(rules, rules, rules, rules):
                 if path in probes:
                     probes[path]["rule"] = f"{source}:{num}  {pattern}"
 
     def _dir_rule(self, folder):
         probes = [folder, folder + "/__omasync_probe__"]
-        data = "".join(p + "\0" for p in probes).encode()
-        rules = iter(zlist(self.git("check-ignore", "-v", "-z", "--stdin", data=data, check=False)))
+        data = os.fsencode("".join(p + "\0" for p in probes))
+        rules = iter(
+            zlist(self.git_names("check-ignore", "-v", "-z", "--stdin", data=data, check=False))
+        )
         found = {}
         for source, num, pattern, path in zip(rules, rules, rules, rules):
             found[path] = f"{source}:{num}  {pattern}"
@@ -607,7 +638,7 @@ class Repo:
     def _status_ignored_and_untracked(self, paths):
         raw = iter(
             zlist(
-                self.git(
+                self.git_names(
                     "status",
                     "--porcelain=v1",
                     "-z",
@@ -649,7 +680,7 @@ class Repo:
         if view == "changed":
             items = iter(
                 zlist(
-                    self.git(
+                    self.git_names(
                         "status",
                         "--porcelain=v1",
                         "--ignore-submodules=none",
@@ -669,7 +700,7 @@ class Repo:
             rows.sort(key=lambda r: path_sort_key(r["name"]))
             return rows
         if view == "tracked":
-            rows = [{"name": p, "code": "tracked"} for p in zlist(self.git("ls-files", "-z"))]
+            rows = [{"name": p, "code": "tracked"} for p in zlist(self.git_names("ls-files", "-z"))]
             rows.sort(key=lambda r: path_sort_key(r["name"]))
             return rows
         require(view in ("ignored", "untracked"), "Unknown file view")
@@ -678,7 +709,7 @@ class Repo:
             return []
         flags = ["--ignored"] if view == "ignored" else []
         names = zlist(
-            self.git(
+            self.git_names(
                 "ls-files", "--others", "--exclude-standard", "-z", *flags, "--", *paths, literal=False
             )
         )
@@ -704,9 +735,9 @@ class Repo:
         q = query.casefold()
         if view == "tracked":
             names = (
-                zlist(self.git("ls-files", "-z", "--", root))
+                zlist(self.git_names("ls-files", "-z", "--", root))
                 if root
-                else zlist(self.git("ls-files", "-z"))
+                else zlist(self.git_names("ls-files", "-z"))
             )
             if q:
                 matches = [p for p in names if q in p.casefold()]
@@ -761,7 +792,9 @@ class Repo:
                 "folder": {"path": root, "view": "untracked"},
             }
         names = zlist(
-            self.git("ls-files", "--others", "--exclude-standard", "-z", "--", *paths, literal=False)
+            self.git_names(
+                "ls-files", "--others", "--exclude-standard", "-z", "--", *paths, literal=False
+            )
         )
         names = [p for p in names if not p.endswith("/") and ".git/" not in p]
         if q:
@@ -782,7 +815,9 @@ class Repo:
             }
 
         tracked = (
-            zlist(self.git("ls-files", "-z", "--", root)) if root else zlist(self.git("ls-files", "-z"))
+            zlist(self.git_names("ls-files", "-z", "--", root))
+            if root
+            else zlist(self.git_names("ls-files", "-z"))
         )
         tracked_parents = set()
         for p in tracked:
@@ -888,7 +923,7 @@ class Repo:
                 nonlocal truncated
                 if not raw:
                     return
-                p = raw.decode("utf-8", errors="replace")
+                p = os.fsdecode(raw)
                 if p.endswith("/") or ".git/" in p or p in seen or query_folded not in p.casefold():
                     return
                 if p.startswith(".cache/"):
@@ -1026,7 +1061,9 @@ class Repo:
         raw, untracked = self._status_ignored_and_untracked(paths)
         raw = [p for p in raw if ".git/" not in p and p.rstrip("/") not in internal]
         tracked = (
-            zlist(self.git("ls-files", "-z", "--", root)) if root else zlist(self.git("ls-files", "-z"))
+            zlist(self.git_names("ls-files", "-z", "--", root))
+            if root
+            else zlist(self.git_names("ls-files", "-z"))
         )
         dir_rule = self._dir_rule(root) if root else ""
 
@@ -1385,7 +1422,7 @@ class Repo:
         seen = set()
         entries = []
         for oid in commit_oids:
-            raw = self.git(
+            raw = self.git_names(
                 "diff-tree",
                 "--root",
                 "-m",
@@ -1555,22 +1592,23 @@ class Repo:
                 )
                 args = [target, "HEAD"] if is_anc_res.returncode == 0 else ["HEAD", target]
             else:
-                args = ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", target]
+                args = [EMPTY_TREE, target]
         else:
             args = ["HEAD"] if self.head_oid() else ["--cached"]
-        common_flags = (
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=none",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
+        # PATH may be a folder, so protected files inside it are excluded as well.
+        include = [":(literal)" + self.check_file(path)] if path else []
+        changed = self._changed_paths("--name-only", *args)
+        excludes = [":(exclude,literal)" + p for p in changed if self.is_sensitive(p)]
+        return self.git(
+            "diff", *DIFF_FLAGS, *args, "--", *include, *excludes, literal=False, no_replace=True
         )
-        if path:
-            return self.git("diff", *common_flags, *args, "--", self.check_file(path), no_replace=True)
-        changed = zlist(
-            self.git(
+
+    def _changed_paths(self, style, *args):
+        """Return NUL-separated `git diff` fields for STYLE (--name-only or --name-status)."""
+        return zlist(
+            self.git_names(
                 "diff",
-                "--name-only",
+                style,
                 "--no-renames",
                 "--ignore-submodules=none",
                 "-z",
@@ -1578,8 +1616,37 @@ class Repo:
                 no_replace=True,
             )
         )
-        excludes = [":(exclude,literal)" + p for p in changed if self.is_sensitive(p)]
-        return self.git("diff", *common_flags, *args, "--", *excludes, literal=False, no_replace=True)
+
+    def show(self, rev, path=None):
+        """List files a commit changed against its first parent, or return one file's diff."""
+        target = self.revision(rev)
+        parents = self.git("rev-list", "--parents", "--max-count=1", target, no_replace=True).split()[1:]
+        args = [parents[0] if parents else EMPTY_TREE, target]
+        if path:
+            path = self.check_file(path)
+        fields = self._changed_paths("--name-status", *args)
+        changed = dict(zip(fields[1::2], fields[::2], strict=True))
+        if path:
+            require(path in changed, f"File not changed in this checkpoint: {path}")
+            # When a file replaces a folder, or the reverse, its pathspec also matches the folder's files.
+            nested = [":(exclude,literal)" + p for p in changed if p.startswith(path + "/")]
+            return self.git(
+                "diff",
+                *DIFF_FLAGS,
+                *args,
+                "--",
+                ":(literal)" + path,
+                *nested,
+                literal=False,
+                no_replace=True,
+            )
+        rows = []
+        for name in sorted(changed, key=path_sort_key):
+            row = {"name": name, "code": changed[name][0] + " "}
+            if self.is_sensitive(name):
+                row["protected"] = True
+            rows.append(row)
+        return rows
 
     def _copy_real_index(self, dest_path):
         """Copy the live Git index to an isolated temporary file without following symlinks."""
@@ -1682,7 +1749,7 @@ class Repo:
                         f"Review or unstage it before staging {clean(p)}."
                     )
             self.git("add", "--", *unique_files, index=index, no_replace=True)
-            raw = self.git(
+            raw = self.git_names(
                 "ls-files", "--stage", "-z", "--", *unique_files, index=index, no_replace=True
             )
             stage_lines = zlist(raw)
@@ -1732,7 +1799,7 @@ class Repo:
                 row = rows.get(p)
                 idx_lines = sorted(
                     zlist(
-                        self.git(
+                        self.git_names(
                             "ls-files",
                             "--stage",
                             "-z",
@@ -1746,11 +1813,13 @@ class Repo:
                 )
                 tracked_desc = sorted(
                     zlist(
-                        self.git(
+                        self.git_names(
                             "ls-files", "-z", "--", p, index=frozen_index, check=False, no_replace=True
                         )
                     )
                 )
+                if action == "ignore":
+                    check_ignorable(p, tracked_desc)
                 wt_sig = _worktree_signature(p)
                 worktree_snapshot[p] = wt_sig
                 targets.append(
@@ -1883,7 +1952,9 @@ class Repo:
             reviewed_branch = snap["_branch"]
             reviewed_oid = snap["_local_head"]
             require(reviewed_oid, "Use Unstage for newly tracked files.")
-            tree_raw = self.git("ls-tree", "-z", reviewed_oid, "--", *unique_files, no_replace=True)
+            tree_raw = self.git_names(
+                "ls-tree", "-z", reviewed_oid, "--", *unique_files, no_replace=True
+            )
             target_entries = {}
             for line in zlist(tree_raw):
                 meta, path = line.split("\t", 1)
@@ -1907,7 +1978,7 @@ class Repo:
                 priv_index = Path(tmp) / "index"
                 self.git("read-tree", "--empty", index=priv_index, no_replace=True)
                 info_lines = [f"{mode} {oid} 0\t{path}" for path, (mode, oid) in target_entries.items()]
-                payload = ("\0".join(info_lines) + "\0").encode("utf-8")
+                payload = os.fsencode("\0".join(info_lines) + "\0")
                 self.git(
                     "update-index", "-z", "--index-info", index=priv_index, data=payload, no_replace=True
                 )
@@ -1950,6 +2021,9 @@ class Repo:
     def ignore_files(self, files, action, *, expect_review=None, raw_paths=None):
         target = HOME / ".gitignore"
         require(".gitignore" not in files and not target.is_symlink(), "Review .gitignore manually.")
+        if action == "ignore":
+            for path in files:
+                check_ignorable(path, zlist(self.git_names("ls-files", "-z", "--", path)))
         original_bytes = read_bytes_under(HOME, target, max_bytes=2_000_000, default=b"")
         original = original_bytes.decode("utf-8")
         existed = target.exists()
@@ -2040,7 +2114,7 @@ class Repo:
                     checked.append((path, is_dir))
                     p_rule = rule(path)
                     if action == "ignore":
-                        tracked_here = zlist(self.git("ls-files", "-z", "--", path))
+                        tracked_here = zlist(self.git_names("ls-files", "-z", "--", path))
                         if is_dir and tracked_here:
                             require(path != ".config", "Ignore specific folders inside .config instead.")
                             text = drop_lines(text, {p_rule, p_rule + "/", f"!{p_rule}/", f"!{p_rule}"})
@@ -2323,7 +2397,7 @@ class Repo:
                         mode, oid = entry
                         staged_info_lines.append(f"{mode} {oid} 0\t{p}")
                 if staged_info_lines:
-                    payload = ("\0".join(staged_info_lines) + "\0").encode("utf-8")
+                    payload = os.fsencode("\0".join(staged_info_lines) + "\0")
                     self.git(
                         "update-index", "-z", "--index-info", index=index, data=payload, no_replace=True
                     )
@@ -2333,7 +2407,7 @@ class Repo:
                 self.git("add", "--", *add_paths, index=index, no_replace=True)
 
             base_ref = [local_head] if local_head else []
-            diff_raw = self.git(
+            diff_raw = self.git_names(
                 "diff",
                 "--cached",
                 "--raw",
@@ -2428,7 +2502,7 @@ class Repo:
         """Return {path: (mode, oid) or None} from the Git index for the given paths."""
         if not paths:
             return {}
-        raw = self.git("ls-files", "--stage", "-z", "--", *paths, index=index, no_replace=True)
+        raw = self.git_names("ls-files", "--stage", "-z", "--", *paths, index=index, no_replace=True)
         snap = {p: None for p in paths}
         for line in zlist(raw):
             meta, path = line.split("\t", 1)
@@ -2452,7 +2526,7 @@ class Repo:
             for i in range(1, len(parts)):
                 ancestors.add("/".join(parts[:i]))
         query = sorted(set(unique) | ancestors)
-        raw = self.git("ls-files", "--stage", "-z", "--", *query, index=index, no_replace=True)
+        raw = self.git_names("ls-files", "--stage", "-z", "--", *query, index=index, no_replace=True)
         conflicts = {p: [] for p in unique}
         for line in zlist(raw):
             meta, entry_path = line.split("\t", 1)
@@ -2469,7 +2543,7 @@ class Repo:
 
     def _check_hidden_index_flags(self, paths=()):
         """Reject assume-unchanged or skip-worktree index flags that can hide local modifications."""
-        raw = self.git("ls-files", "-v", "-z", no_replace=True)
+        raw = self.git_names("ls-files", "-v", "-z", no_replace=True)
         target_set = set(paths)
         flagged = []
         for entry in zlist(raw):
@@ -2583,7 +2657,7 @@ class Repo:
                             )
                     if to_set:
                         info_lines = [f"{mode} {oid} 0\t{path}" for path, (mode, oid) in to_set.items()]
-                        payload = ("\0".join(info_lines) + "\0").encode("utf-8")
+                        payload = os.fsencode("\0".join(info_lines) + "\0")
                         self.git(
                             "update-index",
                             "-z",
@@ -2631,7 +2705,7 @@ class Repo:
         """Atomically reconcile only unchanged `paths` in the real index under Git's index.lock."""
         if not paths:
             return
-        tree_raw = self.git("ls-tree", "-z", commit_oid, "--", *paths, no_replace=True)
+        tree_raw = self.git_names("ls-tree", "-z", commit_oid, "--", *paths, no_replace=True)
         present = {}
         for line in zlist(tree_raw):
             meta, path = line.split("\t", 1)
@@ -3024,7 +3098,7 @@ class Repo:
     def incoming_details(self, rev, paths=()):
         """Inspect incoming diff entries at exact rev, validating safety and computing warnings."""
         rel_paths = [relative(p) for p in paths]
-        raw = self.git(
+        raw = self.git_names(
             "diff",
             "--raw",
             "--full-index",
@@ -3039,7 +3113,7 @@ class Repo:
             no_replace=True,
         )
         items = _parse_diff_raw_z(raw)
-        tracked = set(zlist(self.git("ls-files", "-z")))
+        tracked = set(zlist(self.git_names("ls-files", "-z")))
         files = []
         risk_entries = []
         shell_item = None
@@ -3182,7 +3256,7 @@ class Repo:
                 info_lines = [
                     f"{item['new_mode']} {item['new_oid']} 0\t{item['path']}" for item in present_items
                 ]
-                payload = ("\0".join(info_lines) + "\0").encode("utf-8")
+                payload = os.fsencode("\0".join(info_lines) + "\0")
                 self.git(
                     "update-index", "-z", "--index-info", index=priv_index, data=payload, no_replace=True
                 )
@@ -3199,7 +3273,7 @@ class Repo:
             committed_paths = list(dict.fromkeys(changed))
             # Derive the expected clean index baseline from immutable local_head (never from mutable index),
             # and verify the live index still matches local_head before touching the worktree.
-            head_tree_raw = self.git(
+            head_tree_raw = self.git_names(
                 "ls-tree", "-z", preview["local_head"], "--", *committed_paths, no_replace=True
             )
             restore_real_index = {p: None for p in committed_paths}

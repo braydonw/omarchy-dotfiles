@@ -44,7 +44,7 @@ HIGH_ENTROPY = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
 PRIVATE_NAME = re.compile(
     r"(^|/)(?:\.netrc|\.npmrc|\.pypirc|\.docker|\.kube|\.password-store|\.config/(?:gcloud|gh)|"
     r".*(?:password|token|auth\.json|\.kdbx|\.pfx|\.gpg)|\.?env(?:\..*)?)(?:/|$)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.DOTALL,
 )
 
 

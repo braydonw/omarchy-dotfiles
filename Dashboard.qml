@@ -38,20 +38,24 @@ Item {
     return tm.active_state === "not-found" ? t("timerTodoMissing") : t("timerTodoEnable")
   }
   readonly property bool ready: !!s.ready && !!s.configured
-  readonly property var tabs: ["files","apps","history","settings"]
+  readonly property var tabs: ["files","apps","extras","history","settings"]
   readonly property string tabName: tabs[tab]
   readonly property var actionIcons: Actions.icons(Commons.I18n.rightToLeft)
   readonly property var filters: tab===0 ? ["changed","tracked","untracked","ignored"] :
-                                 tab===1 ? ["user","defaults","catalog","all"] : []
-  readonly property var list: [files,apps,history,settings][tab]
+                                 tab===1 ? ["user","defaults","catalog","all"] :
+                                 tab===2 ? ["launchers","plugins","themes"] : []
+  readonly property var list: [files,apps,extrasView,history,settings][tab]
   readonly property bool browsing: !item && !detail && !problem && !modal
   readonly property bool modal: !!pending || composing
+  readonly property bool browsingCheckpoint: tab===3 && !!item && !detail && !problem && !modal
   readonly property bool busy: mutationWorker.running || readWorker.running
   readonly property string query: searching ? search.text.trim().toLowerCase() : ""
   readonly property bool paged: tab===0 && sub>=1
   readonly property bool browsingFolder: browsing && tab===0 && sub>=1 && !!folder
-  readonly property bool browsingAppFolder: browsing && tab===1 && appPath.length>0 && !query
-  readonly property var appRows: tab===1 ? AppGroups.buildRows(entries, appPath, query, k => page.t(k)) : []
+  readonly property var activeAppPath: tab===2 ? extrasPath : appPath
+  readonly property var appBasePath: basePathFor(tab, sub)
+  readonly property bool browsingAppFolder: browsing && (tab===1 || tab===2) && activeAppPath.length > appBasePath.length && !query
+  readonly property var appRows: (tab===1 || tab===2) ? AppGroups.buildRows(entries, activeAppPath, query, k => page.t(k)) : []
   readonly property var filtered: paged ? entries : filterRows(entries)
   readonly property var scopes: s.profile && s.profile !== "shared" ? ["shared",s.profile,"local"] : ["shared","local"]
   property int tab: 0
@@ -64,14 +68,23 @@ Item {
   property bool confirmLocked: false
   property var previewContext: null
   property string scope: "shared"
+  property string launcherIconMode: "existing"
+  property string launcherIconName: ""
+  property string launcherIconFilter: ""
+  property bool launcherIconEditing: false
+  onItemChanged: if (launcherIconEditing && !apps.hasSavedIcon(item)) launcherIconEditing = false
   property string folder: ""
   property var folderInfo: ({})
   property var folderForward: []
   property var appPath: []
   property var appPathHistory: []
   property var appForward: []
+  property var extrasPath: []
+  property var extrasPathHistory: []
+  property var extrasForward: []
   property string settingsForward: ""
   property string pendingAppFocusKey: ""
+  property string pendingExtrasFocusKey: ""
   property string preSearchAppKey: ""
   property bool hadAppQuery: false
   property var tabFocusKeys: ({})
@@ -79,7 +92,7 @@ Item {
   property bool pagePreserveCursor: false
   property bool restoringSelection: false
   onQueryChanged: {
-    if (tab !== 1) {
+    if (tab !== 1 && tab !== 2) {
       hadAppQuery = false
       return
     }
@@ -100,6 +113,8 @@ Item {
   property bool searchTruncated: false
   property var models: ({})
   property string detail: ""
+  property bool planReady: false
+  onDetailChanged: if (!detail) planReady = false
   property string problem: ""
   property var problemInfo: null
   readonly property string reviewError: review.error
@@ -112,67 +127,256 @@ Item {
   property int readEpoch: 0
   property int activeReadEpoch: 0
   property int listOmittedBytes: 0
+  property var checkpointFiles: []
+  property bool checkpointFilesLoaded: false
+  property int checkpointOmittedBytes: 0
+  readonly property int omittedBytes: browsingCheckpoint ? checkpointOmittedBytes : listOmittedBytes
   property var queuedRead: null
+  property var readArgs: []
+  property var deferredRead: null
   property bool pendingRefreshAfterMutation: false
   readonly property var actions: {
     if (composing) return ["cancel","confirm","publish"]
     if (pending) return pending.requiresVisibilityAck ? ["cancel","acknowledgePush"] : ["cancel","confirm"]
+    if (detail && planReady && !problem) return ["back","apply"]
     if (detail || problem) return ["back"]
     if (!item) return list.actions
     if (item.id && item.sync === "detached") return ["back","compare"]
     if (item.id) return item.sync === "unpulled" ? ["back","compare","pull"] : ["back","compare","restore"]
-    return ["back"].concat(tab===1 ? apps.appActions(item, scope) : files.fileActions(item))
+    if (launcherIconEditing) return ["back","save"]
+    return ["back"].concat(tab===1 || tab===2 ? apps.appActions(item, scope) : files.fileActions(item))
   }
   readonly property string focusedAction: actions[actionFocus] || ""
   function actionLabel(key) {
     if (key === "confirm" && composing) return t("newCheckpoint")
+    if (key === "save" && launcherIconEditing) return t("saveIcon")
     if (key === "confirm" && pending?.terminal) return t("apply")
     if (key === "ignore-folder") return t(folderInfo.partial ? "ignoreUntrackedFolder" : "ignoreFolder")
     if (key === "unignore-folder") return t("unignoreFolder")
     if (key === "edit-gitignore") return t("editGitignore")
     return t(key)
   }
+  function savedPreferenceAction(r, selectedScope) {
+    if (!r) return ""
+    const scopeName = selectedScope || scope || "shared"
+    return r.preference_actions?.[scopeName] ||
+      (scopeName === r.preference_scope ? r.desired : scopeName === r.inherited_scope ? r.inherited_action : "") || ""
+  }
+  function actionIcon(key) {
+    if (key === "save" && launcherIconEditing) return actionIcons.confirm
+    if (key === "forget" && (tab === 1 || tab === 2) && item) {
+      const prefGlyph = Actions.preferenceIcon(savedPreferenceAction(item, scope))
+      if (prefGlyph) return prefGlyph
+    }
+    return actionIcons[key] || ""
+  }
+  function actionTip(key) {
+    if (key === "keep" || key === "exclude" || key === "skip") return t("tip." + key)
+    if (key === "save") return t(launcherIconEditing ? "tip.saveIcon" : "tip.save")
+    if (key === "forget" && (tab === 1 || tab === 2) && item) {
+      const saved = savedPreferenceAction(item, scope)
+      if (saved === "install") return t("clearPreference").arg(t("keep"))
+      if (saved === "remove") return t("clearPreference").arg(t("exclude"))
+      if (saved === "skip") return t("clearPreference").arg(t("skip"))
+    }
+    return actionLabel(key)
+  }
 
   function t(k) { return strings.t(k) }
   function count(k,n) { return strings.tn(k,n).arg(Commons.I18n.formatNumber(n)) }
   function date(sec) { return new Date(sec*1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale),"MMM d  HH:mm") }
   function listOf(v) { return AppGroups.toList(v) }
+  function basePathFor(tabIdx, subIdx) {
+    if (tabIdx !== 2) return []
+    return [["launchers","plugins","themes"][subIdx] || "launchers"]
+  }
   function displayName(r) {
     if (!r) return ""
     if (r.label) return t(r.label)
-    if (tab===1 && r.folder) return r.labelKey ? t(r.labelKey) : AppGroups.categoryLabel(r.path, k => page.t(k))
-    if (tab===1 && r.display_name) return r.display_name
-    const raw = String(r.name || "").replace(/^launcher:/,"")
+    if ((tab===1 || tab===2) && r.folder) return r.labelKey ? t(r.labelKey) : AppGroups.categoryLabel(r.path, k => page.t(k))
+    if ((tab===1 || tab===2) && r.display_name) return r.display_name
+    const name = String(r.name || "")
+    const raw = tab===1 || tab===2 ? name.replace(/^(?:launcher|plugin|theme):/,"") : name
     if (browsingFolder && !query && raw.startsWith(folder+"/"))
       return raw.slice(folder.length+1)
     return raw
   }
   function appCategoryLabel(path) { return AppGroups.categoryPathLabel(path, k => page.t(k)) }
-  function appBreadcrumb() { return AppGroups.breadcrumbText(appPath, t(filters[sub]), k => page.t(k)) }
+  function appBreadcrumb() {
+    return AppGroups.breadcrumbText(activeAppPath, t(filters[sub]), k => page.t(k), appBasePath.length)
+  }
   function scopeLabel(s) { return s==="local" ? t("localScope") : s==="shared" ? t("sharedScope") : settings.label(s) }
+  function scopeFile(s) {
+    return s==="shared" ? "config.toml" : s==="local" ? "local.toml" : s+".toml"
+  }
+  function scopePath(s) {
+    const file = s==="shared" ? "config.toml" : s==="local" ? "local.toml" : "profiles/"+s+".toml"
+    return "~/.config/omasync/" + file
+  }
   function isAppDrifted(r) { return AppGroups.isDrifted(r) }
   function setScope(nextScope) {
+    const previous = focusedAction
     scope=nextScope
-    if (actionFocus>=actions.length) actionFocus=Math.max(0, actions.length-1)
+    if (previous) actionFocus=Math.max(0, actions.indexOf(previous))
   }
   function appType(r) { return r.app_type ? t("app."+r.app_type) : "" }
-  function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : "" }
+  function preference(r) { return r.desired==="install" ? t("keep") : r.desired==="remove" ? t("exclude") : r.desired==="skip" ? t("skip") : "" }
+  function launcherAdoptable(r) { return apps.isAdoptableLauncher(r) }
+  function launcherPicking(r) { return !!r && (launcherIconEditing || launcherAdoptable(r)) }
+  // Start from the icon in use. An empty search keeps every suggestion visible.
+  function presetLauncherIcon(r) {
+    const opts = (r && r.icon_options) || ({})
+    const current = String(opts.current || "")
+    launcherIconFilter = ""
+    if (opts.mode === "default") {
+      launcherIconMode = "default"
+      launcherIconName = ""
+    } else if (opts.mode !== "theme" && opts.existing?.available) {
+      launcherIconMode = "existing"
+      launcherIconName = current
+    } else {
+      launcherIconMode = "theme"
+      launcherIconName = current.replace(/\.(png|svg)$/i, "")
+    }
+  }
+  function canSaveLauncher() {
+    if (!item || !launcherPicking(item)) return true
+    if (launcherIconEditing && !apps.canChangeIcon(item, scope)) return false
+    if (launcherIconMode === "theme") {
+      const name = String(launcherIconName || "").trim()
+      return /^[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,100}$/.test(name) && !name.endsWith(".png")
+    }
+    if (launcherIconMode === "existing")
+      return !!(item.icon_options && item.icon_options.existing && item.icon_options.existing.available)
+    return true
+  }
+  function launcherFileUrl(path) {
+    const p = String(path || "")
+    if (!p) return ""
+    let full = p
+    if (!p.startsWith("/")) {
+      const home = String(Quickshell.env("HOME") || "").replace(/\/+$/, "")
+      if (!home) return ""
+      full = home + "/" + p
+    }
+    return "file://" + full.split("/").map(segment => encodeURIComponent(segment)).join("/")
+  }
+  function launcherSystemIconSource(iconName) {
+    const name = String(iconName || "").trim()
+    if (name !== "web-browser" && name !== "utilities-terminal") return ""
+    if (typeof Quickshell.iconPath !== "function") return ""
+    let resolved = ""
+    try {
+      resolved = String(Quickshell.iconPath(name, true) || "")
+    } catch (e) {
+      return ""
+    }
+    if (!resolved) return ""
+    if (resolved.indexOf("file://") === 0) return resolved
+    if (resolved.charAt(0) === "/") return launcherFileUrl(resolved)
+    return ""
+  }
+  function launcherPreviewSource(r) {
+    if (!r || !r.icon_options) return ""
+    const opts = r.icon_options
+    if (launcherIconMode === "theme") {
+      const name = String(launcherIconName || "").trim()
+      if (!name || !/^[A-Za-z0-9_][A-Za-z0-9._+-]*$/.test(name)) return ""
+      const list = launcherSuggestionList(r)
+      for (let i = 0; i < list.length; i++) {
+        const suggestion = list[i]
+        if (suggestion && suggestion.name === name && suggestion.preview)
+          return launcherFileUrl(suggestion.preview)
+      }
+      return ""
+    }
+    if (launcherIconMode === "existing") {
+      const existing = opts.existing || ({})
+      return existing.preview ? launcherFileUrl(existing.preview) : ""
+    }
+    if (launcherIconMode === "default") return launcherSystemIconSource(opts.default)
+    return ""
+  }
+  function launcherIconNote(r) {
+    const opts = r && r.icon_options ? r.icon_options : null
+    if (!opts) return ""
+    if (launcherIconMode === "theme") {
+      const name = String(launcherIconName || "").trim()
+      const match = launcherSuggestionList(r).find(s => s.name === name)
+      if (match && !match.active) return t("launcherInactiveIcon").arg(String(opts.active_set || ""))
+      return t("launcherIconThemeNote")
+    }
+    if (launcherIconMode === "default") return t("launcherIconDefaultNote").arg(String(opts.default || ""))
+    return t("launcherIconExistingNote").arg(String(opts.current || ""))
+  }
+  function launcherSourceLabel(source) {
+    return source === "user" ? t("launcherIconUserSource") : t("launcherIconBuiltinSource")
+  }
+  // A preview covers only the scope and icon it was asked for.
+  onScopeChanged: dropPreview()
+  onLauncherIconModeChanged: dropPreview()
+  onLauncherIconNameChanged: dropPreview()
+  function askLauncher(args) {
+    previewContext = {
+      launcherArgs: args,
+      definitionId: String(item?.definition_id || ""),
+      imageId: String(item?.icon_options?.image_id || ""),
+      scope: scope
+    }
+    ask("preview", ["--dry-run"].concat(args))
+  }
+  // Confirm what the selected scope will save, and stop when it is not what the details showed.
+  function reviewLauncher(ctx, data) {
+    const args = ctx.launcherArgs
+    const differs = data.preference !== "forget" && (String(data.definition_id || "") !== ctx.definitionId
+      || (data.icon_mode === "existing" && String(data.image_id || "") !== ctx.imageId))
+    actionFocus = 0
+    if (differs) {
+      setProblem({
+        what: t("launcherDiffers").arg(scopeLabel(ctx.scope)),
+        todo: t("launcherDiffersTodo"),
+        details: [data.launch_target, data.icon].filter(Boolean).join("\n")
+      })
+      return
+    }
+    if (!data.review_token) { setProblem(t("missingReviewToken")); return }
+    const notes = []
+    if (data.launch_target) notes.push(t("opensTarget").arg(data.launch_target))
+    if (data.icon) notes.push(t("usesIcon").arg(data.icon))
+    listOf(data.removed_icons).forEach(path => notes.push(t("deletesIcon").arg("~/" + path)))
+    listOf(data.replaced_icons).forEach(path => notes.push(t("replacesIcon").arg("~/" + path)))
+    setPending({ args: ["--yes","--expect-review",data.review_token].concat(args), description: args.join(" "), notes: notes })
+  }
+  // Every launcher shares one list, which arrives with the first row that has icon choices.
+  function launcherSuggestionList(r) {
+    const own = listOf(r?.icon_options?.suggestions)
+    if (own.length) return own
+    const first = listOf(entries).find(e => listOf(e?.icon_options?.suggestions).length > 0)
+    return first ? listOf(first.icon_options.suggestions) : []
+  }
+  function launcherSuggestions(r) {
+    if (!r || !r.icon_options) return []
+    const all = launcherSuggestionList(r)
+    const q = String(launcherIconFilter || "").trim().toLowerCase()
+    return !q ? all : all.filter(suggestion => suggestion && String(suggestion.name || "").toLowerCase().includes(q))
+  }
+  function launcherSuggestionTotal(r) { return launcherSuggestions(r).length }
   function filterRows(rows) {
-    return !query ? rows : rows.filter(r => [r.name,r.category,r.source,r.rule,r.desired,r.change,
-      appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(query))
+    return !query ? rows : rows.filter(r => [r.name,r.display_name,r.category,r.source,r.rule,r.desired,r.change,r.url,r.extra_id,
+      r.unmanaged?t("unmanaged"):"",appType(r),preference(r),r.desired?t("configured"):"",r.custom?t("custom"):""].join(" ").toLowerCase().includes(query))
   }
 
   function rowIdentityFor(tabIdx, r) {
     if (!r) return ""
     if (tabIdx === 0) return r.name ? "file:" + String(r.name) : (r.key ? "key:" + String(r.key) : "")
-    if (tabIdx === 1) return AppGroups.rowKey(r)
-    if (tabIdx === 2) return r.id ? "commit:" + String(r.id) : ""
-    if (tabIdx === 3) return "settings:" + String(settings.group || "") + ":" + String(r.key || "") + ":" + String(r.name || "")
+    if (tabIdx === 1 || tabIdx === 2) return AppGroups.rowKey(r)
+    if (tabIdx === 3) return r.id ? "commit:" + String(r.id) : ""
+    if (tabIdx === 4) return "settings:" + String(settings.group || "") + ":" + String(r.key || "") + ":" + String(r.name || "")
     return ""
   }
 
   function captureCursor(tabIdx) {
-    const lst = [files, apps, history, settings][tabIdx]
+    const lst = [files, apps, extrasView, history, settings][tabIdx]
     if (!lst) return
     const targetRow = (tabIdx === tab && item) ? item : lst.current
     if (!targetRow && !lst.count) return
@@ -186,6 +390,7 @@ Item {
     tabFocusKeys = nextKeys
     tabFocusIndices = nextIndices
     if (tabIdx === 1 && !pendingAppFocusKey && key) pendingAppFocusKey = key
+    if (tabIdx === 2 && !pendingExtrasFocusKey && key) pendingExtrasFocusKey = key
   }
 
   function clearCursor(tabIdx) {
@@ -205,7 +410,13 @@ Item {
       restoreAppSelection(focusKey)
       return
     }
-    const lst = [files, apps, history, settings][tabIdx]
+    if (tabIdx === 2) {
+      const focusKey = pendingExtrasFocusKey || ""
+      pendingExtrasFocusKey = ""
+      restoreAppSelection(focusKey)
+      return
+    }
+    const lst = [files, apps, extrasView, history, settings][tabIdx]
     if (!lst) return
     const rows = lst.model || []
     const rowCount = rows.length || 0
@@ -291,20 +502,24 @@ Item {
     listOmittedBytes = 0
     if (readWorker.running) readWorker.cancel()
     if (!mutationWorker.running) pendingRefreshAfterMutation = false
-    helpOpen=false; item=null; setPending(null); composing=false; stepUpAfterAction=false
+    helpOpen=false; item=null; clearCheckpointFiles(); setPending(null); composing=false; stepUpAfterAction=false
     review.error = ""
     folder=""; folderInfo=({}); folderForward=[]; appPath=[]; appPathHistory=[]; appForward=[]; settingsForward=""
-    pendingAppFocusKey=""; preSearchAppKey=""; hadAppQuery=false; pagePreserveCursor=false
+    const nextTab=(n+tabs.length)%tabs.length
+    const filterCount=nextTab===0 || nextTab===1 ? 4 : nextTab===2 ? 3 : 1
+    const filterIdx=Math.max(0,Math.min(Number(filter)||0,filterCount-1))
+    extrasPath=basePathFor(nextTab, filterIdx); extrasPathHistory=[]; extrasForward=[]
+    pendingAppFocusKey=""; pendingExtrasFocusKey=""; preSearchAppKey=""; hadAppQuery=false; pagePreserveCursor=false
     offset=0; more=false; pageTotal=0; searchTruncated=false; clearProblem(); detail=""; selected=[]; searching=false; actionFocus=-1
-    settings.group=""; search.text=""; search.pasteError=""; entries=[]; sub=filter
-    tab=(n+tabs.length)%tabs.length
+    settings.group=""; search.text=""; search.pasteError=""; entries=[]; sub=filterIdx
+    tab=nextTab
     clearCursor(tab)
     list.currentIndex=0
     searchDelay.stop()
     forceActiveFocus()
     refresh()
   }
-  function showProfiles() { switchTab(3); settings.show("profiles") }
+  function showProfiles() { switchTab(4); settings.show("profiles") }
   function toggleHelp() { helpOpen=!helpOpen; forceActiveFocus() }
   function refresh(keepError=false) {
     captureCursor(tab)
@@ -316,34 +531,60 @@ Item {
     else if (tab===1) {
       if (!pendingAppFocusKey)
         pendingAppFocusKey = item ? AppGroups.rowKey(item) : AppGroups.rowKey(list.current)
-      ask("list",["apps",filters[sub]], { keepError })
-    } else if (tab===2) ask("list",["history"], { keepError })
+      ask("list",["list","apps",filters[sub]], { keepError })
+    } else if (tab===2) {
+      if (!pendingExtrasFocusKey)
+        pendingExtrasFocusKey = item ? AppGroups.rowKey(item) : AppGroups.rowKey(list.current)
+      ask("list",["list","extras",filters[sub]], { keepError })
+    } else if (tab===3) ask("list",["history"], { keepError })
     else ask("info",["info"], { keepError })
   }
   function openAppFolder(path, keepForward=false) {
-    if (!keepForward) appForward=[]
-    appPathHistory=AppGroups.toList(appPathHistory).concat([AppGroups.rowKey(list.current)])
-    appPath=AppGroups.toList(path)
+    const currentKey = AppGroups.rowKey(list.current)
+    if (tab===2) {
+      if (!keepForward) extrasForward=[]
+      extrasPathHistory=AppGroups.toList(extrasPathHistory).concat([currentKey])
+      extrasPath=AppGroups.toList(path)
+    } else {
+      if (!keepForward) appForward=[]
+      appPathHistory=AppGroups.toList(appPathHistory).concat([currentKey])
+      appPath=AppGroups.toList(path)
+    }
     preSearchAppKey=""
     hadAppQuery=false
     searching=false; search.text=""; search.pasteError=""; actionFocus=-1
     list.currentIndex=0; list.positionViewAtBeginning()
   }
   function parentAppFolder(recordForward=false) {
-    const currentPath=AppGroups.toList(appPath)
-    if (!currentPath.length) return
-    if (recordForward) appForward=AppGroups.toList(appForward).concat([currentPath])
-    const history=AppGroups.toList(appPathHistory)
-    const key=history.length ? history.pop() : ""
-    appPathHistory=history
-    appPath=currentPath.slice(0, currentPath.length-1)
-    preSearchAppKey=""
-    hadAppQuery=false
-    actionFocus=-1
-    Qt.callLater(() => restoreAppSelection(key))
+    const currentPath=AppGroups.toList(activeAppPath)
+    const base=AppGroups.toList(appBasePath)
+    if (currentPath.length <= base.length) return
+    if (recordForward) {
+      if (tab===2) extrasForward=AppGroups.toList(extrasForward).concat([currentPath])
+      else appForward=AppGroups.toList(appForward).concat([currentPath])
+    }
+    if (tab===2) {
+      const history=AppGroups.toList(extrasPathHistory)
+      const key=history.length ? history.pop() : ""
+      extrasPathHistory=history
+      extrasPath=currentPath.slice(0, currentPath.length-1)
+      preSearchAppKey=""
+      hadAppQuery=false
+      actionFocus=-1
+      Qt.callLater(() => restoreAppSelection(key))
+    } else {
+      const history=AppGroups.toList(appPathHistory)
+      const key=history.length ? history.pop() : ""
+      appPathHistory=history
+      appPath=currentPath.slice(0, currentPath.length-1)
+      preSearchAppKey=""
+      hadAppQuery=false
+      actionFocus=-1
+      Qt.callLater(() => restoreAppSelection(key))
+    }
   }
   function restoreAppSelection(key) {
-    if (tab!==1) return
+    if (tab!==1 && tab!==2) return
     const rows=appRows
     const idx=key ? rows.findIndex(r => AppGroups.rowKey(r)===key) : -1
     if (idx>=0) {
@@ -380,6 +621,59 @@ Item {
     const idx=folder.lastIndexOf("/")
     openFolder(idx>=0 ? folder.slice(0,idx) : "", true)
   }
+  function clearCheckpointFiles() {
+    checkpointFiles=[]; checkpointFilesLoaded=false; checkpointOmittedBytes=0
+  }
+  function loadCheckpointFiles() {
+    clearCheckpointFiles()
+    ask("checkpoint",["show",item.id])
+  }
+  function openCheckpointFile(r) {
+    if (!browsingCheckpoint || !r || r.protected) return
+    ask("show",["show",item.id,"--",r.name])
+  }
+  function dropReads(kinds) {
+    if (queuedRead && kinds.includes(queuedRead.kind)) queuedRead=null
+    if (!queuedRead && readWorker.running && kinds.includes(readRequest)) {
+      readEpoch += 1
+      readWorker.cancel()
+    }
+  }
+  // Going back abandons any preview, so its late reply cannot open a confirmation.
+  function dropPreview() {
+    dropReads(["preview"])
+    previewContext=null
+  }
+  // Checkpoint reads wait for a history refresh instead of replacing it.
+  function runDeferredRead() {
+    const next=deferredRead
+    deferredRead=null
+    if (next && item && next.epoch===readEpoch && !readWorker.running) ask(next.kind, next.args)
+  }
+  function closeItem() {
+    if (tab===3) {
+      // A late file list or diff must not open over the checkpoint list.
+      deferredRead=null
+      dropReads(["checkpoint","show"])
+      clearCheckpointFiles()
+    }
+    item=null
+  }
+  // Commits never change, so a refresh only updates the open checkpoint's sync state.
+  function syncCheckpoint(rows) {
+    const updated=rows.find(r => r.id===item.id)
+    if (updated) {
+      const focused=focusedAction
+      item=updated
+      if (focused) actionFocus=actions.indexOf(focused)
+      if (!checkpointFilesLoaded) loadCheckpointFiles()
+      return
+    }
+    detail=""
+    closeItem()
+    setProblem(t("checkpointGone"))
+    actionFocus=0
+  }
   function _dismissModal() {
     setPending(null)
     composing = false
@@ -391,20 +685,22 @@ Item {
   function navigateBack() {
     if (helpOpen) { toggleHelp(); return }
     if (composing && busy) return
+    dropPreview()
     if (modal) { _dismissModal() }
     else if (detail || problem) { detail=""; clearProblem() }
-    else if (item) item=null
-    else if (tab===3 && settings.group) { settingsForward=settings.group; settings.show("") }
+    else if (launcherIconEditing) launcherIconEditing=false
+    else if (item) closeItem()
+    else if (tab===4 && settings.group) { settingsForward=settings.group; settings.show("") }
     else if (searching) {
-      const key=tab===1 ? preSearchAppKey : ""
+      const key=(tab===1 || tab===2) ? preSearchAppKey : ""
       preSearchAppKey=""
       hadAppQuery=false
       searching=false; search.text=""; search.pasteError=""
-      if (tab===1 && key) Qt.callLater(() => restoreAppSelection(key))
+      if ((tab===1 || tab===2) && key) Qt.callLater(() => restoreAppSelection(key))
     }
     else if (selected.length) selected=[]
     else if (tab===0 && sub>=1 && folder) parentFolder(true)
-    else if (tab===1 && appPath.length) parentAppFolder(true)
+    else if ((tab===1 || tab===2) && activeAppPath.length > appBasePath.length) parentAppFolder(true)
     else return
     actionFocus=-1
     forceActiveFocus()
@@ -416,12 +712,14 @@ Item {
       const next=stack.pop()
       folderForward=stack
       openFolder(next, true)
-    } else if (tab===1 && appForward.length) {
-      const stack=AppGroups.toList(appForward)
+    } else if ((tab===1 || tab===2) && (tab===2 ? extrasForward : appForward).length) {
+      const source = tab===2 ? extrasForward : appForward
+      const stack=AppGroups.toList(source)
       const next=stack.pop()
-      appForward=stack
+      if (tab===2) extrasForward=stack
+      else appForward=stack
       openAppFolder(next, true)
-    } else if (tab===3 && !settings.group && settingsForward) {
+    } else if (tab===4 && !settings.group && settingsForward) {
       const next=settingsForward
       settingsForward=""
       settings.show(next)
@@ -475,7 +773,12 @@ Item {
       return
     }
     if (mutationWorker.running) {
-      if (["list","page","info"].includes(kind)) pendingRefreshAfterMutation = true
+      if (["list","page","info","checkpoint"].includes(kind)) pendingRefreshAfterMutation = true
+      return
+    }
+    if (tab === 3 && item && ["checkpoint","show"].includes(kind) &&
+        (queuedRead ? queuedRead.kind === "list" : readWorker.running && readRequest === "list")) {
+      deferredRead = { kind: kind, args: args, epoch: readEpoch }
       return
     }
     if (readWorker.running) {
@@ -485,19 +788,20 @@ Item {
     }
     if (!keepError) clearProblem()
     readRequest = kind
+    readArgs = args
     readKeepError = keepError
     activeReadEpoch = readEpoch
     host.fetching = isNetworkArgs(args)
     let expType = ""
     if (["page","info","models","preview"].includes(kind)) expType = "object"
-    else if (kind === "list") expType = "array"
+    else if (kind === "list" || kind === "checkpoint") expType = "array"
     else if (kind === "show") {
       const subCmd = args[0] || ""
-      if (subCmd === "diff" || subCmd === "compare") expType = "string"
+      if (["diff","compare","show"].includes(subCmd)) expType = "string"
       else if (subCmd === "history" || subCmd === "plan") expType = "array"
       else if (subCmd === "doctor" || subCmd === "audit") expType = "object"
     }
-    const budget = (kind === "list" && args[0] === "apps") ? 1025 * 1024 : 513 * 1024
+    const budget = (kind === "list" && (args[0] === "apps" || args[0] === "list")) ? 1025 * 1024 : 513 * 1024
     readWorker.start([host.executable, "--panel"].concat(args), {
       expectedType: expType,
       maxStdoutBytes: budget,
@@ -525,12 +829,16 @@ Item {
       models = data
       settings.show("models")
     } else if (readRequest === "info") {
-      captureCursor(3)
+      captureCursor(4)
       info = data
-      Qt.callLater(() => restoreCursor(3))
+      Qt.callLater(() => restoreCursor(4))
     } else if (readRequest === "preview") {
       const ctx = previewContext || ({})
       previewContext = null
+      if (data.action === "launcher-remember") {
+        if (ctx.launcherArgs) reviewLauncher(ctx, data)
+        return
+      }
       const notesList = [].concat(data.notes || [])
       const warnList = [].concat(data.warnings || [])
       const requiresVisAck = !!data.visibility?.requires_ack
@@ -599,7 +907,8 @@ Item {
         }
       } else if (data.action === "checkpoint-push") {
         const description = strings.tn("confirmCheckpointPush", data.ahead)
-          .arg(Commons.I18n.formatNumber(data.ahead), data.branch)
+          .arg(Commons.I18n.formatNumber(data.ahead))
+          .arg(data.branch)
           + "\n\n" + data.files.join("\n")
         const tail = ["checkpoint-push","--",ctx.subject || ""].concat(ctx.picked || data.files)
         setPending({
@@ -627,24 +936,41 @@ Item {
       }
     } else if (readRequest === "list") {
       listOmittedBytes = (meta && meta.truncated && meta.omittedBytes > 0) ? meta.omittedBytes : 0
-      if (tab === 1) {
+      if (tab === 1 || tab === 2) {
         entries = data
         if (item) {
           const updated = data.find(r => r.name === item.name)
           item = updated || null
         }
-        const nextPath = AppGroups.validPath(entries, appPath)
-        if (nextPath.length !== appPath.length) {
-          appPath = nextPath
-          appPathHistory = appPathHistory.slice(0, nextPath.length)
+        const base = AppGroups.toList(appBasePath)
+        if (tab === 2) {
+          const nextPath = AppGroups.validPath(entries, extrasPath, base)
+          if (nextPath.length !== extrasPath.length) {
+            extrasPath = nextPath
+            extrasPathHistory = extrasPathHistory.slice(0, Math.max(0, nextPath.length - base.length))
+          }
+        } else {
+          const nextPath = AppGroups.validPath(entries, appPath)
+          if (nextPath.length !== appPath.length) {
+            appPath = nextPath
+            appPathHistory = appPathHistory.slice(0, nextPath.length)
+          }
         }
-        const focusKey = pendingAppFocusKey
-        pendingAppFocusKey = ""
+        const focusKey = tab === 2 ? pendingExtrasFocusKey : pendingAppFocusKey
+        if (tab === 2) pendingExtrasFocusKey = ""
+        else pendingAppFocusKey = ""
         Qt.callLater(() => restoreAppSelection(focusKey))
       } else {
         entries = data
-        if (tab === 0 || tab === 2) Qt.callLater(() => restoreCursor(tab))
+        if (tab === 3 && item) syncCheckpoint(data)
+        runDeferredRead()
+        if (tab === 0 || tab === 3) Qt.callLater(() => restoreCursor(tab))
       }
+    } else if (readRequest === "checkpoint") {
+      checkpointOmittedBytes = (meta && meta.truncated && meta.omittedBytes > 0) ? meta.omittedBytes : 0
+      checkpointFiles = data
+      checkpointFilesLoaded = true
+      checkpointView.reset()
     } else if (readRequest === "show") {
       actionFocus = 0
       let textOut = ""
@@ -656,11 +982,16 @@ Item {
       if (meta && meta.truncated && meta.omittedBytes > 0) {
         textOut += "\n\n" + t("outputTruncated").arg(Commons.I18n.formatNumber(meta.omittedBytes))
       }
+      const pending = readArgs[0]==="plan" && Array.isArray(data) && data.some(r => !r.advisory && r.kind!=="plugin-drift")
+      if (readArgs[0]==="plan" && Array.isArray(data) && !data.length) textOut = t("planEmpty")
+      if (pending) textOut += "\n\n" + t("planPending")
       detail = textOut
+      planReady = pending
     }
   }
   function handleMutationSuccess(data) {
     if (tab === 1 && item) pendingAppFocusKey = AppGroups.rowKey(item)
+    else if (tab === 2 && item) pendingExtrasFocusKey = AppGroups.rowKey(item)
     else captureCursor(tab)
     composing = false; item = null; selected = []; actionFocus = -1
     const stepUp = stepUpAfterAction
@@ -704,20 +1035,22 @@ Item {
   function back() {
     if (helpOpen) { toggleHelp(); return }
     if (composing && busy) return
+    dropPreview()
     if (modal) { _dismissModal() }
     else if (detail || problem) { detail=""; clearProblem() }
-    else if (item) item=null
-    else if (tab===3 && settings.group) settings.show("")
+    else if (launcherIconEditing) launcherIconEditing=false
+    else if (item) closeItem()
+    else if (tab===4 && settings.group) settings.show("")
     else if (searching) {
-      const key=tab===1 ? preSearchAppKey : ""
+      const key=(tab===1 || tab===2) ? preSearchAppKey : ""
       preSearchAppKey=""
       hadAppQuery=false
       searching=false; search.text=""; search.pasteError=""
-      if (tab===1 && key) Qt.callLater(() => restoreAppSelection(key))
+      if ((tab===1 || tab===2) && key) Qt.callLater(() => restoreAppSelection(key))
     }
     else if (selected.length) selected=[]
     else if (tab===0 && sub>=1 && folder) parentFolder()
-    else if (tab===1 && appPath.length) parentAppFolder()
+    else if ((tab===1 || tab===2) && activeAppPath.length > appBasePath.length) parentAppFolder()
     else host.close()
     actionFocus=-1
     forceActiveFocus()
@@ -725,13 +1058,21 @@ Item {
   function openRow(r) {
     if (!r || !browsing) return
     forceActiveFocus()
-    if (tab===3) { settings.activate(r); return }
+    if (tab===4) { settings.activate(r); return }
     if (r.key==="setup") { terminal(["setup"]); return }
     if (tab===0 && sub>=1 && r.folder && !r.protected) { openFolder(r.name); return }
-    if (tab===1 && r.folder) { openAppFolder(r.path); return }
+    if ((tab===1 || tab===2) && r.folder) { openAppFolder(r.path); return }
     item=r
-    scope=tab===1 && r.preference_scope && scopes.includes(r.preference_scope) ? r.preference_scope : "shared"
-    actionFocus=actions.length>1 && actions[1]!=="remove" && actions[1]!=="forget" ? 1 : 0
+    if (tab===3) { actionFocus=-1; loadCheckpointFiles(); return }
+    launcherIconEditing = false
+    if ((tab===1 || tab===2) && launcherAdoptable(r)) presetLauncherIcon(r)
+    else {
+      launcherIconMode = "existing"
+      launcherIconName = ""
+      launcherIconFilter = ""
+    }
+    scope=(tab===1 || tab===2) && r.preference_scope && scopes.includes(r.preference_scope) ? r.preference_scope : "shared"
+    actionFocus=actions.includes("save") ? actions.indexOf("save") : actions.length>1 && actions[1]!=="remove" && actions[1]!=="forget" ? 1 : 0
   }
   function select(r) {
     if (tab!==0 || !r?.name) return
@@ -797,9 +1138,30 @@ Item {
       ask("preview",["unignore","--dry-run","--",folder])
       return
     }
+    if (a==="changeIcon") {
+      if (!item || !apps.canChangeIcon(item, scope)) return
+      presetLauncherIcon(item)
+      launcherIconEditing = true
+      actionFocus = actions.indexOf("save")
+      return
+    }
     let args=[a,"--"].concat(item?[item.name]:selected)
-    if (["keep","exclude","forget"].includes(a))
-      args=["apps","remember",item.name,a==="keep"?"install":a==="exclude"?"remove":"forget",scope]
+    if (a === "save") {
+      if (!item || !canSaveLauncher()) return
+      const mode = launcherIconMode || "existing"
+      const saveArgs = ["apps","remember",item.name,"install",scope,"--icon",mode]
+      if (mode === "theme") saveArgs.push("--icon-name", String(launcherIconName || "").trim())
+      askLauncher(saveArgs)
+      return
+    }
+    if (["keep","exclude","skip","forget"].includes(a)) {
+      const rememberTarget = item && (item.app_type === "plugin" || item.app_type === "theme") && item.url
+        ? item.app_type + ":" + item.url
+        : item.name
+      args=["apps","remember",rememberTarget,a==="keep"?"install":a==="exclude"?"remove":a,scope]
+      // Any change to a custom launcher can touch icon files, so review the exact result first.
+      if (item?.custom && String(item.name || "").startsWith("launcher:")) { askLauncher(args); return }
+    }
     if (["stage","unstage","add"].includes(a)) { ask("done",args); return }
     const description=a==="untrack-ignore" ? t("help.untrack-ignore")+"\n\n"+args.slice(2).join("\n") :
                       args.join(" ")+(item?.custom ? "\n\n"+item.description : "")
@@ -846,9 +1208,15 @@ Item {
     } else if (k===Qt.Key_Return || k===Qt.Key_Enter) {
       if (focusedAction) action(focusedAction)
       else if (composing) review.toggle(review.changes[review.currentIndex])
+      else if (browsingCheckpoint) openCheckpointFile(checkpointView.current)
       else if (!browsing) back()
       else openRow(list.current)
     } else if (composing) review.handle(k,dy,ctrl)
+    else if (k===Qt.Key_Backspace && tab===3 && item && !modal) back()
+    else if (browsingCheckpoint) {
+      if (dy) { actionFocus=-1; checkpointView.move(dy) }
+      else if (k===Qt.Key_R) refresh()
+    }
     else if (!browsing) details.move(dy)
     else if (dx && !search.activeFocus) switchTab(tab+dx)
     else if (dy) { actionFocus=-1; list.move(dy) }
@@ -858,11 +1226,11 @@ Item {
     }
     else if (k===Qt.Key_Space && !search.activeFocus) select(list.current)
     else if (k===Qt.Key_D && tab===0 && list.current?.name && !search.activeFocus) ask("show",["diff","--",list.current.name])
-    else if (k===Qt.Key_Slash && tab!==3 && !search.activeFocus) beginSearch()
+    else if (k===Qt.Key_Slash && tab!==4 && !search.activeFocus) beginSearch()
     else if (search.activeFocus) event.accepted=false
   }
   function beginSearch() {
-    if (tab===1 && !query) preSearchAppKey=AppGroups.rowKey(list.current)
+    if ((tab===1 || tab===2) && !query) preSearchAppKey=AppGroups.rowKey(list.current)
     search.pasteError=""
     searching=true; actionFocus=-1; search.forceActiveFocus()
   }
@@ -909,6 +1277,7 @@ Item {
       }
       if (err && err.outcome === "cancelled") return
       if (page.activeReadEpoch !== page.readEpoch) return
+      page.deferredRead = null
       if (page.readRequest === "preview") page.previewContext = null
       if (page.composing) {
         if (page.readRequest === "preview" || !page.readKeepError || !review.error) {
@@ -1012,7 +1381,7 @@ Item {
       strings: page.strings
       hint: page.t("search")
       onTextChanged: {
-        if (page.tab===1) {
+        if (page.tab===1 || page.tab===2) {
           const hasQuery=!!text.trim()
           if (hasQuery && !page.preSearchAppKey)
             page.preSearchAppKey=AppGroups.rowKey(page.list.current)
@@ -1087,7 +1456,7 @@ Item {
     Rectangle {
       id: browseNotice
       Layout.fillWidth: true
-      visible: page.browsing && ((page.tab === 0 && (page.hasStatusError || (page.sub === 0 && page.hasTimerWarning))) || ((page.tab === 1 || page.tab === 2) && page.listOmittedBytes > 0))
+      visible: (page.browsingCheckpoint && page.omittedBytes > 0) || page.browsing && ((page.tab === 0 && (page.hasStatusError || (page.sub === 0 && page.hasTimerWarning))) || ((page.tab === 1 || page.tab === 2 || page.tab === 3) && page.omittedBytes > 0))
       readonly property bool isStatusErr: page.tab === 0 && page.hasStatusError
       readonly property bool isTimerWarn: page.tab === 0 && page.sub === 0 && !isStatusErr && page.hasTimerWarning
       readonly property color ruleColor: isStatusErr ? page.urgent : page.warning
@@ -1118,7 +1487,7 @@ Item {
           font.pixelSize: Style.font.bodySmall
           text: browseNotice.isStatusErr ? (page.s.error || "") :
                 browseNotice.isTimerWarn ? page.timerWarnHeadline :
-                page.t("outputTruncated").arg(Commons.I18n.formatNumber(page.listOmittedBytes))
+                page.t("outputTruncated").arg(Commons.I18n.formatNumber(page.omittedBytes))
         }
         Label {
           width: parent.width
@@ -1147,6 +1516,7 @@ Item {
       currentIndex: page.tab
       FilesView { id: files; panel: page }
       AppsView { id: apps; panel: page }
+      AppsView { id: extrasView; panel: page }
       HistoryView { id: history; panel: page }
       SettingsView { id: settings; panel: page }
     }
@@ -1157,15 +1527,23 @@ Item {
       Layout.fillWidth: true
       Layout.fillHeight: true
     }
-    Label {
+    TipLabel {
       visible: !page.composing && (page.modal || !!page.item) && !page.problem && !page.detail
       Layout.fillWidth: true
       font.bold: true
       text: page.pending ? page.t("danger") : page.item ? page.displayName(page.item) || page.t(page.item.key) : ""
+      tip: truncated ? text : ""
+    }
+    CheckpointFilesView {
+      id: checkpointView
+      panel: page
+      visible: page.browsingCheckpoint
+      Layout.fillWidth: true
+      Layout.fillHeight: true
     }
     Flickable {
       id: details
-      visible: !page.browsing && !page.composing
+      visible: !page.browsing && !page.composing && !page.browsingCheckpoint
       Layout.fillWidth: true
       Layout.fillHeight: true
       clip: true
@@ -1176,7 +1554,7 @@ Item {
         id: detailColumn
         width: details.width
         spacing: Style.space(10)
-        readonly property bool appDetail: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail
+        readonly property bool appDetail: (page.tab===1 || page.tab===2) && !!page.item && !page.modal && !page.problem && !page.detail
         readonly property var appMeta: appDetail ? apps.metadataRows(page.item) : []
         onAppDetailChanged: details.contentY=0
         Rectangle {
@@ -1242,7 +1620,7 @@ Item {
         }
         GridLayout {
           width: parent.width
-          visible: detailColumn.appDetail && detailColumn.appMeta.length > 0
+          visible: detailColumn.appDetail && !launcherAdoptForm.visible && detailColumn.appMeta.length > 0
           columns: 2
           columnSpacing: Style.space(14)
           rowSpacing: Style.space(3)
@@ -1274,11 +1652,159 @@ Item {
         Label {
           id: detailDrift
           width: parent.width
-          visible: detailColumn.appDetail && !!text
+          visible: detailColumn.appDetail && !launcherAdoptForm.visible && !!text
           wrapMode: Text.Wrap
           elide: Text.ElideNone
           color: page.warning
           text: detailColumn.appDetail ? apps.driftLine(page.item) : ""
+        }
+        Column {
+          id: launcherAdoptForm
+          width: parent.width
+          visible: detailColumn.appDetail && page.launcherPicking(page.item)
+          spacing: Style.space(6)
+          TipLabel {
+            width: parent.width
+            text: page.appType(page.item || {}) + " · " + String(page.item?.description || "")
+            tip: truncated ? text : ""
+          }
+          Row {
+            spacing: Style.space(4)
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              text: page.t("launcherIcon")
+              font.bold: true
+            }
+            ActionButton {
+              label: page.t("launcherIconExisting")
+              tip: page.t("tip.launcherIconExisting")
+              chosen: page.launcherIconMode === "existing"
+              enabled: !!(page.item?.icon_options?.existing?.available)
+              onClicked: page.launcherIconMode = "existing"
+            }
+            ActionButton {
+              label: page.t("launcherIconTheme")
+              tip: page.t("tip.launcherIconTheme")
+              chosen: page.launcherIconMode === "theme"
+              onClicked: page.launcherIconMode = "theme"
+            }
+            ActionButton {
+              label: page.t("launcherIconDefault")
+              tip: page.t("tip.launcherIconDefault")
+              chosen: page.launcherIconMode === "default"
+              onClicked: page.launcherIconMode = "default"
+            }
+          }
+          Rectangle {
+            id: launcherIconFieldBox
+            width: parent.width
+            visible: page.launcherIconMode === "theme"
+            implicitHeight: Style.space(34)
+            color: "transparent"
+            border.color: themeIconField.activeFocus ? page.accent : page.selectedFill
+            radius: Style.cornerRadius
+            Field {
+              id: themeIconField
+              anchors.fill: parent
+              anchors.margins: Style.space(6)
+              executable: page.host.executable
+              strings: page.strings
+              hint: page.t("launcherIconNameHint")
+              maximumLength: 101
+              text: page.launcherIconFilter
+              onTextEdited: {
+                page.launcherIconFilter = text
+                page.launcherIconName = text
+              }
+              onActiveFocusChanged: if (activeFocus) page.actionFocus = -1
+              Keys.onPressed: event => {
+                if ([Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape].includes(event.key)) {
+                  event.accepted = true
+                  page.forceActiveFocus()
+                  page.actionFocus = -1
+                }
+              }
+            }
+          }
+          Connections {
+            target: page
+            function onLauncherIconFilterChanged() {
+              if (themeIconField.text !== page.launcherIconFilter)
+                themeIconField.text = page.launcherIconFilter
+            }
+          }
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(8)
+            Rectangle {
+              Layout.preferredWidth: Style.space(36)
+              Layout.preferredHeight: Style.space(30)
+              HoverHandler { id: previewHover; blocking: false }
+              Hint {
+                hot: previewHover.hovered
+                message: page.t(launcherIconPreview.status === Image.Ready ? "launcherIconPreview" : "tip.noIconPreview")
+              }
+              radius: Style.cornerRadius
+              color: Util.alpha(page.ink, 0.08)
+              Image {
+                id: launcherIconPreview
+                anchors.centerIn: parent
+                width: Style.space(22)
+                height: Style.space(22)
+                source: page.launcherPreviewSource(page.item)
+                sourceSize.width: width
+                sourceSize.height: height
+                fillMode: Image.PreserveAspectFit
+                visible: status === Image.Ready
+              }
+              Label {
+                anchors.centerIn: parent
+                visible: launcherIconPreview.status !== Image.Ready
+                text: page.t("launcherIconUnavailable")
+                font.pixelSize: Style.font.caption
+                opacity: 0.55
+              }
+            }
+            Label {
+              Layout.fillWidth: true
+              wrapMode: Text.Wrap
+              elide: Text.ElideNone
+              font.pixelSize: Style.font.bodySmall
+              opacity: 0.72
+              text: page.launcherIconNote(page.item)
+            }
+          }
+          Label {
+            width: parent.width
+            visible: page.launcherIconMode === "theme"
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+            font.pixelSize: Style.font.bodySmall
+            opacity: 0.72
+            text: page.t("launcherIconActiveSet").arg(String(page.item?.icon_options?.active_set || ""))
+          }
+          Label {
+            width: parent.width
+            visible: page.launcherIconMode === "theme" && page.launcherSuggestionTotal(page.item) > 0
+            font.pixelSize: Style.font.bodySmall
+            opacity: 0.72
+            text: page.t("launcherIconSuggestions")
+          }
+          Flow {
+            width: parent.width
+            visible: page.launcherIconMode === "theme" && page.launcherSuggestions(page.item).length > 0
+            spacing: Style.space(4)
+            Repeater {
+              model: page.launcherIconMode === "theme" ? page.launcherSuggestions(page.item) : []
+              ActionButton {
+                required property var modelData
+                label: String((modelData && modelData.name) || "")
+                tip: page.launcherSourceLabel(modelData && modelData.source) + (chosen ? "\n" + page.t("tip.clearSuggestion") : "")
+                chosen: page.launcherIconName === String((modelData && modelData.name) || "")
+                onClicked: page.launcherIconName = chosen ? "" : String(modelData.name)
+              }
+            }
+          }
         }
         Label {
           id: body
@@ -1291,8 +1817,7 @@ Item {
             if (page.detail) return page.detail
             if (page.pending) return page.pending.description
             if (!r) return ""
-            if (r.id) return page.date(r.time)+"\n"+r.id
-            if (page.tab===1) return apps.description(r)
+            if (page.tab===1 || page.tab===2) return launcherAdoptForm.visible ? "" : apps.description(r)
             return r.rule || r.note || r.code || ""
           }
           onTextChanged: details.contentY=0
@@ -1312,21 +1837,25 @@ Item {
     Label {
       id: detailFooter
       Layout.fillWidth: true
-      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail && !!text
+      visible: (page.tab===1 || page.tab===2) && !!page.item && !page.modal && !page.problem && !page.detail && !!text
       wrapMode: Text.Wrap
       elide: Text.ElideNone
       opacity: 0.6
-      text: page.tab===1 && page.item && !page.modal && !page.problem && !page.detail ? apps.footer(page.item) : ""
+      text: (page.tab===1 || page.tab===2) && page.item && !page.modal && !page.problem && !page.detail
+        ? (page.launcherIconEditing ? apps.iconScopeNote(page.item, page.scope) : apps.footer(page.item)) : ""
     }
     RowLayout {
       id: scopeRow
-      visible: page.tab===1 && !!page.item && !page.modal && !page.problem && !page.detail && (!page.item.protected || !!page.item.desired || page.listOf(page.item.preference_scopes).length>0)
+      visible: (page.tab===1 || page.tab===2) && !!page.item && !page.modal && !page.problem && !page.detail
+        && !(page.item.supported === false && (page.item.app_type === "plugin" || page.item.app_type === "theme"))
+        && (!page.item.protected || !!page.item.desired || page.listOf(page.item.preference_scopes).length>0)
       Label { text: page.t("scope") + ":" }
       Repeater {
         model: page.scopes
         ActionButton {
           required property string modelData
           label: page.scopeLabel(modelData)
+          tip: page.t("tip.scopePath").arg(page.scopeFile(modelData))
           chosen: page.scope===modelData
           onClicked: page.setScope(modelData)
         }
@@ -1342,10 +1871,10 @@ Item {
           required property string modelData
           required property int index
           spacing: Style.space(3)
-          readonly property bool showDivider: page.tab===1 && !!page.item && !page.modal && !page.detail && !page.problem
+          readonly property bool showDivider: (page.tab===1 || page.tab===2) && !!page.item && !page.modal && !page.detail && !page.problem
             && index>0
             && ["install","remove","repair"].includes(page.actions[index-1])
-            && ["keep","exclude","forget"].includes(modelData)
+            && ["save","changeIcon","keep","exclude","skip","forget"].includes(modelData)
           Rectangle {
             visible: parent.showDivider
             anchors.verticalCenter: parent.verticalCenter
@@ -1356,12 +1885,15 @@ Item {
           }
           ActionButton {
             label: page.actionLabel(parent.modelData)
-            icon: page.actionIcons[parent.modelData] || ""
+            icon: page.actionIcon(parent.modelData)
+            iconColor: parent.modelData === "forget" && (page.tab === 1 || page.tab === 2) && page.item ? page.urgent : "transparent"
+            tip: page.actionTip(parent.modelData)
             chosen: page.actionFocus===parent.index
             enabled: parent.modelData==="back" || parent.modelData==="cancel" ||
                      (!page.busy &&
                       (parent.modelData!=="previous" || page.offset > 0) &&
                       (parent.modelData!=="next" || page.more) &&
+                      (parent.modelData!=="save" || page.canSaveLauncher()) &&
                       (!page.pending || !page.confirmLocked || !["confirm","acknowledgePush"].includes(parent.modelData)) &&
                       (!page.composing || parent.modelData==="cancel" || review.canSave))
             onClicked: page.action(parent.modelData)
@@ -1374,11 +1906,12 @@ Item {
       Label {
         Layout.fillWidth:true; opacity:0.72; font.pixelSize:Style.font.caption
         text: page.focusedAction ? page.actionLabel(page.focusedAction) : page.busy ? page.t("loading") :
-              page.composing ? page.t("reviewKeys") : filterRow.visible ? page.t("filterHint") : page.t("hint")
+              page.composing ? page.t("reviewKeys") : filterRow.visible ? page.t(page.tab===2 ? "filterHintExtras" : "filterHint") : page.t("hint")
       }
       Label {
         opacity:0.72; font.pixelSize:Style.font.caption
-        text: page.focusedAction ? page.t("actionKeys") : page.composing ? page.t("reviewCancel") : page.t("keys")
+        text: page.focusedAction ? page.t("actionKeys") : page.composing ? page.t("reviewCancel") :
+              page.t(page.browsingCheckpoint ? "checkpointKeys" : "keys")
       }
     }
   }

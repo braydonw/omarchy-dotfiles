@@ -176,6 +176,17 @@ def clean(text):
     return "".join(c if (c.isprintable() and ord(c) >= 32) or c in "\n\t" else "?" for c in raw)
 
 
+def printable(value):
+    """Replace surrogates, which stand for undecodable file name bytes, so VALUE is valid UTF-8."""
+    if isinstance(value, str):
+        return re.sub("[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, dict):
+        return {printable(k): printable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [printable(v) for v in value]
+    return value
+
+
 def scrubbed_git_env(extra=None):
     """Return an environment with all ambient GIT_* variables removed."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -676,7 +687,7 @@ def atomic(path, text, mode=None, *, root=None, dir_mode=None):
 
 
 def dump(path, obj, *, root=None):
-    atomic(path, json.dumps(obj, indent=2, ensure_ascii=False) + "\n", root=root)
+    atomic(path, json.dumps(printable(obj), indent=2, ensure_ascii=False) + "\n", root=root)
 
 
 def backup(paths):
@@ -790,85 +801,202 @@ def fmt(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def update(path, section, changes, *, insert_before=()):
-    """Replace managed keys, removing overrides set to None. Preserve unrelated tables."""
-    src = read(path)
-    before = load(path)
-    lines = src.splitlines(keepends=True)
+SECTION_ORDER = (
+    "machine",
+    "repository",
+    "checkpoints",
+    "sync",
+    "notifications",
+    "apps",
+    "setup",
+    "defaults",
+    "plugins",
+    "themes",
+    "launchers.omarchy",
+    "launchers.web",
+    "launchers.tui",
+)
+_SECTION_SLOTS = {title: slot for slot, title in enumerate(SECTION_ORDER)}
+_HEADER = re.compile(r"\s*(\[\[?)\s*([\w-]+(?:\s*\.\s*[\w-]+)*)\s*\]\]?\s*(?:#.*)?\s*")
+
+
+def config_lines(path):
+    """Return editable TOML lines, each ending in a newline."""
+    lines = read(path).splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
-    head = f"[{name(section)}]"
-    start = next((i + 1 for i, s in enumerate(lines) if s.split("#")[0].strip() == head), None)
-    if start is None and all(v is None for v in changes.values()):
-        return
-    tail = []
-    if start is None:
-        pos = next(
-            (i for i, s in enumerate(lines) if s.split("#")[0].strip() in insert_before), len(lines)
-        )
-        # Keep leading comments attached to the section that follows.
-        while pos < len(lines) and pos and lines[pos - 1].lstrip().startswith("#"):
-            pos -= 1
-        if pos < len(lines):
-            tail = ["\n", *lines[pos:]]
-            lines = lines[:pos]
-        while lines and not lines[-1].strip():
-            lines.pop()
-        if lines:
-            lines.append("\n")
-        lines.append(head + "\n")
-        start = len(lines)
+    return lines
+
+
+def config_headers(lines):
+    """Yield (line index, dotted name, is an array of tables) for every TOML heading."""
+    for index, line in enumerate(lines):
+        if match := _HEADER.fullmatch(line):
+            yield index, re.sub(r"\s", "", match[2]), match[1] == "[["
+
+
+def _is_comment(line):
+    return line.lstrip().startswith("#")
+
+
+def block_start(lines, header):
+    """Include the comment lines directly above a heading, unless they sit under another heading."""
+    start = header
+    while start and _is_comment(lines[start - 1]):
+        start -= 1
+    return header if start and _HEADER.fullmatch(lines[start - 1]) else start
+
+
+def block_end(lines, header):
+    """Return the end of a table, leaving out separate comments and those above the next heading."""
+    limit = next((i for i, _, _ in config_headers(lines) if i > header), len(lines))
+    if limit < len(lines):
+        limit = block_start(lines, limit)
+    end = limit
+    while end > header + 1 and (not lines[end - 1].strip() or _is_comment(lines[end - 1])):
+        end -= 1
+    while end < limit and _is_comment(lines[end]):
+        end += 1
+    return end
+
+
+def section_position(lines, section):
+    """Find where a missing section belongs without moving the sections already there."""
+    slot = _SECTION_SLOTS.get(section)
+    if slot is None:
+        return len(lines)
+    present = [
+        (_SECTION_SLOTS[title], index)
+        for index, title, _ in config_headers(lines)
+        if title in _SECTION_SLOTS
+    ]
+    earlier = [item for item in present if item[0] <= slot]
+    if earlier:
+        return block_end(lines, max(earlier)[1])
+    return block_start(lines, min(present)[1]) if present else len(lines)
+
+
+def replace_block(lines, start, stop, block=()):
+    """Swap whole blocks in place with one blank line on each side. Return the new block's index."""
+    while start and not lines[start - 1].strip():
+        start -= 1
+    while stop < len(lines) and not lines[stop].strip():
+        stop += 1
+    before = ["\n"] if start and (block or stop < len(lines)) else []
+    after = ["\n"] if block and stop < len(lines) else []
+    lines[start:stop] = [*before, *block, *after]
+    return start + len(before)
+
+
+def _trailing_comment(statement):
+    """Return the comment that ends a key's last line, including the space before it."""
+    for match in re.finditer(r"[ \t]*#", statement):
+        rest = statement[match.start() :].rstrip("\r\n")
+        if "\n" in rest:
+            continue
+        try:
+            tomllib.loads(statement[: match.start()])
+        except tomllib.TOMLDecodeError:
+            continue
+        return rest
+    return ""
+
+
+def _sorted_position(lines, header, end, key):
+    """Return where a key belongs in an alphabetical table, or None to add it at the end."""
+    for i in range(header + 1, end):
+        match = re.match(r"\s*([\w-]+)\s*=", lines[i])
+        if match and match[1] > key:
+            start = i
+            while start > header + 1 and _is_comment(lines[start - 1]):
+                start -= 1
+            # Comments right under the heading describe the table, not its first key.
+            return i if start == header + 1 else start
+    return None
+
+
+def edit_keys(lines, header, changes, *, alphabetical=False):
+    """Set or remove (None) keys of the table at this heading, leaving its other lines alone."""
     for key, value in changes.items():
-        end = next(
-            (i for i in range(start, len(lines)) if re.match(r"^\s*\[\[?\w", lines[i])), len(lines)
+        end = next((i for i, _, _ in config_headers(lines) if i > header), len(lines))
+        pos = next(
+            (i for i in range(header + 1, end) if re.match(rf"\s*{re.escape(name(key))}\s*=", lines[i])),
+            None,
         )
-        pos = next((i for i in range(start, end) if re.match(rf"^\s*{name(key)}\s*=", lines[i])), end)
+        if pos is None:
+            if value is not None:
+                at = _sorted_position(lines, header, end, key) if alphabetical else None
+                lines.insert(block_end(lines, header) if at is None else at, f"{key} = {fmt(value)}\n")
+            continue
         stop = pos
-        if pos < end:
-            while stop < end:
-                stop += 1
-                try:
-                    tomllib.loads("".join(lines[pos:stop]))
-                    break
-                except tomllib.TOMLDecodeError:
-                    pass
+        while stop < end:
+            stop += 1
+            try:
+                tomllib.loads("".join(lines[pos:stop]))
+                break
+            except tomllib.TOMLDecodeError:
+                pass
         if value is None:
             lines[pos:stop] = []
-            before.setdefault(section, {}).pop(key, None)
         else:
-            if pos == end:
-                if end < len(lines):
-                    comment = end
-                    while comment > start and lines[comment - 1].lstrip().startswith("#"):
-                        comment -= 1
-                    if comment > start and not lines[comment - 1].strip():
-                        pos = comment
-                while pos > start and not lines[pos - 1].strip():
-                    pos -= 1
-                stop = pos
-            lines[pos:stop] = [f"{key} = {fmt(value)}\n"]
-            before.setdefault(section, {})[key] = value
-    end = next((i for i in range(start, len(lines)) if re.match(r"^\s*\[\[?\w", lines[i])), len(lines))
-    content_end = end
-    if end < len(lines):
-        comment = end
-        while comment > start and lines[comment - 1].lstrip().startswith("#"):
-            comment -= 1
-        if comment > start and not lines[comment - 1].strip():
-            content_end = comment
-    if (
-        lines[start - 1].strip() == head
-        and not any(s.strip() for s in lines[start:content_end])
-        and not before.get(section)
-    ):
-        head_idx = start - 1
-        while head_idx > 0 and not lines[head_idx - 1].strip():
-            head_idx -= 1
-        lines[head_idx:content_end] = ["\n"] if head_idx > 0 and content_end < len(lines) else []
-        before.pop(section, None)
-    result = "".join(lines + tail)
-    require(tomllib.loads(result) == before, f"Edit {path} manually to preserve its formatting.")
-    atomic(path, result)
+            comment = _trailing_comment("".join(lines[pos:stop]))
+            lines[pos:stop] = [f"{key} = {fmt(value)}{comment}\n"]
+
+
+def checked_config(path, lines, expected):
+    """Join edited lines only when they still parse to exactly the expected data."""
+    result = "".join(lines)
+    if read(path).partition("\n")[0].endswith("\r"):
+        result = re.sub(r"(?<!\r)\n", "\r\n", result)  # Keep the file's own line endings.
+    if len(result.encode("utf-8")) > 511_999:
+        raise ValueError(f"Updated configuration {path.name} exceeds the maximum supported file size.")
+    try:
+        parsed = tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        parsed = None
+    require(parsed == expected, f"Edit {path} manually to preserve its formatting.")
+    return result
+
+
+def render_update(path, section, changes):
+    """Return updated TOML text, or None when there is nothing to remove."""
+    data = load(path)
+    lines = config_lines(path)
+    header = next((i for i, title, many in config_headers(lines) if title == section and not many), None)
+    if header is None:
+        if all(value is None for value in changes.values()):
+            table = data
+            for part in section.split("."):
+                table = table.get(part, {}) if isinstance(table, dict) else {}
+            require(not changes.keys() & table.keys(), f"Edit [{section}] in {path} manually.")
+            return None
+        at = section_position(lines, section)
+        header = replace_block(lines, at, at, [f"[{name(section)}]\n"])
+    edit_keys(lines, header, changes, alphabetical=section == "defaults")
+    parent, key = data, section
+    if section == "launchers.omarchy":
+        parent, key = data.setdefault("launchers", {}), "omarchy"
+    table = parent.setdefault(key, {})
+    for item, value in changes.items():
+        if value is None:
+            table.pop(item, None)
+        else:
+            table[item] = value
+    if not table and lines[header].strip() == f"[{section}]":
+        end = block_end(lines, header)
+        if end == header + 1:
+            replace_block(lines, header, end)
+            del parent[key]
+            if parent is not data and not parent:
+                del data["launchers"]
+    return checked_config(path, lines, data)
+
+
+def update(path, section, changes):
+    """Replace managed keys, removing overrides set to None. Preserve unrelated tables."""
+    text = render_update(path, section, changes)
+    if text is not None:
+        atomic(path, text)
 
 
 def local():

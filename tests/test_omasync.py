@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -57,6 +58,66 @@ class Omasync(unittest.TestCase):
         )
         self.assertEqual(bool(p.returncode), fail, p.stdout + p.stderr)
         return p.stdout
+
+    def fake_pacman(self, installed=None, repository=None, defaults=()):
+        """Put a pacman on PATH that maps names to the installed or repository package with them."""
+        tools = self.base / "fake-pacman"
+        tools.mkdir(exist_ok=True)
+        pacman = tools / "pacman"
+        pacman.write_text(f"""#!{sys.executable}
+import sys
+installed, repository = {installed or {}!r}, {repository or {}!r}
+flag, key = sys.argv[1], sys.argv[-1]
+packages = sorted(set(installed.values()))
+if flag == "-Qq" and key in installed:
+    print(installed[key])
+elif flag == "-Q":
+    print(*(f"{{x}} 1.0" for x in packages), sep="\\n")
+elif flag in ("-Qqe", "-Qqn"):
+    print(*packages, sep="\\n")
+elif flag == "-T":
+    print(*(x for x in sys.argv[2:] if x not in installed), sep="\\n")
+    sys.exit(127)
+elif flag == "-Slq":
+    print(*(k for k, v in repository.items() if k == v), sep="\\n")
+elif flag == "-Si" and repository.get(key) == key:
+    print("Name : " + key)
+elif flag == "-Sddp" and key in repository:
+    print(repository[key] if isinstance(repository[key], str) else repository[key][0])
+elif flag == "-Ssq":
+    found = repository.get(key.strip("^$").replace("\\\\", ""), [])
+    print(*([found] if isinstance(found, str) else found), sep="\\n")
+elif flag == "-Si":
+    sys.exit(f"error: package '{{key}}' was not found")
+elif flag == "-Sddp":
+    sys.exit(f"error: target not found: {{key}}")
+else:
+    sys.exit(1)
+""")
+        pacman.chmod(0o755)
+        # Omasync checks the databases of the configured repositories, which this machine may not have.
+        # An absolute repository name points that check at a healthy database made here.
+        database = tools / "sample.db"
+        record = self.base / "desc"
+        record.write_text("%NAME%\nsample\n")
+        with tarfile.open(database, "w:gz") as archive:
+            archive.add(record, "sample-1.0-1/desc")
+        conf = tools / "pacman-conf"
+        conf.write_text(f"#!/bin/sh\necho '{database.with_suffix('')}'\n")
+        conf.chmod(0o755)
+        omarchy = tools / "omarchy"
+        omarchy.write_text(
+            '#!/bin/sh\ncase "$1" in\nregion) echo us ;;\ncommands) echo \'{"commands": []}\' ;;\n'
+            f"pkg) printf '%s\\n' {' '.join(defaults)} ;;\nesac\n"
+        )
+        omarchy.chmod(0o755)
+        # The inventory also reads Omarchy's package list, so use an empty copy of Omarchy.
+        stock = self.base / "fake-omarchy"
+        (stock / "install").mkdir(parents=True, exist_ok=True)
+        (stock / "install/omarchy-base.packages").write_text("")
+        self.env["OMARCHY_PATH"] = str(stock)
+        if not self.env["PATH"].startswith(str(tools)):
+            self.env["PATH"] = f"{tools}:{self.env['PATH']}"
 
     def cli(self, *args, fail=False):
         return json.loads(self.cmd(CLI, "--json", *args, fail=fail))
@@ -345,8 +406,11 @@ assert load(LOCAL) == {"version": 1, "machine": {"profile": "laptop"}}
 assert LOCAL.read_text() == 'version = 1\\n\\n[machine]\\nprofile = "laptop"\\n'
 assert load(cfg.SHARED)["sync"] == {"check_interval":"30m"}
 assert load(cfg.SHARED)["notifications"] == {
-    "remote_changes": True, "uncommitted_after": "24h", "unpushed_after": "4h",
+    "remote_changes": True, "default_changes": True,
+    "uncommitted_after": "24h", "unpushed_after": "4h",
 }
+# The local example is a reference. Copying it would add a profile named "local".
+assert {p.name for p in (HOME / ".config/omasync/profiles").glob("*.toml")} == {"desktop.toml", "laptop.toml"}
 def cancel(items): raise ValueError("Canceled")
 try: cfg.apply("desktop",None,cancel)
 except ValueError as e: assert str(e) == "Canceled"
@@ -1101,6 +1165,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
             ".config/omasync/config.toml", 'version=1\n[apps]\ninstall = [\n "test",\n]\n# retain\n'
         )
         self.write(".config/omasync/profiles/laptop.toml", '[apps]\nremove=["test"]\ninstall=["abc"]')
+        self.fake_pacman(repository={"new": "new"})
         self.cli("apps", "remember", "new", "install")
         self.assertIn("# retain", config.read_text())
         data = json.loads(
@@ -1116,7 +1181,7 @@ for invalid in ("user:pass@github.com/repo","../dots","name/..","owner/a/b"):
 
     def test_examples_keep_profiles_without_bar(self):
         examples = {p.name: p.read_text() for p in (ROOT / "examples").glob("*.toml")}
-        self.assertEqual(set(examples), {"config.toml", "desktop.toml", "laptop.toml"})
+        self.assertEqual(set(examples), {"config.toml", "desktop.toml", "laptop.toml", "local.toml"})
         for filename, text in examples.items():
             self.assertNotIn("bar", tomllib.loads(text), filename)
         for filename in ("desktop.toml", "laptop.toml"):
@@ -1357,6 +1422,227 @@ print(json.dumps({p.stem:apps.launcher_type(p) for p in apps.HOME.glob("*.deskto
         self.assertEqual(json.loads(actual), {title: kind for title, (_, kind) in cases.items()})
         self.assertFalse((self.base / "should-never-exist").exists())
 
+    def test_launcher_exec_targets(self):
+        fixtures = {
+            "web": (
+                'Exec=omarchy-launch-webapp "https://user:secret@example.org/app?token=1#frag"',
+                "web",
+                "https://example.org/app",
+                "",
+            ),
+            "web_chrome": (
+                "Exec=/usr/bin/chromium --app=https://example.org/page?x=1",
+                "web",
+                "https://example.org/page",
+                "",
+            ),
+            "web_unclear": ("Exec=omarchy-webapp-handler-demo %u", "web", "", ""),
+            "tui": (
+                "Exec=omarchy-launch-tui --app-id=demo btop --sort",
+                "tui",
+                "btop",
+                "btop",
+            ),
+            "tui_omarchy": ("Exec=omarchy launch tui --app-id=demo btop", "tui", "btop", "btop"),
+            "tui_secret_args": (
+                "Exec=omarchy-launch-tui mpv https://user:secret@media.example/live?token=1 --key=secret",
+                "tui",
+                "mpv",
+                "mpv",
+            ),
+            "tui_absolute": (
+                "Exec=/opt/sample/bin/mytui --flag\nTerminal=true",
+                "tui",
+                "mytui",
+                "/opt/sample/bin/mytui",
+            ),
+            "tui_field_code": (
+                "Exec=xdg-terminal-exec --app-id=TUI.tile -e %f --password=sample",
+                "tui",
+                "",
+                "",
+            ),
+            "tui_quoted_args": ('Exec="client --token=sample"\nTerminal=true', "tui", "", ""),
+            "tui_zsh": ("Exec=xdg-terminal-exec --app-id=TUI.tile -e zsh", "tui", "", ""),
+            "web_webhook_upper": (
+                "Exec=omarchy-launch-webapp https://HOOKS.SLACK.COM:443/services/T01/B01/" + "sample",
+                "web",
+                "https://hooks.slack.com:443",
+                "",
+            ),
+            "web_userinfo_token_upper": (
+                "Exec=omarchy-launch-webapp https://"
+                + "0123456789abcdef" * 2
+                + "@sample.SENTRY.IO:443/1234",
+                "web",
+                "https://sample.sentry.io:443",
+                "",
+            ),
+            "web_userinfo_token": (
+                "Exec=omarchy-launch-webapp https://"
+                + "0123456789abcdef" * 2
+                + "@sample.sentry.io/1234",
+                "web",
+                "https://sample.sentry.io",
+                "",
+            ),
+            "tui_env": ("Exec=env API_TOKEN=secret mytui\nTerminal=true", "tui", "", ""),
+            "tui_shell": ("Exec=sh -c 'mytui; true'\nTerminal=true", "tui", "", ""),
+            "web_webhook": (
+                "Exec=omarchy-launch-webapp https://hooks.slack.com/services/T0SAMPLE/B0SAMPLE/"
+                + "sample" * 4,
+                "web",
+                "https://hooks.slack.com",
+                "",
+            ),
+            "tui_xdg": ("Exec=xdg-terminal-exec --app-id=TUI.tile -e gitui", "tui", "gitui", "gitui"),
+            "tui_terminal": ("Exec=htop\nTerminal=true", "tui", "htop", "htop"),
+            "tui_agent": (
+                "Exec=omarchy-agent --pick",
+                "tui",
+                "omarchy-agent",
+                "omarchy-agent",
+            ),
+            "tui_unclear": ("Exec=omarchy-launch-tui", "tui", "", ""),
+            "system": ("Exec=foot %U", "native", "foot", "foot"),
+            "system_wrapper": (
+                "Exec=omarchy-launch-browser %U",
+                "native",
+                "omarchy-launch-browser",
+                "omarchy-launch-browser",
+            ),
+            "system_unclear": ("Name=Broken\nNo Exec", "unknown", "", ""),
+            "web_long": (
+                "Exec=omarchy-launch-webapp https://example.org/" + "a" * 400,
+                "web",
+                "long",
+                "",
+            ),
+        }
+        for name, (body, _kind, _target, _program) in fixtures.items():
+            self.write(f"{name}.desktop", f"[Desktop Entry]\n{body}\n")
+        actual = json.loads(
+            self.py("""
+import apps, json
+results = {}
+for p in sorted(apps.HOME.glob("*.desktop")):
+    kind = apps.launcher_type(p)
+    target, program = apps.launcher_exec_target(
+        p, "tui" if kind == "tui" else "web" if kind == "web" else "native"
+    )
+    results[p.stem] = [kind, target, program, len(target)]
+print(json.dumps(results))
+""")
+        )
+        for name, (_body, kind, target, program) in fixtures.items():
+            with self.subTest(fixture=name):
+                got_kind, got_target, got_program, target_len = actual[name]
+                self.assertEqual(got_kind, kind)
+                if target == "long":
+                    self.assertLessEqual(target_len, 300)
+                    self.assertTrue(got_target.startswith("https://example.org/"))
+                else:
+                    self.assertEqual(got_target, target)
+                self.assertEqual(got_program, program)
+
+    def test_mise_display_suffix_and_plain_name_lookup(self):
+        self.write(".local/share/mise/installs/node/26.1.0/bin/node", "")
+        self.write(".local/share/mise/installs/ruby/3.3.0/bin/ruby", "")
+        self.write(".config/mise/conf.d/omasync-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
+        self.write(
+            "stock/default/omarchy/omarchy-menu.jsonc",
+            json.dumps(
+                {
+                    "install.service.bitwarden": {
+                        "label": "Bitwarden",
+                        "action": "omarchy-install-and-launch Bitwarden bitwarden bitwarden",
+                    },
+                    **{
+                        f"install.development.{env}": {
+                            "label": label,
+                            "action": f"omarchy-install-dev-env {env}",
+                        }
+                        for env, label in {
+                            "node": "Node.js",
+                            "ruby": "Ruby on Rails",
+                            "rust": "Rust",
+                            "python": "Python",
+                            "laravel": "Laravel",
+                        }.items()
+                    },
+                }
+            ),
+        )
+        self.py("""
+import json
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.catalog = lambda: {
+    "dev-node": ("dev-env", ["dev-env", "node"], "node"),
+    "dev-ruby": ("dev-env", ["dev-env", "ruby"], "ruby"),
+    "dev-rust": ("dev-env", ["dev-env", "rust"], "rust"),
+    "dev-ocaml": ("dev-env", ["dev-env", "ocaml"], "ocaml"),
+    "dev-python": ("dev-env", ["dev-env", "python"], "python"),
+    "dev-laravel": ("dev-env", ["dev-env", "laravel"], "laravel"),
+}
+apps.launchers = lambda: set()
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "nodejs 26.15.1-1"
+    if args[:2] == ("pacman", "-Qqe"):
+        return "nodejs"
+    if args[:2] == ("mise", "which"):
+        return "bitwarden"
+    return ""
+apps.run = fake_run
+which = {"mise": "/usr/bin/mise", "rustc": "/usr/bin/rustc", "ocaml": "/usr/bin/ocaml", "laravel": "/usr/bin/laravel"}
+apps.shutil.which = lambda cmd: which.get(cmd)
+conf, prov = c.config_with_provenance()
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+assert rows["dev-node"]["display_name"] == "Node.js (mise)", rows["dev-node"]
+assert rows["dev-node"]["name"] == "dev-node"
+assert rows["dev-node"]["installed"] is True
+assert "node.js" in rows["dev-node"]["search_aliases"]
+assert "(mise)" not in " ".join(rows["dev-node"]["search_aliases"])
+assert rows["dev-ruby"]["display_name"] == "Ruby on Rails (mise)", rows["dev-ruby"]
+assert rows["dev-rust"]["display_name"] == "Rust", rows["dev-rust"]
+assert rows["dev-rust"]["installed"] is True
+assert rows["dev-laravel"]["display_name"] == "Laravel" and rows["dev-laravel"]["installed"] is True
+pinned = json.loads(json.dumps(conf))
+pinned.setdefault("apps", {})["packages"] = ["bitwarden-cli"]
+pinned_rows = {r["name"]: r for r in apps.inventory(pinned, "all")}
+assert pinned_rows["bitwarden-cli"]["display_name"] == "Bitwarden CLI", pinned_rows["bitwarden-cli"]
+assert pinned_rows["bitwarden-cli"]["installed"] is False
+assert rows["dev-python"]["display_name"] == "Python", rows["dev-python"]
+assert rows["dev-python"]["installed"] is False
+# Without a menu label, the command's own argument is shown.
+assert rows["dev-ocaml"]["display_name"] == "ocaml", rows["dev-ocaml"]
+assert rows["nodejs"]["display_name"] == "Node.js (pacman)", rows["nodejs"]
+assert "(mise)" not in rows["nodejs"]["display_name"]
+assert rows["bitwarden-cli"]["display_name"] == "Bitwarden CLI (mise)", rows["bitwarden-cli"]
+assert rows["bitwarden-cli"]["name"] == "bitwarden-cli"
+assert rows["bitwarden-cli"]["source"] == "mise"
+assert apps.lookup(list(rows.values()), "Node.js")["name"] == "dev-node"
+assert apps.lookup(list(rows.values()), "dev-node")["name"] == "dev-node"
+
+def fake_run_installed(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "bitwarden-cli 2026.1-1\\nnodejs 26.15.1-1"
+    if args[:2] == ("pacman", "-Qqe"):
+        return "bitwarden-cli\\nnodejs"
+    if args[:2] == ("mise", "which"):
+        return "bitwarden"
+    return ""
+apps.run = fake_run_installed
+rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+assert rows["bitwarden-cli"]["display_name"] == "Bitwarden CLI", rows["bitwarden-cli"]
+assert rows["bitwarden-cli"]["source"] != "mise"
+""")
+
     def test_app_types_and_preferences_are_independent_of_installation(self):
         self.write("stock/applications/Maps.desktop", "[Desktop Entry]\nExec=omarchy-launch-webapp %u")
         self.write(
@@ -1371,7 +1657,7 @@ apps.defaults = lambda: {"localsend","btop"}
 apps.catalog = lambda: {}
 apps.launchers = lambda: {"Maps","Monitor"}
 apps.run = lambda *args,**kw: "localsend 1.0\\nbtop 1.0" if args[1]=="-Q" else ""
-cfg={"apps":{"remove":["localsend"]},"webapps":{"install":["Maps"]}}
+cfg={"apps":{"remove":["localsend"]},"launchers":{"omarchy":{"install":["Maps"]}}}
 print(json.dumps({r["name"]:[r["app_type"], r["installed"], r["desired"]]
                   for r in apps.inventory(cfg,"defaults")}))
 """)
@@ -1420,6 +1706,7 @@ def native(*args,**kw):
     dest.write_text('[Desktop Entry]\\nName=Example\\nType=Application\\nIcon=example\\nExec=omarchy-launch-webapp "https://example.org/a%%20b"\\n')
 l.run=native
 key="launcher:Example"
+original=(l.ICONS/"example.png").read_bytes()
 saved=c.remember(key,"install","shared")
 assert c.plan()==[]
 assert l.definitions(c.config())['Example'][1]['url']=='https://example.org/a%20b'
@@ -1442,12 +1729,16 @@ assert not c.plan()
 c.remember(key,"remove","shared")
 c.apply(None,lambda msg:None,lambda items:items)
 assert not file.exists() and not c.plan()
-c.remember(key,"forget","shared")
+assert not (l.ICONS/'example.png').exists()
+kept=l.HOME/saved["track_icon"]
+assert kept.read_bytes()==original
+assert c.remember(key,"forget","shared")["removed_icons"]==[saved["track_icon"]]
+assert not kept.exists()
 assert key not in [r["name"] for r in apps.inventory(c.config())]
 print(json.dumps([saved["track_icon"],calls]))
 """)
         path, calls = json.loads(result)
-        self.assertEqual((self.home / path).read_bytes(), icon.read_bytes())
+        self.assertEqual(path, ".config/omasync/icons/example.png")
         self.assertEqual(calls, [["omarchy", "webapp", "install", "Example"]] * 2)
         self.assertIn("# Preserve", (self.home / ".config/omasync/config.toml").read_text())
 
@@ -1546,10 +1837,10 @@ atomic(SHARED, l.rewrite(SHARED, "Docs", "web", {"name": "Docs", "url": "https:/
             self.cli("settings", "checks", "4h")
             text = shared.read_text()
             headers = [line for line in text.splitlines() if line.startswith("[")]
-            expected = ["[sync]", "[notifications]"] if initial else ["[sync]"]
-            self.assertEqual(
-                headers[headers.index("[sync]") :], expected + ["[[launchers.tui]]", "[[launchers.web]]"]
-            )
+            expected = [line for line in initial.splitlines() if line.startswith("[")]
+            if "[sync]" not in expected:
+                expected.insert(0, "[sync]")
+            self.assertEqual(headers, expected + ["[[launchers.web]]", "[[launchers.tui]]"])
             self.assertEqual(tomllib.loads(text)["sync"]["check_interval"], "4h")
             if initial == reminders:
                 self.assertIn(reminders, text)
@@ -1578,6 +1869,10 @@ atomic(SHARED, l.rewrite(SHARED, "Docs", "web", {"name": "Docs", "url": "https:/
                 "bin/" + program,
                 """#!/usr/bin/env python3
 import json, pathlib, sys
+if sys.argv[1:2] == ["default"]:
+    saved = pathlib.Path.home() / "defaults.json"
+    print(json.loads(saved.read_text()).get(sys.argv[2], "") if saved.exists() else "")
+    sys.exit()
 with (pathlib.Path.home() / "messages").open("a") as f:
     print(json.dumps(sys.argv[1:]), file=f)
 """,
@@ -1799,7 +2094,9 @@ for now in {times!r}:
         self.assertEqual(len(self.alerts()), 6)
 
     def test_setup_tasks_merge_profiles_and_local(self):
-        self.write(".config/omasync/config.toml", '[setup]\nrun = ["shared-task"]\n')
+        self.write(
+            ".config/omasync/config.toml", '[setup]\nremove_preinstalls = true\nrun = ["shared-task"]\n'
+        )
         self.write(".config/omasync/profiles/laptop.toml", '[setup]\nrun = ["laptop-task"]\n')
         self.write(".config/omasync/profiles/desktop.toml", '[setup]\nrun = ["desktop-task"]\n')
         self.write(
@@ -1816,6 +2113,7 @@ for now in {times!r}:
 import configuration as c
 from common import HOME
 c.apps.inventory = lambda config: []
+assert c.config("laptop")["setup"]["remove_preinstalls"] is True
 assert c.config("laptop")["setup"]["run"] == ["shared-task", "laptop-task", "local-task"]
 assert c.config("desktop")["setup"]["run"] == ["shared-task", "desktop-task", "local-task"]
 for which, expected in [("laptop", ["shared-task", "laptop-task", "local-task"]),
@@ -2165,7 +2463,7 @@ assert not marker.exists()
             ".config/omasync/config.toml",
             '[apps]\ninstall = ["absent-wanted", "sample-curated"]\nremove = ["localsend"]\n'
             'ignore = ["ignored-pkg"]\n'
-            '[webapps]\nremove = ["Google Maps"]\nignore = ["Ignored Web"]\n'
+            '[launchers.omarchy]\nremove = ["Google Maps"]\nignore = ["Ignored Web"]\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://docs.example/"\n'
             '[[launchers.tui]]\nname = "Remote TUI"\ncommand = "top"\n',
         )
@@ -2213,13 +2511,15 @@ assert bw["source"] == "Omarchy"
 assert "Bitwarden CLI" in bw["note"]
 
 # Stock web app vs stock internal launcher vs custom web/tui launchers.
-assert all_rows["launcher:Google Maps"]["category_path"] == ["web", "builtin"]
+assert all_rows["launcher:Google Maps"]["category_path"] == ["launchers", "web"]
+assert all_rows["launcher:Google Maps"]["stock_launcher"]
+assert not all_rows["launcher:Docs"]["stock_launcher"]
 assert all_rows["launcher:Google Maps"]["installer_kind"] == "launcher"
 assert all_rows["launcher:Google Maps"]["preference_scope"] == "shared"
-assert all_rows["launcher:foot"]["category_path"] == ["system", "launchers"]
-assert all_rows["launcher:Docs"]["category_path"] == ["web", "custom"]
+assert all_rows["launcher:foot"]["category_path"] == ["launchers", "system"]
+assert all_rows["launcher:Docs"]["category_path"] == ["launchers", "web"]
 assert all_rows["launcher:Docs"]["installer_kind"] == "custom_launcher"
-assert all_rows["launcher:Remote TUI"]["category_path"] == ["tui"]
+assert all_rows["launcher:Remote TUI"]["category_path"] == ["launchers", "tui"]
 assert all_rows["launcher:Remote TUI"]["installer_kind"] == "custom_launcher"
 
 # Catalog includes eligible curated items and routes, excludes launchers and ollama.
@@ -2240,7 +2540,8 @@ assert "launcher:foot" not in user_rows
 
 # Unmanaged remains unchanged: excludes managed and ignored items.
 unmanaged = {r["name"] for r in apps.inventory(conf, "unmanaged", provenance=prov)}
-assert unmanaged == {"extra-pkg", "launcher:Unlisted"}
+# Omasync cannot manage the unrecognized shortcut, so it is not listed.
+assert unmanaged == {"extra-pkg"}
 """)
 
     def test_preference_provenance_and_ignore_clearing(self):
@@ -2248,7 +2549,7 @@ assert unmanaged == {"extra-pkg", "launcher:Unlisted"}
             ".config/omasync/config.toml",
             '[apps]\ninstall = ["cli-basecamp", "alpha", "beta", "gamma"]\n'
             'remove = ["localsend"]\n'
-            '[webapps]\ninstall = ["Maps"]\n'
+            '[launchers.omarchy]\ninstall = ["Maps"]\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\n',
         )
         self.write(
@@ -2261,7 +2562,7 @@ assert unmanaged == {"extra-pkg", "launcher:Unlisted"}
             ".config/omasync/local.toml",
             '[machine]\nprofile = "laptop"\n'
             '[apps]\ninstall = ["beta"]\nignore = ["gamma"]\n'
-            '[webapps]\nignore = ["Maps"]\n',
+            '[launchers.omarchy]\nignore = ["Maps"]\n',
         )
         self.py("""
 import apps, configuration as c
@@ -2278,24 +2579,31 @@ apps.subprocess.run = lambda *args, **kw: (_ for _ in ()).throw(AssertionError(f
 apps.run = lambda *args, **kw: "gamma 1.0\\nlocalsend 1.0" if args[:2] == ("pacman", "-Q") else "gamma\\nlocalsend" if args[:2] == ("pacman", "-Qqe") else ""
 conf, prov = c.config_with_provenance("laptop")
 assert prov["basecamp-cli"] == {
+    "actions_by_scope": {"shared": "install"},
     "scope": "shared", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
 }
 assert prov["visual-studio-code-bin"] == {
+    "actions_by_scope": {"laptop": "install"},
     "scope": "laptop", "scopes": ["laptop"], "inherited_scope": "", "inherited_action": ""
 }
 assert prov["alpha"] == {
+    "actions_by_scope": {"shared": "install", "laptop": "remove"},
     "scope": "laptop", "scopes": ["shared", "laptop"], "inherited_scope": "shared", "inherited_action": "install"
 }
 assert prov["beta"] == {
+    "actions_by_scope": {"shared": "install", "laptop": "ignore", "local": "install"},
     "scope": "local", "scopes": ["shared", "local"], "inherited_scope": "laptop", "inherited_action": "ignore"
 }
 assert prov["gamma"] == {
+    "actions_by_scope": {"shared": "install", "local": "ignore"},
     "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
 }
 assert prov["launcher:Maps"] == {
+    "actions_by_scope": {"shared": "install", "local": "ignore"},
     "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
 }
 assert prov["launcher:Docs"] == {
+    "actions_by_scope": {"shared": "install", "laptop": "install"},
     "scope": "laptop", "scopes": ["shared", "laptop"], "inherited_scope": "shared", "inherited_action": "install"
 }
 # Never leak raw URLs or layer contents into provenance.
@@ -2325,6 +2633,7 @@ assert "gamma" not in unmanaged
 c.remember("beta", "forget", "local")
 conf2, prov2 = c.config_with_provenance("laptop")
 assert prov2["beta"] == {
+    "actions_by_scope": {"shared":"install", "laptop":"ignore"},
     "scope": "", "scopes": ["shared"], "inherited_scope": "", "inherited_action": ""
 }
 apps.run = lambda *args, **kw: "beta 1.0\\ngamma 1.0\\nlocalsend 1.0" if args[:2] == ("pacman", "-Q") else "beta\\ngamma\\nlocalsend" if args[:2] == ("pacman", "-Qqe") else ""
@@ -2415,7 +2724,7 @@ else:
         self.write(".config/mise/conf.d/omasync-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
         self.write(
             ".config/omasync/config.toml",
-            '[apps]\ninstall = ["bitwarden", "herdr"]\n[webapps]\nremove = ["Herdr"]\n',
+            '[apps]\ninstall = ["bitwarden", "herdr"]\n[launchers.omarchy]\nremove = ["Herdr"]\n',
         )
         self.write(".local/share/herdr-app/herdr-app", "")
         self.write(".local/share/applications/Xbox Cloud Gaming.desktop", "[Desktop Entry]\n")
@@ -2552,7 +2861,7 @@ rows = [
     {{
         "name": "launcher:Docs",
         "display_name": "Docs",
-        "category_path": ["web", "custom"],
+        "category_path": ["launchers", "web"],
         "installed": True,
         "category": "Launcher",
         "app_type": "web",
@@ -2568,7 +2877,7 @@ print(cli.show(rows))
         self.assertIn("service", output)
         self.assertIn("Keep installed (laptop)", output)
         self.assertIn("Docs [launcher:Docs]", output)
-        self.assertIn("web/custom", output)
+        self.assertIn("launchers/web", output)
         self.assertIn("Icon changed", output)
 
     def test_no_duplicate_operations_for_aliased_and_literal_apps(self):
@@ -2683,7 +2992,7 @@ all_rows = {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
 # umu-launcher stays independent and is not labeled Battle.net.
 assert all_rows["umu-launcher"]["display_name"] == "umu-launcher"
 assert all_rows["umu-launcher"]["package"] is True
-assert all_rows["battlenet"]["display_name"] == "Battle.net"
+assert all_rows["battlenet"]["display_name"] == "Battlenet"
 assert all_rows["battlenet"]["installed"] is False
 assert all_rows["battlenet"]["package"] is False
 for manual_row in (all_rows["battlenet"], all_rows["gaming-tools"]):
@@ -2718,6 +3027,218 @@ assert {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}["gam
 app_catalog.is_x86 = orig_x86
 """)
 
+    def test_helper_installer_stays_out_of_lists_but_keeps_its_command(self):
+        self.write(".config/omasync/config.toml", "[apps]\n")
+        self.write("stock/bin/omarchy-install-gaming-drivers", "#!/bin/bash\n")
+        self.write("stock/bin/omarchy-install-gaming-demo", "omarchy-install-gaming-drivers\n")
+        self.write(
+            "stock/bin/omarchy-install-gaming-other",
+            "# Like omarchy-install-gaming-solo\necho omarchy-install-gaming-solo\n"
+            "omarchy-install-gaming-solo-extra\n",
+        )
+        broken = self.write("stock/bin/omarchy-install-gaming-broken", "")
+        broken.write_bytes(b"omarchy-install-gaming-solo \xff\n")
+        menu = self.write(
+            "stock/default/omarchy/omarchy-menu.jsonc",
+            '{"install.gaming.demo": {"label": "Demo", "action": "omarchy-install-gaming-demo"}}',
+        )
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "drivers": ("gaming", ["gaming", "drivers"], "drivers"),
+    "solo": ("gaming", ["gaming", "solo"], "solo"),
+    "demo": ("gaming", ["gaming", "demo"], "demo"),
+}
+apps.run = lambda *args, **kw: ""
+conf, prov = c.config_with_provenance()
+for view in ("catalog", "user", "all"):
+    names = {r["name"] for r in apps.inventory(conf, view, provenance=prov)}
+    assert "drivers" not in names, view
+    # Missing from the menu alone is not enough to hide an installer.
+    assert view == "user" or "solo" in names, view
+row = apps.lookup(apps.inventory(conf, "all", provenance=prov), "drivers")
+assert apps.command(row, "install") == ["omarchy", "install", "gaming", "drivers"]
+
+# A saved preference is still listed.
+c.SHARED.write_text('[apps]\\ninstall = ["drivers"]\\n')
+conf, prov = c.config_with_provenance()
+assert "drivers" in {r["name"] for r in apps.inventory(conf, "all", provenance=prov)}
+""")
+        # Without a menu there is no way to tell a helper from an app, so everything is listed.
+        menu.write_text("not a menu")
+        self.py("""
+import apps
+apps.OM = apps.HOME / "stock"
+apps._region = lambda: "global"
+apps.catalog = lambda: {"drivers": ("gaming", ["gaming", "drivers"], "drivers")}
+assert not apps.enriched_catalog()["drivers"].get("helper")
+""")
+
+    def test_virtual_default_and_its_package_share_one_row(self):
+        self.write(".config/omasync/config.toml", "[apps]\n")
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps.defaults = lambda: {"nvim"}
+apps.sync_db_findings = lambda: []
+apps.launchers = lambda: set()
+apps.catalog = lambda: {}
+explicit = "neovim"
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Q"):
+        return "neovim 1.0"
+    if args[:2] == ("pacman", "-Qqe"):
+        return explicit
+    if args[:2] == ("pacman", "-T"):
+        return apps.subprocess.CompletedProcess(args, 0, b"", b"")
+    if args[:3] == ("pacman", "-Qq", "--"):
+        return "neovim"
+    return ""
+apps.run = fake_run
+def rows(conf, prov):
+    return {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}
+conf, prov = c.config_with_provenance()
+both = rows(conf, prov)
+assert list(both) == ["neovim"], both
+assert both["neovim"]["default"] and both["neovim"]["version"] == "1.0"
+assert apps.lookup(list(both.values()), "nvim")["name"] == "neovim"
+
+# A saved preference for the virtual name keeps its name, scope, and the real package's details.
+for saved in ("install", "remove"):
+    c.SHARED.write_text(f'[apps]\\n{saved} = ["nvim"]\\n')
+    conf, prov = c.config_with_provenance()
+    only = rows(conf, prov)
+    assert list(only) == ["nvim"], only
+    row = only["nvim"]
+    assert (row["desired"], row["preference_scope"], row["version"]) == (saved, "shared", "1.0"), row
+    assert apps.lookup(list(only.values()), "neovim") is row
+    assert apps.can_remove(row) and apps.command(row, "remove")[-1] == "neovim"
+    assert not [r for r in apps.inventory(conf, "unmanaged", provenance=prov) if "vim" in r["name"]]
+# Both names follow one choice. A later layer wins, and the same file cannot disagree with itself.
+from unittest.mock import patch
+def plan(shared, local):
+    c.SHARED.write_text("[apps]\\n" + shared)
+    c.LOCAL.write_text("[apps]\\n" + local)
+    conf, prov = c.config_with_provenance()
+    with patch.object(c.extras, "plan_items", lambda *a, **k: []):
+        return [(o["kind"], o["name"]) for o in c.operations(conf, provenance=prov)]
+assert plan('install = ["nvim", "neovim"]', "") == []
+assert list(rows(*c.config_with_provenance())) == ["neovim"]
+assert plan('remove = ["nvim", "neovim"]', "") == [("remove", "neovim")]
+assert plan('remove = ["nvim"]', 'install = ["neovim"]') == []
+assert plan('remove = ["neovim"]', 'install = ["nvim"]') == []
+assert plan('install = ["nvim"]', 'remove = ["neovim"]') == [("remove", "neovim")]
+assert plan('remove = ["neovim"]', 'ignore = ["nvim"]') == []
+try:
+    plan('install = ["neovim"]\\nremove = ["nvim"]', "")
+except ValueError as e:
+    assert "same package" in str(e), e
+else:
+    raise AssertionError("expected a conflict")
+# The list still opens, so the conflict can be cleared there.
+assert set(rows(*c.config_with_provenance())) == {"neovim", "nvim"}
+
+# Clearing the choice that applies reveals the other name's choice.
+plan('remove = ["nvim"]', 'install = ["neovim"]')
+row = rows(*c.config_with_provenance())["neovim"]
+assert (row["inherited_scope"], row["inherited_action"]) == ("shared", "remove"), row
+
+# The same rules apply before the package is installed, so repeated runs settle.
+there = fake_run
+present = False
+def fake_run(*args, **kw):
+    result = lambda code, out=b"", err=b"": apps.subprocess.CompletedProcess(args, code, out, err)
+    if args[:2] == ("pacman", "-Slq"):
+        return "neovim\\nother"
+    if args[:2] == ("pacman", "-Sddp"):
+        return result(0, b"neovim\\n")
+    if present:
+        return there(*args, **kw)
+    if args[:2] == ("pacman", "-T"):
+        return result(127, b"nvim\\n")
+    return ""
+apps.run = fake_run
+for shared, local, expected in (
+    ('install = ["nvim"]', 'remove = ["neovim"]', []),
+    ('remove = ["neovim"]', 'install = ["nvim"]', [("install", "nvim")]),
+    ('install = ["nvim", "neovim"]', "", [("install", "neovim")]),
+    ('remove = ["nvim"]', 'install = ["neovim"]', [("install", "neovim")]),
+):
+    present = False
+    assert plan(shared, local) == expected, (shared, local, plan(shared, local))
+    if expected:
+        present, explicit = True, "neovim"
+        assert plan(shared, local) == [], (shared, local)
+present = False
+
+# When pacman cannot say what nvim is, installing neovim could undo the choice to remove it.
+known = fake_run
+apps.sync_db_findings = lambda: []
+def fake_run(*args, **kw):
+    if args[:2] == ("pacman", "-Sddp"):
+        return apps.subprocess.CompletedProcess(args, 1, b"", b"error: failed to prepare transaction")
+    return known(*args, **kw)
+apps.run = fake_run
+for shared, local in (
+    ('install = ["neovim"]', 'remove = ["nvim"]'),
+    ('install = ["neovim"]', 'ignore = ["nvim"]'),
+    # A later lookup could succeed and install what the local file removes.
+    ('install = ["nvim"]', 'remove = ["neovim"]'),
+):
+    try:
+        plan(shared, local)
+    except ValueError as e:
+        assert "nvim" in str(e), e
+    else:
+        raise AssertionError("expected a refusal")
+    assert "nvim" in rows(*c.config_with_provenance())
+assert plan("", 'remove = ["nvim"]') == []
+apps.run = fake_run = known
+assert plan('install = ["nvim"]', "") == [("install", "nvim")]
+
+# Saving or clearing either name replaces both in that file.
+for item in ("nvim", "neovim"):
+    c.LOCAL.write_text("")
+    c.SHARED.write_text('[apps]\\ninstall = ["nvim", "neovim", "other"]\\n')
+    c.remember(item, "forget", "shared")
+    assert c.load(c.SHARED)["apps"]["install"] == ["other"]
+for item, kept in (("nvim", ([], ["neovim"])), ("neovim", (["nvim"], []))):
+    c.SHARED.write_text('[apps]\\ninstall = ["nvim"]\\nremove = ["neovim"]\\n')
+    c.remember(item, "forget", "shared")
+    saved = c.load(c.SHARED)["apps"]
+    assert (saved["install"], saved["remove"]) == kept, saved
+c.SHARED.write_text('[apps]\\ninstall = ["nvim", "other"]\\n')
+c.remember("neovim", "remove", "shared")
+saved = c.load(c.SHARED)["apps"]
+assert (saved["install"], saved["remove"]) == (["other"], ["neovim"]), saved
+present = True
+plan('ignore = ["nvim"]', 'install = ["neovim"]')
+row = rows(*c.config_with_provenance())["neovim"]
+assert (row["inherited_scope"], row["inherited_action"]) == ("shared", "ignore"), row
+present = False
+try:
+    plan('install = ["nvim"]\\nremove = ["neovim"]', "")
+except ValueError as e:
+    assert "same package" in str(e), e
+else:
+    raise AssertionError("expected a conflict")
+present = True
+c.LOCAL.unlink()
+
+# An automatically installed provider is shown under the default's name.
+c.SHARED.write_text("")
+explicit = ""
+assert list(rows(*c.config_with_provenance())) == ["nvim"]
+""")
+
     def test_launcher_cross_section_conflict_and_scope_overrides(self):
         self.write(
             ".config/omasync/config.toml",
@@ -2738,12 +3259,14 @@ import configuration as c, launchers as l
 c.apps.launchers = lambda: set()
 conf, prov = c.config_with_provenance("laptop")
 assert prov["launcher:Docs"] == {
+    "actions_by_scope": {"shared": "install", "laptop": "install", "local": "install"},
     "scope": "local",
     "scopes": ["shared", "laptop", "local"],
     "inherited_scope": "laptop",
     "inherited_action": "install",
 }
 assert prov["launcher:Stats"] == {
+    "actions_by_scope": {"shared": "install"},
     "scope": "shared",
     "scopes": ["shared"],
     "inherited_scope": "",
@@ -2756,15 +3279,15 @@ assert prov2["launcher:Docs"]["scope"] == "laptop"
 assert prov2["launcher:Docs"]["inherited_scope"] == "shared"
 assert prov2["launcher:Docs"]["inherited_action"] == "install"
 
-# Reject cross-section conflict between webapps and launchers (same-layer and cross-layer).
+# Reject cross-section conflict between stock and custom launchers (same-layer and cross-layer).
 for layers in (
-    [{"webapps": {"install": ["Docs"]}, "launchers": {"web": [{"name": "Docs", "url": "https://x.example/"}]}}],
-    [{"webapps": {"remove": ["Stats"]}}, {"launchers": {"tui": [{"name": "Stats", "command": "top"}]}}],
+    [{"launchers": {"omarchy": {"install": ["Docs"]}, "web": [{"name": "Docs", "url": "https://x.example/"}]}}],
+    [{"launchers": {"omarchy": {"remove": ["Stats"]}}}, {"launchers": {"tui": [{"name": "Stats", "command": "top"}]}}],
 ):
     try:
         c.merge(layers)
     except ValueError as exc:
-        assert "webapps" in str(exc) and "launchers" in str(exc)
+        assert "launchers.omarchy" in str(exc)
     else:
         raise AssertionError("expected cross-section conflict error")
 """)
@@ -2923,10 +3446,10 @@ apps.run = lambda *args, **kw: (
 assert "dropbox" in {r["name"] for r in apps.inventory({}, "all")}
 """)
 
-    def test_custom_launcher_remove_inheritance_and_absent_regional_webapps(self):
+    def test_custom_launcher_remove_inheritance_and_absent_regional_launchers(self):
         self.write(
             ".config/omasync/config.toml",
-            '[webapps]\nremove = ["Regional WebApp"]\n\n'
+            '[launchers.omarchy]\nremove = ["Regional WebApp"]\n\n'
             '[[launchers.web]]\nname = "Docs"\nurl = "https://shared.example/"\nstate = "remove"\n',
         )
         self.write(
@@ -2957,11 +3480,11 @@ for view in ("user", "all"):
     assert regional["desired"] == "remove", view
     assert regional["installed"] is False, view
     assert regional["preference_scope"] == "shared", view
-    assert regional["category_path"] == ["web", "builtin"], view
+    assert regional["category_path"] == ["launchers", "web"], view
 
-# Clearing the absent regional [webapps] preference edits [webapps] instead of failing in custom launchers.
+# Clearing an absent regional preference edits the stock table instead of failing in custom launchers.
 c.remember("launcher:Regional WebApp", "forget", "shared")
-assert c.load(c.SHARED).get("webapps", {}).get("remove", []) == []
+assert c.load(c.SHARED)["launchers"]["omarchy"]["remove"] == []
 """)
 
     def test_installed_aur_installer_kind(self):
@@ -3025,6 +3548,7 @@ assert load(SHARED)["setup"]["run"] == ["second", "first"]
 """)
 
     def test_setup_wizard_offers_remove_preinstalls_before_apply(self):
+        self.write(".config/omasync/config.toml", "[setup]\nremove_preinstalls = true\n")
         self.py("""
 import setup as s
 import configuration as cfg
@@ -3041,6 +3565,9 @@ orig_run = s.run
 def fake_run(*args, **kw):
     if args == ("omarchy", "remove", "preinstalls"):
         events.append(("remove-preinstalls", kw.get("interactive")))
+        marker = HOME / ".local/state/omarchy/preinstalls-removed"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("")
         return ""
     return orig_run(*args, **kw)
 s.run = fake_run
@@ -3056,6 +3583,185 @@ marker.write_text("")
 events.clear()
 s.wizard(lambda msg: None, lambda items: items)
 assert events == [("apply", "shared")], events
+""")
+
+    def test_setup_remove_preinstalls_config_validation_and_layers(self):
+        self.write(".config/omasync/config.toml", "[setup]\nremove_preinstalls = true\n")
+        self.write(".config/omasync/profiles/laptop.toml", "[setup]\nremove_preinstalls = false\n")
+        self.py("""
+import configuration as c
+assert c.config("shared")["setup"] == {"remove_preinstalls": True}
+assert c.config("laptop")["setup"] == {"remove_preinstalls": False}
+""")
+        self.write(".config/omasync/config.toml", '[setup]\nremove_preinstalls = "yes"\n')
+        self.py("""
+import configuration as c
+try:
+    c.config()
+except ValueError as exc:
+    assert "true or false" in str(exc), exc
+else:
+    raise AssertionError("expected non-boolean remove_preinstalls rejection")
+""")
+
+    def test_setup_remove_preinstalls_reviews_runs_before_recalculated_plan(self):
+        self.write(".config/omasync/config.toml", "[setup]\nremove_preinstalls = true\n")
+        self.py("""
+import contextlib, io
+import setup as s
+import configuration as c
+from common import LOCAL
+
+events = []
+prompts = []
+s.choice = lambda prompt, options: "shared"
+s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
+s.shutil.which = lambda cmd: f"/usr/bin/{cmd}" if cmd in ("omarchy", "omarchy-remove-preinstalls") else None
+def answer(prompt):
+    prompts.append(prompt)
+    return "Remove Omarchy preinstalls now" in prompt
+s.yes = answer
+c.audit = lambda save: None
+orig_run = s.run
+def fake_run(*args, **kw):
+    if args == ("omarchy", "remove", "preinstalls"):
+        events.append(("remove-preinstalls", kw.get("interactive")))
+        marker = s.PREINSTALL_MARKER
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("")
+        return ""
+    return orig_run(*args, **kw)
+s.run = fake_run
+def plan_items(*args, **kwargs):
+    events.append(("plan", s.PREINSTALL_MARKER.exists()))
+    return []
+c.operations = plan_items
+def review(items):
+    events.append(("review", list(items)))
+    return items
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    result = s.wizard(lambda msg: None, review)
+assert result == {"profile": "shared", "applied": 0}, result
+assert events == [("remove-preinstalls", True), ("plan", True), ("review", [])], events
+text = out.getvalue()
+assert "custom web" in text and "custom TUIs" in text and "packages" in text, text
+preinstall_prompts = [p for p in prompts if p.startswith("Remove Omarchy preinstalls now")]
+assert len(preinstall_prompts) == 1, prompts
+for part in ("custom web apps", "custom TUIs", "aether", "flowtunes"):
+    assert part in preinstall_prompts[0], preinstall_prompts[0]
+assert s.PREINSTALL_MARKER.exists()
+
+# Marker alone skips cleanup even if first-run state is recreated.
+LOCAL.unlink()
+events.clear()
+prompts.clear()
+with contextlib.redirect_stdout(io.StringIO()):
+    s.wizard(lambda msg: None, review)
+assert [row[0] for row in events] == ["plan", "review"], events
+assert not [p for p in prompts if p.startswith("Remove Omarchy preinstalls now")], prompts
+
+# Existing machines (local.toml already present) never repeat cleanup.
+s.PREINSTALL_MARKER.unlink()
+LOCAL.write_text('version = 1\\n\\n[machine]\\nprofile = "shared"\\n')
+events.clear()
+with contextlib.redirect_stdout(io.StringIO()):
+    s.wizard(lambda msg: None, review)
+assert [row[0] for row in events] == ["plan", "review"], events
+""")
+
+    def test_setup_remove_preinstalls_requires_review_and_checks_cancel(self):
+        self.write(".config/omasync/config.toml", "[setup]\nremove_preinstalls = true\n")
+        self.py("""
+import contextlib, io
+import setup as s
+import configuration as c
+from common import LOCAL
+
+s.choice = lambda prompt, options: "shared"
+s.commit_identity = lambda repo: None
+s.configure_hostname = lambda confirm: None
+s.shutil.which = lambda cmd: f"/usr/bin/{cmd}" if cmd in ("omarchy", "omarchy-remove-preinstalls") else None
+c.audit = lambda save: None
+applied = []
+c.apply = lambda which, confirm, choose, recover=None, **kw: applied.append(which) or {"profile": which, "applied": 0}
+s.yes = lambda prompt: False
+calls = []
+orig_run = s.run
+def fake_run(*args, **kw):
+    if args == ("omarchy", "remove", "preinstalls"):
+        calls.append(args)
+        return ""
+    return orig_run(*args, **kw)
+s.run = fake_run
+with contextlib.redirect_stdout(io.StringIO()):
+    s.wizard(lambda msg: None, lambda items: items)
+assert calls == []
+assert applied == ["shared"]
+assert not s.PREINSTALL_MARKER.exists()
+
+# Accepted review, but the native command cancels without creating the marker.
+LOCAL.unlink()
+s.yes = lambda prompt: "Remove Omarchy preinstalls now" in prompt
+def cancel_run(*args, **kw):
+    if args == ("omarchy", "remove", "preinstalls"):
+        calls.append(args)
+        return ""
+    return orig_run(*args, **kw)
+s.run = cancel_run
+applied.clear()
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        s.wizard(lambda msg: None, lambda items: items)
+except ValueError as exc:
+    message = str(exc).lower()
+    assert "canceled" in message or "did not complete" in message, message
+else:
+    raise AssertionError("expected canceled preinstall removal to stop setup")
+assert calls
+assert applied == []
+assert not s.PREINSTALL_MARKER.exists()
+""")
+
+    def test_setup_remove_preinstalls_dry_run_and_never_during_apply(self):
+        self.write(".config/omasync/config.toml", "[setup]\nremove_preinstalls = true\n")
+        fake = self.write("bin/omarchy", '#!/bin/sh\necho called >> "$HOME/called"\n')
+        fake.chmod(0o755)
+        helper = self.write("bin/omarchy-remove-preinstalls", "#!/bin/sh\nexit 0\n")
+        helper.chmod(0o755)
+        self.env["PATH"] = str(fake.parent) + os.pathsep + self.env["PATH"]
+        preview = self.cli("setup", "--dry-run")
+        removal = preview["remove_preinstalls"]
+        self.assertEqual(removal["status"], "ready")
+        self.assertTrue(removal["requested"])
+        self.assertTrue(removal["would_run"])
+        self.assertFalse(removal["marker_exists"])
+        warnings = " ".join(removal["warnings"])
+        self.assertIn("custom web apps", warnings)
+        self.assertIn("custom TUIs", warnings)
+        self.assertIn("aether", warnings)
+        self.assertIn("flowtunes", warnings)
+        self.assertFalse((self.home / "called").exists())
+        self.assertFalse((self.home / ".local/state/omarchy/preinstalls-removed").exists())
+        self.assertFalse((self.home / ".local/state/omasync/local.toml").exists())
+        panel = json.loads(self.cmd(CLI, "--panel", "setup", "--dry-run"))
+        self.assertTrue(panel["ok"])
+        self.assertTrue(panel["data"]["remove_preinstalls"]["would_run"])
+        self.py("""
+import configuration as c
+from common import HOME
+calls = []
+def fake_run(*args, **kw):
+    if args[:3] == ("omarchy", "remove", "preinstalls"):
+        calls.append(args)
+    return ""
+c.run = fake_run
+c.apps.inventory = lambda *a, **kw: []
+assert not c.plan()
+c.apply(None, lambda msg: None, lambda items: [])
+assert calls == []
+assert not (HOME / ".local/state/omarchy/preinstalls-removed").exists()
 """)
 
     def test_setup_configure_hostname(self):

@@ -1,4 +1,5 @@
 import QtQuick
+import "../Actions.js" as Actions
 import QtQuick.Layouts
 import qs.Commons
 import qs.Ui as Ui
@@ -7,20 +8,26 @@ import "Safe.js" as Safe
 EntryRow {
   id: row
   readonly property bool isSearch: !!panel.query
-  readonly property bool canInstall: entry.installed === false && !entry.protected && entry.installer_kind !== "manual"
+  readonly property bool isExtra: entry.app_type === "plugin" || entry.app_type === "theme"
+  readonly property bool canInstall: entry.installed === false && !entry.protected && entry.installer_kind !== "manual" && entry.installer_kind !== "unavailable" && (!isExtra || entry.supported !== false)
   readonly property bool drifted: panel.isAppDrifted(entry)
   readonly property string displayLabel: panel.displayName(entry)
-  readonly property string canonicalName: String(entry.name || "").replace(/^launcher:/, "")
+  readonly property string canonicalName: isExtra
+    ? String(entry.extra_id || "")
+    : String(entry.name || "").replace(/^launcher:/, "")
   readonly property string canonicalIfDifferent: canonicalName && canonicalName.toLowerCase() !== displayLabel.toLowerCase() ? canonicalName : ""
   readonly property string subtitle: isSearch
     ? [panel.appCategoryLabel(entry.category_path || []), canonicalIfDifferent].filter(Boolean).join(" · ")
     : ""
   function driftTip() {
     if (entry.change) return entry.change
+    if (entry.custom && entry.unmanaged) return panel.t("tip.unmanagedLauncher")
+    if (entry.unmanaged) return entry.supported === false ? panel.t("tip.unmanagedUnsupported") : panel.t("tip.unmanagedExtra")
     if (entry.desired === "install" && !entry.installed) return panel.t("tip.driftKeep")
     if (entry.desired === "remove" && entry.installed) return panel.t("tip.driftExclude")
     return ""
   }
+  readonly property int badgeWidth: Style.space(16)
   rowHeight: isSearch && subtitle ? 46 : 34
   reserved: canInstall ? Style.space(27) : 0
   onActivated: panel.openRow(entry)
@@ -44,12 +51,15 @@ EntryRow {
     }
   }
   Row {
-    visible: row.drifted || row.entry.source === "AUR" || !!row.entry.desired
+    visible: !!row.entry.stock_launcher || row.drifted || row.entry.source === "AUR" || !!row.entry.desired
     spacing: Style.space(12)
     Layout.rightMargin: row.canInstall ? 0 : Style.space(2)
     TipLabel {
       visible: row.drifted
       anchors.verticalCenter: parent.verticalCenter
+      width: row.badgeWidth
+      horizontalAlignment: Text.AlignHCenter
+      transform: Translate { x: -Style.space(2) }
       text: "\u{F0026}"
       color: row.panel.warning
       font.pixelSize: Style.font.icon
@@ -57,19 +67,38 @@ EntryRow {
       Accessible.name: tip
     }
     TipLabel {
+      visible: !!row.entry.stock_launcher
+      anchors.verticalCenter: parent.verticalCenter
+      width: row.badgeWidth
+      horizontalAlignment: Text.AlignHCenter
+      color: row.panel.accent
+      font.family: "omarchy"
+      font.pixelSize: Math.round(Style.font.icon * 0.85)
+      transform: Translate { y: -Style.space(1) }
+      text: "\ue900"
+      tip: row.panel.t("tip.stockLauncher")
+      Accessible.name: tip
+    }
+    TipLabel {
       visible: row.entry.source === "AUR"
       anchors.verticalCenter: parent.verticalCenter
-      font.pixelSize: Style.font.bodySmall
-      text: "AUR"
+      width: row.badgeWidth
+      horizontalAlignment: Text.AlignHCenter
+      font.pixelSize: Math.round(Style.font.icon * 0.86)
+      text: "\u{F303}"
       color: row.panel.accent
       tip: row.panel.t("help.aur")
+      Accessible.name: tip
     }
     TipLabel {
       visible: !!row.entry.desired
       anchors.verticalCenter: parent.verticalCenter
-      text: "\u{F0403} " + row.panel.t(row.entry.desired === "install" ? "keepShort" : "excludeShort")
+      width: row.badgeWidth
+      horizontalAlignment: Text.AlignHCenter
+      text: Actions.preferenceIcon(row.entry.desired)
       color: row.panel.accent
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: row.entry.desired === "skip" ? Math.round(Style.font.icon * 1.35) : Style.font.icon
+      Accessible.name: tip
       tip: [
         row.panel.preference(row.entry),
         row.entry.preference_scope ? row.panel.scopeLabel(row.entry.preference_scope) : ""

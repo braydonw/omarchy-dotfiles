@@ -11,9 +11,10 @@ APP_GROUPS_JS = ROOT / "AppGroups.js"
 
 TRANSLATIONS = {
     "category.desktop": "Desktop",
-    "category.web": "Web Apps",
-    "category.web.builtin": "Built-In",
-    "category.web.custom": "Custom",
+    "category.launchers": "Launchers",
+    "category.launchers.system": "System",
+    "category.launchers.tui": "TUI",
+    "category.launchers.web": "Web",
     "category.browser": "Browsers",
     "category.service": "Services",
     "category.editor": "Editors",
@@ -28,9 +29,8 @@ TRANSLATIONS = {
     "category.gaming": "Gaming",
     "category.system": "System",
     "category.system.core": "Core",
-    "category.system.fonts": "Fonts",
+    "category.system.appearance": "Appearance",
     "category.system.libraries": "Libraries",
-    "category.system.launchers": "Launchers",
     "category.other": "Other",
     "app.native": "Desktop",
     "app.web": "Web app",
@@ -41,10 +41,15 @@ TRANSLATIONS = {
     "exclude": "Keep removed",
     "configured": "Managed",
     "custom": "Custom launcher",
-    "defaults": "Omarchy",
+    "defaults": "Defaults",
     "bundled": "Omarchy default",
     "installed": "Installed",
     "absent": "Not installed",
+    "unmanaged": "Unmanaged",
+    "skip": "Skip install",
+    "skipShort": "Skip",
+    "app.plugin": "Plugin",
+    "app.theme": "Theme",
 }
 
 
@@ -92,7 +97,7 @@ def make_entries() -> list[dict]:
         {
             "name": "launcher:my-mail",
             "display_name": "My Mail",
-            "category_path": ["web", "custom"],
+            "category_path": ["launchers", "web"],
             "app_type": "web",
             "installed": True,
             "custom": True,
@@ -102,7 +107,7 @@ def make_entries() -> list[dict]:
         {
             "name": "omarchy-docs",
             "display_name": "Omarchy Docs",
-            "category_path": ["web", "builtin"],
+            "category_path": ["launchers", "web"],
             "app_type": "web",
             "installed": False,
             "default": True,
@@ -133,7 +138,7 @@ def make_entries() -> list[dict]:
         {
             "name": "jetbrains-mono",
             "display_name": "JetBrains Mono",
-            "category_path": ["system", "fonts"],
+            "category_path": ["system", "appearance"],
             "app_type": "system",
             "installed": True,
         },
@@ -145,10 +150,10 @@ def make_entries() -> list[dict]:
             "installed": True,
         },
         {
-            "name": "app-launcher",
-            "display_name": "App Launcher",
-            "category_path": ["system", "launchers"],
-            "app_type": "system",
+            "name": "launcher:foot",
+            "display_name": "Foot",
+            "category_path": ["launchers", "system"],
+            "app_type": "native",
             "installed": False,
         },
         {
@@ -190,7 +195,7 @@ class TestAppGroups(unittest.TestCase):
         self.assertEqual(
             ids,
             [
-                "web",
+                "launchers",
                 "browser",
                 "service",
                 "editor",
@@ -203,15 +208,15 @@ class TestAppGroups(unittest.TestCase):
         )
         by_id = {r["id"]: r for r in rows}
         self.assertTrue(all(r["folder"] for r in rows))
-        self.assertEqual(by_id["web"]["count"], 2)
-        self.assertEqual(by_id["web"]["managedCount"], 1)
-        self.assertEqual(by_id["web"]["installedCount"], 1)
-        self.assertEqual(by_id["web"]["name"], "web")
-        self.assertEqual(by_id["web"]["labelKey"], "category.web")
+        self.assertEqual(by_id["launchers"]["count"], 3)
+        self.assertEqual(by_id["launchers"]["managedCount"], 1)
+        self.assertEqual(by_id["launchers"]["installedCount"], 1)
+        self.assertEqual(by_id["launchers"]["name"], "launchers")
+        self.assertEqual(by_id["launchers"]["labelKey"], "category.launchers")
         self.assertEqual(by_id["ai"]["count"], 2)
         self.assertEqual(by_id["ai"]["managedCount"], 2)
         self.assertEqual(by_id["ai"]["installedCount"], 1)
-        self.assertEqual(by_id["system"]["count"], 4)
+        self.assertEqual(by_id["system"]["count"], 3)
         self.assertEqual(by_id["system"]["managedCount"], 0)
         self.assertEqual(by_id["system"]["installedCount"], 3)
         self.assertEqual(by_id["other"]["count"], 1)
@@ -231,47 +236,33 @@ class TestAppGroups(unittest.TestCase):
             "return buildRows(input.entries, ['system'], '', t);",
             {"entries": entries},
         )
-        self.assertEqual([r["id"] for r in sys_rows], ["core", "fonts", "libraries", "launchers"])
+        self.assertEqual([r["id"] for r in sys_rows], ["core", "appearance", "libraries"])
 
-        sys_fonts = run_js(
-            "return buildRows(input.entries, ['system', 'fonts'], '', t);",
+        sys_appearance = run_js(
+            "return buildRows(input.entries, ['system', 'appearance'], '', t);",
             {"entries": entries},
         )
-        self.assertEqual([r["name"] for r in sys_fonts], ["jetbrains-mono"])
+        self.assertEqual([r["name"] for r in sys_appearance], ["jetbrains-mono"])
 
-    def test_web_never_bypasses_subfolders_for_single_child(self):
-        only_builtin = [
-            {
-                "name": "omarchy-docs",
-                "display_name": "Omarchy Docs",
-                "category_path": ["web", "builtin"],
-                "installed": True,
-            }
-        ]
-        only_custom = [
-            {
-                "name": "launcher:my-app",
-                "display_name": "My App",
-                "category_path": ["web", "custom"],
-                "installed": True,
-                "custom": True,
-            }
-        ]
-        builtin_rows = run_js(
-            "return buildRows(input.entries, ['web'], '', t);",
-            {"entries": only_builtin},
+    def test_launchers_group_by_kind_across_origins(self):
+        entries = make_entries()
+        script = "return buildRows(input.entries, ['launchers'], '', t);"
+        web = run_js(script, {"entries": entries})
+        self.assertEqual([(r["id"], r["count"]) for r in web], [("web", 2), ("system", 1)])
+        entries.append({"name": "launcher:Monitor", "category_path": ["launchers", "tui"]})
+        folders = run_js(script, {"entries": entries})
+        self.assertEqual([r["id"] for r in folders], ["web", "tui", "system"])
+        system = run_js(
+            "return buildRows(input.entries, ['launchers', 'system'], '', t);",
+            {"entries": entries},
         )
-        self.assertEqual(len(builtin_rows), 1)
-        self.assertTrue(builtin_rows[0]["folder"])
-        self.assertEqual(builtin_rows[0]["path"], ["web", "builtin"])
-
-        custom_rows = run_js(
-            "return buildRows(input.entries, ['web'], '', t);",
-            {"entries": only_custom},
+        self.assertEqual([r["name"] for r in system], ["launcher:foot"])
+        rows = run_js(
+            "return buildRows(input.entries, ['launchers', 'web'], '', t);",
+            {"entries": entries},
         )
-        self.assertEqual(len(custom_rows), 1)
-        self.assertTrue(custom_rows[0]["folder"])
-        self.assertEqual(custom_rows[0]["path"], ["web", "custom"])
+        self.assertEqual([r["name"] for r in rows], ["launcher:my-mail", "omarchy-docs"])
+        self.assertTrue(all(not r.get("folder") for r in rows))
 
     def test_global_search_matches_fields_deduplicates_and_sorts(self):
         entries = make_entries() + [
@@ -303,10 +294,10 @@ class TestAppGroups(unittest.TestCase):
         self.assertEqual([r["name"] for r in by_canonical], ["codex-cli"])
 
         by_cat_label = run_js(
-            "return buildRows(input.entries, [], 'web apps / custom', t);",
+            "return buildRows(input.entries, [], 'launchers / web', t);",
             {"entries": entries},
         )
-        self.assertEqual([r["name"] for r in by_cat_label], ["launcher:my-mail"])
+        self.assertEqual([r["name"] for r in by_cat_label], ["launcher:my-mail", "omarchy-docs"])
 
         by_managed = run_js(
             "return buildRows(input.entries, [], 'managed', t);",
@@ -329,7 +320,7 @@ class TestAppGroups(unittest.TestCase):
         )
         self.assertEqual(
             [r["name"] for r in by_absent],
-            ["alpha-group-app", "app-launcher", "codex-cli", "mystery-pkg", "omarchy-docs"],
+            ["alpha-group-app", "codex-cli", "launcher:foot", "mystery-pkg", "omarchy-docs"],
         )
 
     def test_search_installed_excludes_absent(self):
@@ -350,18 +341,18 @@ class TestAppGroups(unittest.TestCase):
                 )
                 self.assertEqual(
                     [r["name"] for r in res],
-                    ["alpha-group-app", "app-launcher", "codex-cli", "mystery-pkg", "omarchy-docs"],
+                    ["alpha-group-app", "codex-cli", "launcher:foot", "mystery-pkg", "omarchy-docs"],
                 )
 
     def test_valid_path_climbs_when_folders_empty(self):
         entries = make_entries()
         self.assertEqual(
-            run_js("return validPath(input.entries, ['web', 'custom']);", {"entries": entries}),
-            ["web", "custom"],
+            run_js("return validPath(input.entries, ['launchers', 'web']);", {"entries": entries}),
+            ["launchers", "web"],
         )
         self.assertEqual(
-            run_js("return validPath(input.entries, ['web', 'missing']);", {"entries": entries}),
-            ["web"],
+            run_js("return validPath(input.entries, ['launchers', 'missing']);", {"entries": entries}),
+            ["launchers"],
         )
         self.assertEqual(
             run_js("return validPath(input.entries, ['gaming', 'emulators']);", {"entries": entries}),
@@ -399,13 +390,15 @@ class TestAppGroups(unittest.TestCase):
         res = run_js(
             """
             return {
-              webCustom: categoryPathLabel(['web', 'custom'], t),
+              webCustom: categoryPathLabel(['launchers', 'web'], t),
               service: categoryPathLabel(['service'], t),
               empty: categoryPathLabel([], t),
               fallback: categoryLabel(['unknown_cat'], t),
               crumb1: breadcrumbText(['service'], 'Custom', t),
               crumb2: breadcrumbText(['ai', 'desktop'], 'All', t),
               crumbEmpty: breadcrumbText([], 'All', t),
+              crumbSkip: breadcrumbText(['launchers', 'web'], 'Launchers', t, 1),
+              crumbAllRoot: breadcrumbText(['launchers'], 'All', t, 0),
               entryStrip: entryLabel({name: 'launcher:demo'}),
               entryDisplay: entryLabel({name: 'launcher:demo', display_name: 'Demo App'}),
               folderKey: rowKey({folder: true, path: ['ai', 'cli']}),
@@ -415,13 +408,15 @@ class TestAppGroups(unittest.TestCase):
             """,
             {},
         )
-        self.assertEqual(res["webCustom"], "Web Apps / Custom")
+        self.assertEqual(res["webCustom"], "Launchers / Web")
         self.assertEqual(res["service"], "Services")
         self.assertEqual(res["empty"], "")
         self.assertEqual(res["fallback"], "unknown_cat")
         self.assertEqual(res["crumb1"], "Custom / Services")
         self.assertEqual(res["crumb2"], "All / AI / Desktop")
         self.assertEqual(res["crumbEmpty"], "All")
+        self.assertEqual(res["crumbSkip"], "Launchers / Web")
+        self.assertEqual(res["crumbAllRoot"], "All / Launchers")
         self.assertEqual(res["entryStrip"], "demo")
         self.assertEqual(res["entryDisplay"], "Demo App")
         self.assertEqual(res["folderKey"], "folder:ai/cli")
@@ -448,25 +443,25 @@ class TestAppGroups(unittest.TestCase):
               {
                 name: 'launcher:Docs',
                 display_name: 'Docs',
-                category_path: qtSeq('web', 'custom'),
+                category_path: qtSeq('launchers', 'web'),
                 search_aliases: qtSeq('docs'),
                 installed: true,
                 custom: true,
               }
             );
             const top = buildRows(entries, qtSeq(), '', t);
-            const webSub = buildRows(entries, qtSeq('web'), '', t);
+            const webSub = buildRows(entries, qtSeq('launchers'), '', t);
             const search = buildRows(entries, qtSeq('service'), 'nordvpn', t);
             return {
               isArrayFalse: Array.isArray(qtSeq('service')),
               top: top.map(r => [r.id, r.labelKey, r.count, r.managedCount]),
               webSub: webSub.map(r => [r.id, r.labelKey, r.count]),
               search: search.map(r => r.name),
-              label: categoryLabel(qtSeq('web', 'custom'), t),
-              pathLabel: categoryPathLabel(qtSeq('web', 'custom'), t),
-              crumb: breadcrumbText(qtSeq('web', 'custom'), 'Custom', t),
-              key: rowKey({ folder: true, path: qtSeq('web', 'custom') }),
-              valid: validPath(entries, qtSeq('web', 'custom')),
+              label: categoryLabel(qtSeq('launchers', 'web'), t),
+              pathLabel: categoryPathLabel(qtSeq('launchers', 'web'), t),
+              crumb: breadcrumbText(qtSeq('launchers', 'web'), 'Custom', t),
+              key: rowKey({ folder: true, path: qtSeq('launchers', 'web') }),
+              valid: validPath(entries, qtSeq('launchers', 'web')),
             };
             """,
             {},
@@ -474,15 +469,376 @@ class TestAppGroups(unittest.TestCase):
         self.assertFalse(res["isArrayFalse"])
         self.assertEqual(
             res["top"],
-            [["web", "category.web", 1, 0], ["service", "category.service", 1, 1]],
+            [["launchers", "category.launchers", 1, 0], ["service", "category.service", 1, 1]],
         )
-        self.assertEqual(res["webSub"], [["custom", "category.web.custom", 1]])
+        self.assertEqual(res["webSub"], [["web", "category.launchers.web", 1]])
         self.assertEqual(res["search"], ["nordvpn-bin"])
-        self.assertEqual(res["label"], "Custom")
-        self.assertEqual(res["pathLabel"], "Web Apps / Custom")
-        self.assertEqual(res["crumb"], "Custom / Web Apps / Custom")
-        self.assertEqual(res["key"], "folder:web/custom")
-        self.assertEqual(res["valid"], ["web", "custom"])
+        self.assertEqual(res["label"], "Web")
+        self.assertEqual(res["pathLabel"], "Launchers / Web")
+        self.assertEqual(res["crumb"], "Custom / Launchers / Web")
+        self.assertEqual(res["key"], "folder:launchers/web")
+        self.assertEqual(res["valid"], ["launchers", "web"])
+
+    def test_extra_top_order_places_plugins_and_themes_before_system_and_other(self):
+        order = run_js("return TOP_ORDER;", {})
+        self.assertEqual(order[-5:], ["gaming", "plugins", "themes", "system", "other"])
+        self.assertLess(order.index("gaming"), order.index("plugins"))
+        self.assertLess(order.index("plugins"), order.index("themes"))
+        self.assertLess(order.index("themes"), order.index("system"))
+        self.assertLess(order.index("system"), order.index("other"))
+
+    def test_is_drifted_for_unmanaged_pin_drift_and_skip(self):
+        res = run_js(
+            """
+            return {
+              unmanaged: isDrifted({unmanaged: true, installed: true}),
+              pinDrift: isDrifted({change: 'Installed plugin is ahead of pinned commit', installed: true}),
+              absentInstall: isDrifted({desired: 'install', installed: false}),
+              skippedInstalled: isDrifted({desired: 'skip', installed: true}),
+              skippedAbsent: isDrifted({desired: 'skip', installed: false}),
+              skippedDrift: isDrifted({desired: 'skip', installed: false, change: 'ahead'})
+            };
+            """,
+            {},
+        )
+        self.assertTrue(res["unmanaged"])
+        self.assertTrue(res["pinDrift"])
+        self.assertTrue(res["absentInstall"])
+        self.assertFalse(res["skippedInstalled"])
+        self.assertFalse(res["skippedAbsent"])
+        self.assertTrue(res["skippedDrift"])
+
+    def test_matches_query_extra_fields(self):
+        entries = [
+            {
+                "name": "plugin:https://github.com/example/sample",
+                "display_name": "Sample Plugin",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": True,
+                "unmanaged": True,
+                "supported": True,
+                "url": "https://github.com/example/sample",
+                "extra_id": "only-extra-id",
+                "expected_slug": "only-expected-slug",
+                "pin": "a" * 40,
+                "search_aliases": [],
+            },
+            {
+                "name": "theme:https://github.com/example/omarchy-aurora-theme",
+                "display_name": "Aurora",
+                "category_path": ["themes"],
+                "app_type": "theme",
+                "installed": False,
+                "desired": "skip",
+                "supported": True,
+                "url": "https://github.com/example/omarchy-aurora-theme",
+                "extra_id": "",
+                "expected_slug": "aurora",
+                "pin": "",
+                "search_aliases": [],
+            },
+        ]
+        fields = {
+            "url": "github.com/example/sample",
+            "extra_id": "only-extra-id",
+            "expected_slug": "only-expected-slug",
+            "pin": "a" * 40,
+            "unmanaged": "unmanaged",
+            "skip": "skip install",
+            "skipShort": "skip",
+        }
+        for field, query in fields.items():
+            with self.subTest(field=field, query=query):
+                rows = run_js(
+                    "return buildRows(input.entries, [], input.q, t);",
+                    {"entries": entries, "q": query},
+                )
+                names = [r["name"] for r in rows]
+                if field in ("url", "extra_id", "expected_slug", "pin"):
+                    self.assertIn("plugin:https://github.com/example/sample", names)
+                elif field == "unmanaged":
+                    self.assertEqual(names, ["plugin:https://github.com/example/sample"])
+                else:
+                    self.assertIn("theme:https://github.com/example/omarchy-aurora-theme", names)
+        skip_rows = run_js(
+            "return buildRows(input.entries, [], 'skip install', t);",
+            {"entries": entries},
+        )
+        self.assertEqual(
+            [r["name"] for r in skip_rows],
+            ["theme:https://github.com/example/omarchy-aurora-theme"],
+        )
+        skip_short_rows = run_js(
+            "return buildRows(input.entries, [], 'skip', t);",
+            {"entries": entries},
+        )
+        self.assertEqual(
+            [r["name"] for r in skip_short_rows],
+            ["theme:https://github.com/example/omarchy-aurora-theme"],
+        )
+
+    def test_extra_folder_counts_managed_skip_and_unmanaged(self):
+        entries = [
+            {
+                "name": "plugin:https://github.com/example/one",
+                "display_name": "One",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": True,
+                "desired": "install",
+            },
+            {
+                "name": "plugin:https://github.com/example/two",
+                "display_name": "Two",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": False,
+                "desired": "skip",
+            },
+            {
+                "name": "plugin:unsupported:three",
+                "display_name": "Three",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": True,
+                "unmanaged": True,
+            },
+            {
+                "name": "theme:https://github.com/example/omarchy-aurora-theme",
+                "display_name": "Aurora",
+                "category_path": ["themes"],
+                "app_type": "theme",
+                "installed": True,
+                "desired": "skip",
+            },
+            {
+                "name": "theme:unsupported:forest",
+                "display_name": "Forest",
+                "category_path": ["themes"],
+                "app_type": "theme",
+                "installed": True,
+                "unmanaged": True,
+            },
+            {
+                "name": "steam",
+                "display_name": "Steam",
+                "category_path": ["gaming"],
+                "installed": True,
+            },
+            {
+                "name": "systemd",
+                "display_name": "Systemd",
+                "category_path": ["system", "core"],
+                "installed": True,
+            },
+        ]
+        rows = run_js(
+            "return buildRows(input.entries, [], '', t);",
+            {"entries": entries},
+        )
+        self.assertEqual([r["id"] for r in rows], ["gaming", "plugins", "themes", "system"])
+        by_id = {r["id"]: r for r in rows}
+        self.assertEqual(by_id["plugins"]["count"], 3)
+        self.assertEqual(by_id["plugins"]["managedCount"], 2)
+        self.assertEqual(by_id["plugins"]["installedCount"], 2)
+        self.assertEqual(by_id["themes"]["count"], 2)
+        self.assertEqual(by_id["themes"]["managedCount"], 1)
+        self.assertEqual(by_id["themes"]["installedCount"], 2)
+        self.assertEqual(by_id["plugins"]["labelKey"], "category.plugins")
+        self.assertEqual(by_id["themes"]["labelKey"], "category.themes")
+
+        dedup = entries + [
+            {
+                "name": "plugin:https://github.com/example/one",
+                "display_name": "Duplicate One",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": True,
+                "unmanaged": True,
+            }
+        ]
+        search_rows = run_js(
+            "return buildRows(input.entries, [], 'github.com/example/one', t);",
+            {"entries": dedup},
+        )
+        self.assertEqual(len(search_rows), 1)
+        self.assertEqual(search_rows[0]["name"], "plugin:https://github.com/example/one")
+        self.assertEqual(search_rows[0]["display_name"], "One")
+
+    def test_valid_path_minimum_clamps_to_active_extras_root(self):
+        entries = [
+            {"name": "launcher:my-mail", "category_path": ["launchers", "web"]},
+            {"name": "plugin:https://github.com/example/sample", "category_path": ["plugins"]},
+        ]
+        res = run_js(
+            """
+            return {
+              web: validPath(input.entries, ['launchers', 'web'], ['launchers']),
+              missing: validPath(input.entries, ['launchers', 'missing'], ['launchers']),
+              outside: validPath(input.entries, ['launchers', 'web'], ['plugins']),
+              plugins: validPath(input.entries, ['plugins'], ['plugins']),
+              emptyRoot: validPath(input.entries, ['themes', 'aurora'], ['themes']),
+              emptyEntries: validPath([], ['plugins'], ['plugins']),
+              legacy: validPath(input.entries, ['gaming', 'emulators'])
+            };
+            """,
+            {"entries": entries},
+        )
+        self.assertEqual(res["web"], ["launchers", "web"])
+        self.assertEqual(res["missing"], ["launchers"])
+        self.assertEqual(res["outside"], ["plugins"])
+        self.assertEqual(res["plugins"], ["plugins"])
+        self.assertEqual(res["emptyRoot"], ["themes"])
+        self.assertEqual(res["emptyEntries"], ["plugins"])
+        self.assertEqual(res["legacy"], [])
+
+    def test_extras_subfilter_roots_folder_layout_and_search(self):
+        entries = [
+            {
+                "name": "launcher:my-mail",
+                "display_name": "My Mail",
+                "category_path": ["launchers", "web"],
+                "app_type": "web",
+                "installed": True,
+                "custom": True,
+                "search_aliases": ["inbox"],
+            },
+            {
+                "name": "omarchy-docs",
+                "display_name": "Omarchy Docs",
+                "category_path": ["launchers", "web"],
+                "app_type": "web",
+                "installed": False,
+                "default": True,
+            },
+            {
+                "name": "launcher:Stats",
+                "display_name": "Stats",
+                "category_path": ["launchers", "tui"],
+                "app_type": "tui",
+                "installed": True,
+                "custom": True,
+                "search_aliases": ["monitor"],
+            },
+            {
+                "name": "plugin:https://github.com/example/sample",
+                "display_name": "Sample Plugin",
+                "category_path": ["plugins"],
+                "app_type": "plugin",
+                "installed": True,
+                "desired": "install",
+            },
+            {
+                "name": "theme:https://github.com/example/omarchy-aurora-theme",
+                "display_name": "Aurora",
+                "category_path": ["themes"],
+                "app_type": "theme",
+                "installed": True,
+                "desired": "skip",
+            },
+        ]
+        res = run_js(
+            """
+            const root = buildRows(input.entries, [], '', t);
+            const launchers = buildRows(input.entries, ['launchers'], '', t);
+            const web = buildRows(input.entries, ['launchers', 'web'], '', t);
+            const tui = buildRows(input.entries, ['launchers', 'tui'], '', t);
+            const plugins = buildRows(input.entries, ['plugins'], '', t);
+            const themes = buildRows(input.entries, ['themes'], '', t);
+            const allSearch = buildRows(input.entries, [], 'inbox', t);
+            const launcherSearch = buildRows(input.entries, ['launchers'], 'monitor', t);
+            const pluginSearch = buildRows(input.entries, ['plugins'], '', t);
+            return {
+              root: root.map(r => [r.id, r.labelKey, r.count]),
+              launchers: launchers.map(r => [r.id, r.count]),
+              web: web.map(r => r.name),
+              tui: tui.map(r => r.name),
+              plugins: plugins.map(r => [r.name, !!r.folder]),
+              themes: themes.map(r => [r.name, !!r.folder]),
+              allSearch: allSearch.map(r => r.name),
+              launcherSearch: launcherSearch.map(r => r.name),
+              pluginNames: pluginSearch.map(r => r.name)
+            };
+            """,
+            {"entries": entries},
+        )
+        self.assertEqual(
+            res["root"],
+            [
+                ["launchers", "category.launchers", 3],
+                ["plugins", "category.plugins", 1],
+                ["themes", "category.themes", 1],
+            ],
+        )
+        self.assertEqual(res["launchers"], [["web", 2], ["tui", 1]])
+        self.assertEqual(res["web"], ["launcher:my-mail", "omarchy-docs"])
+        self.assertEqual(res["tui"], ["launcher:Stats"])
+        self.assertEqual(
+            res["plugins"],
+            [["plugin:https://github.com/example/sample", False]],
+        )
+        self.assertEqual(
+            res["themes"],
+            [["theme:https://github.com/example/omarchy-aurora-theme", False]],
+        )
+        self.assertEqual(res["allSearch"], ["launcher:my-mail"])
+        self.assertEqual(res["launcherSearch"], ["launcher:Stats"])
+        self.assertEqual(res["pluginNames"], ["plugin:https://github.com/example/sample"])
+
+    def test_mise_suffix_plain_name_search(self):
+        entries = [
+            {
+                "name": "dev-node",
+                "display_name": "Node.js (mise)",
+                "category_path": ["development"],
+                "app_type": "cli",
+                "installed": True,
+                "search_aliases": ["dev-node", "node.js"],
+            },
+            {
+                "name": "dev-rust",
+                "display_name": "Rust",
+                "category_path": ["development"],
+                "app_type": "cli",
+                "installed": True,
+                "search_aliases": ["dev-rust", "rust"],
+            },
+        ]
+        for query in ("node.js", "node", "mise"):
+            with self.subTest(query=query):
+                rows = run_js(
+                    "return buildRows(input.entries, [], input.q, t);",
+                    {"entries": entries, "q": query},
+                )
+                self.assertEqual([r["name"] for r in rows], ["dev-node"])
+        plain = run_js(
+            "return buildRows(input.entries, [], 'rust', t);",
+            {"entries": entries},
+        )
+        self.assertEqual([r["name"] for r in plain], ["dev-rust"])
+        self.assertEqual(plain[0]["display_name"], "Rust")
+
+    def test_entry_label_strips_extra_prefixes(self):
+        res = run_js(
+            """
+            return {
+              plugin: entryLabel({name: 'plugin:https://github.com/example/sample'}),
+              theme: entryLabel({name: 'theme:https://github.com/example/omarchy-aurora-theme'}),
+              launcher: entryLabel({name: 'launcher:my-mail'}),
+              displayPlugin: entryLabel({name: 'plugin:https://github.com/example/sample', display_name: 'plugin:Sample'}),
+              displayTheme: entryLabel({name: 'theme:https://github.com/example/omarchy-aurora-theme', display_name: 'Aurora'}),
+              unsupported: entryLabel({name: 'plugin:unsupported:folder'})
+            };
+            """,
+            {},
+        )
+        self.assertEqual(res["plugin"], "https://github.com/example/sample")
+        self.assertEqual(res["theme"], "https://github.com/example/omarchy-aurora-theme")
+        self.assertEqual(res["launcher"], "my-mail")
+        self.assertEqual(res["displayPlugin"], "Sample")
+        self.assertEqual(res["displayTheme"], "Aurora")
+        self.assertEqual(res["unsupported"], "unsupported:folder")
 
 
 if __name__ == "__main__":

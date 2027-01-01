@@ -1,5 +1,6 @@
 """Periodic status checks and desktop reminders. The CLI holds the Omasync lock."""
 
+import contextlib
 import json
 import subprocess
 import time
@@ -43,6 +44,8 @@ def dismiss(memo, labels, key):
         title = labels["notification." + previous["kind"]]
     elif key in LOCAL_REMINDERS and previous == 0:
         title = labels["notification." + key + ".title"]
+    elif key == "defaults_notice" and previous:
+        title = labels["notification.default.title"]
     if title:
         try:
             run("omarchy-shell", "notifications", "dismiss", title, timeout=5)
@@ -52,6 +55,81 @@ def dismiss(memo, labels, key):
     return True
 
 
+def open_defaults(names, rows):
+    """Return the named defaults that still differ from the configuration, or that are unreadable."""
+    return {
+        row["name"]: names[row["name"]]
+        for row in rows
+        if row["name"] in names
+        and (
+            row["state"] == "unknown"
+            or (row["state"] in ("changed", "unsaved") and names[row["name"]] == row["current"])
+        )
+    }
+
+
+def replace_default_notice(memo, labels, remaining):
+    """Keep one reminder that names only the defaults still to save. Return False to try again."""
+    if remaining == memo.get("defaults_notice", {}):
+        return True
+    if "defaults_notice" in memo and not dismiss(memo, labels, "defaults_notice"):
+        return False
+    if not remaining:
+        return True
+    body = [
+        labels["notification.default"].replace("%1", labels["default." + k]).replace("%2", v)
+        for k, v in remaining.items()
+    ]
+    body.append(labels["notification.default.action"])
+    if not send(labels["notification.default.title"], " ".join(body)):
+        # Forget these readings so the next check reports them as changed.
+        memo.setdefault("defaults", {}).update(dict.fromkeys(remaining, ""))
+        return False
+    memo["defaults_notice"] = remaining
+    return True
+
+
+def default_notice(enabled, memo, labels):
+    """Remind once when a default changes on this machine and the configuration does not have it."""
+    rows = cfg.default_rows()
+    # The first reading only sets the starting point, where an empty value means none was chosen.
+    seen = memo.setdefault("defaults", {})
+    changed = {
+        row["name"]: row["current"]
+        for row in rows
+        if row["current"] and seen.get(row["name"], row["current"]) != row["current"]
+    }
+    remaining = open_defaults({**memo.get("defaults_notice", {}), **changed}, rows) if enabled else {}
+    if not replace_default_notice(memo, labels, remaining):
+        return
+    for row in rows:
+        if row["current"]:
+            seen[row["name"]] = row["current"]
+        elif row["state"] == "unset":
+            seen.setdefault(row["name"], "")
+
+
+@contextlib.contextmanager
+def expected_defaults():
+    """Treat a default that a reviewed operation changes as seen, such as by installing a terminal."""
+    kinds = cfg.SCHEMA["defaults"]
+    before = {kind: cfg.current_default(kind) for kind in kinds}
+    try:
+        yield
+    finally:
+        try:
+            memo = read_json_under(HOME, TICK, default={})
+            after = {kind: cfg.current_default(kind) for kind in kinds}
+            # Without an earlier reading there is no telling what the operation changed.
+            changed = {k: v for k, v in after.items() if v and before[k] not in (None, v)}
+            if changed and "defaults" in memo:
+                memo["defaults"].update(changed)
+                dump(TICK, memo)
+        except (OSError, ValueError, TypeError, AttributeError):
+            # At worst this leaves an extra reminder. It must not hide the operation's result.
+            pass
+
+
 def clear_resolved(status, *, remote_off=False):
     """Retire resolved reminders immediately after a successful CLI operation."""
     try:
@@ -59,6 +137,11 @@ def clear_resolved(status, *, remote_off=False):
         resolved = [key for key, field in LOCAL_REMINDERS.items() if key in memo and not status[field]]
         if "remote" in memo and (remote_off or not status["behind"]):
             resolved.append("remote")
+        if "defaults_notice" in memo:
+            enabled = cfg.config().get("notifications", {}).get("default_changes", True)
+            remaining = open_defaults(memo["defaults_notice"], cfg.default_rows()) if enabled else {}
+            replace_default_notice(memo, strings(), remaining)
+            dump(TICK, memo)
         if resolved:
             labels = strings()
             for key in resolved:
@@ -130,6 +213,7 @@ def tick(repo):
     settings = config.get("notifications", {})
     labels = strings()
     remote_notice(repo, status, enabled and settings.get("remote_changes", True), memo, labels)
+    default_notice(settings.get("default_changes", True), memo, labels)
     for key, field in LOCAL_REMINDERS.items():
         delay = cfg.seconds(settings.get(key + "_after", "off"))
         if not status[field] or not delay:

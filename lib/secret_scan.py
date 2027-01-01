@@ -132,7 +132,7 @@ SHELL_STARTUP_PATHS = frozenset(
 
 AI_AGENT_DIRS = frozenset({".claude", ".agents", ".codex", ".gemini", ".cursor"})
 AI_AGENT_FILES = frozenset({"CLAUDE.md", "AGENTS.md", "SKILL.md"})
-MCP_CONFIG_RE = re.compile(r"^mcp.*\.json$", re.IGNORECASE)
+MCP_CONFIG_RE = re.compile(r"^mcp.*\.json$", re.IGNORECASE | re.DOTALL)
 SCP_REMOTE_RE = re.compile(
     r"^(?P<user>[A-Za-z0-9._-]+)@(?P<host>[A-Za-z0-9][A-Za-z0-9.-]*):(?P<path>[^\s]+)$"
 )

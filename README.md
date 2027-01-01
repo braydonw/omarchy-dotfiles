@@ -1,4 +1,6 @@
-# Omasync
+<p align="center">
+  <img src="docs/brand/omasync-wordmark.png" width="420" alt="Omasync">
+</p>
 
 [![Latest tag](https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&label=version&style=flat-square&color=607d45)](CHANGELOG.md)
 [![Omarchy 4.6](https://img.shields.io/badge/Omarchy-4.6-475569?style=flat-square)](https://omarchy.org/)
@@ -6,15 +8,15 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/braydonw/omasync/actions/workflows/tests.yml)
 [![License](https://img.shields.io/github/license/braydonw/omasync?style=flat-square&color=64748b)](LICENSE)
 
-Review changes, save Git checkpoints, and manage apps from the Omarchy bar. Share settings across machines while keeping hardware choices local.
+Review changes, save Git checkpoints, and manage apps, launchers, plugins, and themes from the Omarchy bar. Share settings across machines while keeping hardware choices local.
 
 <p align="center">
-  <img src="docs/screenshots/files.png" width="556" alt="Files showing four changed files and one outgoing commit">
+  <img src="docs/screenshots/files.png" width="556" alt="Files showing eight changes on the desktop profile and one outgoing checkpoint">
 </p>
 
 - [Use the keyboard](#panel) to inspect diffs, stage files, and restore a checkpoint.
 - [Manage apps](#apps) by comparing what's installed with what each machine should keep.
-- [Create web and terminal launchers](#custom-launchers) and restore them on another machine.
+- [Manage Extras](#extras) to restore launchers, plugins, and themes on another machine.
 - [Switch profiles](#shared-settings-and-profiles) to customize each machine.
 - [Use the CLI](#cli) to preview changes or export status as JSON.
 
@@ -37,14 +39,14 @@ Choose a bar position, click the Omasync icon, and select **Connect a repository
 <details>
 <summary>Develop from a local checkout</summary>
 
-If you cloned the plugin into `~/Work/omasync`, skip `plugin add` and link that checkout into the user plugins directory:
+If you cloned the plugin into `~/Projects/omasync`, skip `plugin add` and link that checkout into the user plugins directory:
 
 ```sh
-ln -s "$HOME/Work/omasync" "$HOME/.config/omarchy/plugins/braydonw.omasync"
+ln -s "$HOME/Projects/omasync" "$HOME/.config/omarchy/plugins/braydonw.omasync"
 omarchy bar put braydonw.omasync --section right
 ```
 
-Then run the setup wizard above.
+Then run the setup wizard above. To try another Git worktree on your desktop, run `scripts/live preview` inside it. `scripts/live reset` goes back to the main checkout.
 
 </details>
 
@@ -64,20 +66,22 @@ Choose a machine profile and review the setup plan. You can select individual op
 
 Once you've selected a profile, `omasync apply` reviews what remains. If a package installer fails during interactive setup or apply, you can retry, skip it once, ignore it on this machine, or stop. `--yes` and `--json` stop on failure. Use `omasync apps remember NAME forget local` to clear a local override.
 
-If `apps.install` includes `bitwarden-cli` and Arch requires a conflicting Node.js LTS package, Omasync offers Bitwarden's standalone `bw` through mise. It leaves system Node.js and your development tools in place. The local mise setting lives in `~/.config/mise/conf.d/omasync-bitwarden.toml`. Check it with `mise which bw` and update it with `mise up bitwarden`. Existing Arch installations still count as installed. Explicit `apps.packages` and `apps.aur` entries keep their requested source.
+Newer Omarchy installs include the `nodejs` package, while Arch's `bitwarden-cli` can require a Node.js LTS package that conflicts with it. When `apps.install` includes `bitwarden-cli`, Omasync detects the conflict and offers Bitwarden's standalone `bw` through mise, which needs no system Node.js. It leaves system Node.js and your development tools in place. The local mise setting lives in `~/.config/mise/conf.d/omasync-bitwarden.toml`. Check it with `mise which bw` and update it with `mise up bitwarden`. Existing Arch installations still count as installed. Keep `bitwarden-cli` in `apps.install`. Explicit `apps.packages` and `apps.aur` entries keep their requested source, which turns this fallback off.
 
 ## Panel
 
-Click the icon or add a shortcut in `~/.config/hypr/bindings.lua` that runs `omarchy-shell braydonw.omasync toggle`. Hover over an action icon to see its name. Press **Tab** to highlight an action and see the same name at the bottom of the panel. The panel remembers your active tab, filter, folder, search, and open app details for 5 minutes after closing (refreshing in place on reopen) before resetting to **Files → Changed**.
+The five tabs are **Files**, **Apps**, **Extras**, **History**, and **Settings**. Click the icon or add a shortcut in `~/.config/hypr/bindings.lua` that runs `omarchy-shell braydonw.omasync toggle`. Hover over an action icon to see its name. Press **Tab** to highlight an action and see the same name at the bottom of the panel. The panel remembers your active tab, filter, folder, search, and open app details for 5 minutes after closing (refreshing in place on reopen) before resetting to **Files → Changed**.
 
 | Keys | Action |
 | --- | --- |
 | Left / Right | Change tabs, or cycle actions when an action is highlighted |
-| 1 through 4 or Ctrl + Left / Right | Change filters in Files or Apps. In app details, Ctrl + Left / Right changes the scope. |
+| 1–4 in Files or Apps, 1–3 in Extras | Choose a view |
+| Ctrl + Left / Right | Cycle views, or change the scope in Apps and Extras details |
 | Up / Down, Enter | Select and open |
 | Tab / Shift + Tab | Cycle footer actions |
 | Space or Ctrl + click | Select multiple files |
-| `/`, `D`, `R` | Search, show a diff, or refresh |
+| `/` | Search Files, Apps, Extras, or History |
+| `D`, `R` | Show a file diff or refresh |
 | `C` | Open checkpoint review from Changed |
 | `A` | Select or deselect all changes during checkpoint review |
 | `G` | Request an online message in Changed or checkpoint review |
@@ -88,13 +92,13 @@ Click the icon or add a shortcut in `~/.config/hypr/bindings.lua` that runs `oma
 | `?` | Open help for the current tab outside text fields |
 | Escape | Back or close |
 
-<img src="docs/screenshots/help.png" width="556" alt="Apps help with app types and filter definitions">
+<img src="docs/screenshots/help.png" width="556" alt="Files help explaining the four views, Git status codes, and owner-only permissions">
 
-Press `?` in Files or Apps for filter definitions at the top of Help. Files help also explains the bar icons. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app installs open a terminal for review and authentication. The combined sync command is available as `omasync sync` in the CLI.
+Press `?` in Files, Apps, or Extras for filter definitions at the top of Help. Files help also explains file status codes, owner-only permissions, and bar icons. **Refresh** checks local status. **Fetch** checks the remote without changing local files. **Push**, **Pull**, and **Restore checkpoint** preview changes and confirm inline in the panel. Setup, **Review and apply**, switching profiles, launcher creation, and app, plugin, and theme installs and removals open a terminal for review and authentication. The combined sync command is available as `omasync sync` in the CLI.
 
 ### Checkpoints
 
-<img src="docs/screenshots/checkpoint.png" width="556" alt="Reviewing two selected files before creating a checkpoint">
+<img src="docs/screenshots/checkpoint.png" width="556" alt="Checkpoint review with two of eight files selected and an optional commit message">
 
 **Files → Changed** opens by default. Press `C` to review changed files. Omasync uses your explicit selection first. Otherwise it selects staged files, or all changed tracked files if nothing is staged. A search limits automatic selection to matching files. Click a row or press Space to toggle it. Press `A` to select all changes, or clear the selection if all changes are selected. Unselected staged files stay staged. Finish partial staging in Git first.
 
@@ -108,13 +112,13 @@ Generation requires OpenCode v2 at `/usr/bin/opencode` and `bubblewrap`. The loc
 
 Sensitive paths, suspected credentials, binary changes, and large diffs block generation. Filters can miss private information. Review your selection before sending it and see [OpenCode's model privacy terms](https://opencode.ai/docs/console/models/#privacy).
 
-<img src="docs/screenshots/history.png" width="556" alt="History showing incoming, outgoing, and synced checkpoints with dates">
+<img src="docs/screenshots/history.png" width="556" alt="History listing incoming, outgoing, and synced checkpoints with dates and times">
 
-Open a checkpoint in **History** to compare it with the latest commit or restore it on an attached branch. Restoring creates a new commit and keeps the existing history.
+Open a checkpoint in **History** to see the files it changed, then open a file to see its diff. Protected files are listed, but their contents stay hidden. Use **Compare with current** to compare the whole checkpoint with the latest commit. Incoming checkpoints offer **Pull**. Local checkpoints on an attached branch offer **Restore checkpoint**. Restoring creates a new commit and keeps the existing history.
 
 ## CLI
 
-Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview (including a canonical `review_token` that can be passed back with `--expect-review`), and `--yes` only after review. Explicit overrides (`--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`) are required to bypass credential, binary/oversized, or GitHub repository visibility gates. See [SECURITY.md](SECURITY.md) for Omasync's trust boundaries and threat model.
+Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview, and `--yes` only after review. Repository file, checkpoint, restore, and sync previews return a `review_token` for `--expect-review`. Previews for saving or clearing a custom launcher return one too. Other app, setup, plugin, and theme previews do not. Explicit overrides (`--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`) are required to bypass credential, binary/oversized, or GitHub repository visibility gates. See [SECURITY.md](SECURITY.md) for Omasync's trust boundaries and threat model.
 
 ```sh
 omasync status
@@ -130,6 +134,8 @@ omasync models
 omasync settings model opencode/deepseek-v4.1-flash-free
 omasync history
 omasync compare abc1234
+omasync show abc1234
+omasync show abc1234 .config/hypr/bindings.lua
 omasync restore abc1234 .config/nvim/init.lua
 omasync fetch
 omasync sync "Laptop changes"
@@ -143,11 +149,11 @@ Checkpoints are normal commits. The **History** tab marks unpushed local checkpo
 
 ## Shared settings and profiles
 
-<img src="docs/screenshots/settings.png" width="556" alt="Settings for the desktop profile, configuration files, commit message model, and remote checks">
+<img src="docs/screenshots/settings.png" width="556" alt="Settings showing the desktop profile, two default apps that are not saved, and 30-minute remote checks">
 
-Select the profile in the header or open **Settings → Machine profile**. Desktop and Laptop add their respective overrides. Shared only skips the profile layer. Use **Preview changes** in Settings to review the plan before applying it. Under **Maintenance**, you can edit any profile or run setup. The hostname comes from the OS. You can omit `[repository].path` in `local.toml` when using `~/.dotfiles`.
+Select the profile in the header or open **Settings → Machine profile**. Desktop and Laptop add their respective overrides. Shared only skips the profile layer. Use **Preview changes** in Settings to see the plan, which changes nothing by itself, and then **Review and apply** to make the changes. **Settings files** opens the shared settings, any profile, or this machine's local settings in your editor. Run setup again under **Maintenance**. The hostname comes from the OS. You can omit `[repository].path` in `local.toml` when using `~/.dotfiles`.
 
-`~/.config/omasync/config.toml` defines the shared setup. Profiles manage apps, defaults, launchers, plugins, and setup tasks. Layer `profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item and the later action wins. A package removed in one profile can be installed in another. Keep the local file, plugin checkout, credentials, and caches out of Git. The wizard adds repository-local excludes for its integration files.
+`~/.config/omasync/config.toml` defines the shared setup. Profiles manage apps, defaults, launchers, plugins, themes, and setup tasks. Layer `profiles/<profile>.toml` and then `local.toml` on top. Lists merge by item and the later action wins. A package removed in one profile can be installed in another. Keep the local file, plugin checkout, credentials, and caches out of Git. The wizard adds repository-local excludes for its integration files.
 
 ```toml
 version = 1
@@ -162,14 +168,21 @@ remove = ["pinta"]
 packages = [] # Force repository packages
 aur = []      # Force an AUR installation
 
-[webapps]
-install = ["Discord"]
-
 [defaults]
 browser = "firefox"
+editor = "nvim"
+
+[launchers.omarchy]
+install = ["Atlas Notes"] # Replace with a bundled shortcut name
 ```
 
-Manage Hyprland shortcuts directly in `~/.config/hypr/bindings.lua` and track it in your dotfiles repository. Plugin entries in `[plugins].install` and `[plugins].skip` must be HTTPS GitHub URLs with an optional `.git` suffix and optional `@<40-hex-commit>` pin (for example, `https://github.com/example/clock@0123456789abcdef0123456789abcdef01234567`). Layers merge by canonical `owner/repo` identity so case, `.git`, and pin variations replace cleanly and `[plugins].skip` in `local.toml` suppresses a shared plugin on that machine. Both pinned and unpinned plugin installs clone into an isolated private staging directory under `~/.config/omarchy/`, verify the effective origin and exact commit OID, reject symlinks and manifest/ID collisions, run `omarchy plugin validate`, require explicit confirmation (never bypassed by standalone `--yes` without `--trust-plugins`), and publish atomically without replacing existing checkouts. Pinning governs initial installation plus advisory drift reporting (`ahead`, `diverged`, or `unavailable`) in `omasync plan` and `omasync doctor`, because `omarchy plugin update` fast-forwards installed plugins; Omasync never modifies linked development checkouts or dirty plugin directories automatically.
+`[defaults]` accepts `browser`, `editor`, `terminal`, `dictation`, and `agent`. Use the name that `omarchy default browser` or the matching command prints. See [`examples/config.toml`](examples/config.toml) for every section and [`examples/local.toml`](examples/local.toml) for settings that stay on one machine.
+
+When you change one of these defaults in Omarchy, Omasync reminds you once if your settings do not have the new choice. **Settings → Default apps** shows each current default beside the saved one. Select a default that is not saved to save it in the file that already sets it, or in shared settings. In a terminal, `omasync defaults` lists them and `omasync defaults save browser` or `save all` saves them, with an optional scope. Omasync never saves a default by itself. Checkpoint and push the file to share it, then run **Review and apply** on your other machines.
+
+Manage Hyprland shortcuts directly in `~/.config/hypr/bindings.lua` and track it in your dotfiles repository.
+
+See [Plugins and themes](#plugins-and-themes) for GitHub URLs, commit pins, and machine-specific exclusions.
 
 ```sh
 omasync validate
@@ -180,9 +193,15 @@ omasync doctor
 omasync doctor --permissions
 ```
 
-`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, broken symlinks, and pinned plugin drift, and validates the active profile and its task files without changing files or running any tasks. Pass `--permissions` (`omasync doctor --permissions`) to list all tracked owner-only (`0600`) files with no truncation cap.
+`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, broken symlinks, pinned plugin and theme drift, and unmanaged Git-installed plugins and themes, and validates the active profile and its task files without changing files or running any tasks. Pass `--permissions` (`omasync doctor --permissions`) to list all tracked owner-only (`0600`) files with no truncation cap.
 
 To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes made in Omarchy appear in **Files → Changed**. Switching profiles leaves the layout alone. Widgets such as the battery indicator can hide when their hardware is absent. Keep Superwhisper preferences local because they include microphone choices and device counts.
+
+### Fresh setup
+
+Set `remove_preinstalls = true` under `[setup]` to offer cleanup when `local.toml` is absent at the start of setup. Preview eligibility and warnings with `omasync setup --dry-run`. **Cleanup can delete custom web and TUI shortcuts, icons, and packages.** Review the interactive prompt before approving `omarchy remove preinstalls`.
+
+Omasync skips cleanup if the helper is unavailable or `~/.local/state/omarchy/preinstalls-removed` already exists. After cleanup, setup checks the marker and recalculates the install plan. Routine apply, profile changes, and sync never run cleanup.
 
 ### Private setup tasks
 
@@ -201,35 +220,65 @@ Review and trust executable task files before running them. Scripts run as your 
 
 ## Apps
 
-<img src="docs/screenshots/apps.png" width="556" alt="Custom apps organized into category folders with item and managed preference counts">
+<img src="docs/screenshots/apps.png" width="556" alt="Apps in the Custom view with category folders, saved preference counts, and totals">
 
-Apps organizes software into category folders matching Omarchy's Install menu—**Desktop**, **Web Apps** (**Built-In** and **Custom**), **Browsers**, **Services**, **Editors**, **Terminals**, **AI** (**Desktop** and **CLI**), **Dictation**, **Development**, **CLI**, **TUI**, **Gaming**, **System** (**Core**, **Fonts**, **Libraries**, and **Launchers**), and **Other**. Press `Enter` to open a folder and `Backspace` or `Esc` to step back up. Folder rows show the item count along with a pin count when items inside have saved preferences. Press `/` to search flat across every category by friendly name, package name, alias, category, type, source, or `managed` / `custom`.
+The Apps tab groups applications and packages by category. **System** holds **Core**, **Appearance**, and **Libraries**; **Appearance** collects fonts, cursors, icon packs, GTK themes, and theme media installed as packages, while Git-installed themes stay under Extras. Terminal programs stay here, while their shortcuts appear in [Extras](#extras). Press Enter to open a folder and Backspace or Escape to go up. Each folder shows its total and a pin count for saved preferences. Press `/` to search the current view across folders by name, package, alias, category, type, source, or `managed` / `custom`. Rows currently provided by mise end in `(mise)`; package names, saved preferences, and search by the plain name stay unchanged. Names come from Omarchy's menu first, then the app's own desktop file, so renames and new apps need no plugin update. Command-line tools, TUI programs, development tools, and **System** packages without a menu name show the package name. When two apps share a name, the one from Arch's repositories ends in `(pacman)`. Search and details always include the package name.
 
-The pin marks a saved **Keep installed** (`Keep`) or **Keep removed** (`Remove`) preference, **AUR** identifies AUR packages, and a yellow warning icon on the left of the indicator cluster marks an item that drifts from its saved preference or launcher definition. The far-right column shows the current machine status: a checkmark when installed, an install button when an absent app can be installed directly, or a dash when it must be handled manually. Opening an app shows an aligned metadata table (`Status:`, `Category:`, `Type:`, `Package:`/`Launcher:`, `Source:`, `Saved:`), any drift warning or install command, and the **Applies to:** scope selector directly above the action buttons (defaulting to the owning scope and noting when clearing an override reveals an inherited preference). Omasync reads Omarchy's shipped menu metadata, package manifests, and launcher headers as plain data without executing menu scripts or launchers. The CLI keeps the `launcher:` prefix for commands.
+| Apps view | CLI | Contents |
+| --- | --- | --- |
+| 1 Custom | `omasync list apps user` | Extra installed packages and saved app preferences, including absent apps and managed defaults |
+| 2 Defaults | `omasync list apps defaults` | Packages every Omarchy install includes for this hardware |
+| 3 Available | `omasync list apps catalog` | Optional apps from Omarchy's Install menu, installed or not |
+| 4 All | `omasync list apps all` | All three views combined |
 
-The default **Custom** filter corresponds to `omasync apps user` and includes installed extras, custom launchers, and every app with a saved **Keep installed** or **Keep removed** preference (including absent apps and managed Omarchy defaults). **Omarchy**, **Available**, and **All** use `defaults`, `catalog`, and `all`.
+The Arch logo marks AUR packages based on local evidence from yay, paru, recorded installs, or `apps.aur`. A checkmark means installed, a download button offers installation, and a dash means manual installation. A warning triangle flags a mismatch or an unmanaged item. Detection for multi-package installers and development environments is approximate. Inventory stays local.
 
-`omasync apps defaults` reads `omarchy pkg defaults` for this hardware plus the current region's launcher list. `catalog` combines Omarchy's dedicated installer routes with curated packages from Omarchy's Install menu (`omarchy-menu.jsonc`). `user` covers extra explicitly installed packages, custom launchers, and all managed preferences. `all` combines them. Each row includes `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `installer_kind`, and `installer_packages` in `--json` output while keeping `version = 1` configuration files unchanged. Detection for multi-package installers and development environments is approximate. Packages receive an **AUR** badge using local evidence from `yay` (`.SRCINFO` or `completion.cache`), `paru`, recorded Omasync installs, or explicit `apps.aur` entries, and keep the badge even when uninstalled. No package inventory is sent online.
+A pin means **Keep installed** and a crossed-out pin means **Keep removed**. Hover over a preference to see its scope. In details, **Applies to** selects the scope to edit. The saved action becomes **Clear preference** in the same position, with the same icon in a warning color. Check the inheritance note before clearing an override. Hover over the scope or profile header for the filename, or over a Settings entry for the full path.
+
+For scripts, `omasync apps` still includes launchers, plugins, and themes, including unmanageable native shortcuts created by other apps or Steam. The Apps and Extras lists show only stock shortcuts and web or TUI shortcuts, so those native entries stay out of both lists. JSON rows include `display_name`, `category_path`, `search_aliases`, `preference_scope`, `preference_scopes`, `preference_actions`, `installer_kind`, and `installer_packages`. Launcher rows also include `launch_target` and, for TUI and System shortcuts, `launch_found`.
 
 ```sh
 omasync apps unmanaged
 omasync apps install firefox --dry-run
 omasync apps remember firefox install desktop
-omasync apps remember 'launcher:Google Maps' remove shared
 omasync apps remember firefox forget desktop
 ```
 
-**Install** and **Uninstall** act on this machine now. **Applies to** selects where to save a preference for the next setup or apply. The resolver uses curated installers first, then repository packages, and falls back to an interactive AUR build only when `pacman -Si` cleanly reports a package as not found with healthy sync databases (refusing ambiguous fallback on database or pacman errors). During interactive terminal AUR installs, Omasync performs an optional offline-safe RPC preflight check to warn if a package is absent from the AUR before running `yay`. Check what installers do: Omarchy's terminal installer also switches the default. Removals use pacman's transaction prompt. Stock launchers can be restored individually.
+`omasync apps remember` accepts the same names as `omasync apps install` and saves the real package name, so `nvim` is saved as `neovim`. The name shown in the panel comes first, then a package with exactly the name you typed, and then a shortcut or looser search match. Use `launcher:NAME` to choose a shortcut. Omasync refuses a name that matches more than one item, that several packages provide, or that it cannot find. To save an AUR package that is not installed, run `omasync apps remember NAME aur`. `omasync apps unmanaged` lists installed packages and the web and TUI launchers that Omasync can manage but no settings file covers.
+
+**Install** and **Uninstall** act on this machine now. **Applies to** selects where to save a preference for the next setup or apply. The resolver uses curated installers first, then repository packages, and falls back to an interactive AUR build only when `pacman -Si` cleanly reports a package as not found with healthy sync databases (refusing ambiguous fallback on database or pacman errors). During interactive terminal AUR installs, Omasync performs an optional offline-safe RPC preflight check to warn if a package is absent from the AUR before running `yay`. Check what installers do: Omarchy's terminal installer also switches the default. Removals use pacman's transaction prompt.
+
+## Extras
+
+<img src="docs/screenshots/extras.png" width="556" alt="Extras showing Launchers folders for Web, TUI, and System with counts and saved preferences">
+
+Choose **1 Launchers**, **2 Plugins**, or **3 Themes**. The Launchers view starts with **Web**, **TUI**, and **System** folders. Plugins and Themes each show a flat list. Press `/` to search the active view. Apps and Extras remember their folders and cursor positions separately.
+
+Use `omasync list extras launchers|plugins|themes|all` in scripts. Only the CLI offers `all` for Extras. Native shortcuts created by other apps or Steam are omitted from both Apps and Extras lists and remain visible to `omasync apps`.
+
+### Stock launchers
+
+The Omarchy logo identifies bundled shortcuts. Use **Install** to restore a regional shortcut once or **Keep installed** to save its name in `[launchers.omarchy].install`. Use desktop filenames without `.desktop` for `install`, `remove`, and `ignore`. System shortcuts show the desktop file's name, agent shortcuts show friendly names, and all remain searchable by filename.
+
+Launcher details show **Opens** with the web address, or the program name for TUI and System shortcuts, plus **Command found** for TUI and System shortcuts. **Opens** omits URL credentials, query strings, fragments, and command arguments. It is left out when the target is unclear. The adoption form shows an unmanaged shortcut's full target so you can review it before saving. Removing a TUI or System shortcut does not uninstall the app.
+
+Preferences merge by stock name across layers, and custom definitions cannot reuse stock names.
 
 ### Custom launchers
 
-In **Apps**, select **Create launcher** to open the terminal wizard. For an existing launcher, open **Custom**, search for `custom`, and select **Keep installed**. Review the target and choose a scope. The panel offers to stage a captured PNG. Track the configuration file too if it's new.
+Create a shortcut through Omarchy's **Install → Web App** or **Install → TUI**, or use **Create launcher** in Omasync. To adopt an unmanaged shortcut, open it under **Extras → Launchers**, review its target, choose a scope and icon, and select **Keep installed**.
+
+- **Existing** captures the installed image when available. Review captured PNGs before staging them, and track the configuration file if it is new.
+- **Themed** searches user and built-in templates and identifies the active icon set. Click a selected suggestion again to restore your filter. **N/A** means the preview is unavailable.
+- **Default** omits the icon field and uses the standard web or terminal icon.
+
+Saving an icon choice also updates a recognized installed shortcut immediately, including its PNG, when the chosen scope is the one in effect on this machine. To change a saved launcher's icon, open it, select **Change icon**, choose **Existing**, **Themed**, or **Default**, and save it to the selected scope. Preview either change in the CLI with `omasync apps remember 'launcher:Docs' install shared --icon theme --icon-name docs --dry-run`. Omit `--dry-run` to save, or replace the icon options with `--icon existing` or `--icon default`.
 
 To give a custom launcher an icon that automatically matches Omarchy's active theme (like built-in Papercraft or Arcade icons), save an SVG template using Omarchy's palette placeholders (`{{ icon_main }}`, `{{ icon_main_end }}`, `{{ icon_mark }}`, `{{ icon_shadow }}`) to `~/.config/omarchy/icons/<set>/<slug>.svg.tpl` (check your active set with `omarchy-icons-current`), run `omarchy-theme-set-icons`, reference the theme icon name without `.png` (`icon = "<slug>"`) in `[[launchers.web]]` or `[[launchers.tui]]`, and track the `.svg.tpl` file in your dotfiles. On fresh setups and applies, `omasync setup` and `omasync apply` automatically run `omarchy-theme-set-icons` whenever custom `.svg` or `.svg.tpl` files exist under `~/.config/omarchy/icons/`.
 
 ```sh
 omasync apps create
-omasync apps create web Docs https://docs.python.org/ web-browser shared
+omasync apps create web Docs https://docs.example.org/ web-browser shared
 omasync apps create tui Monitor btop utilities-terminal shared float
 omasync apps remember 'launcher:Docs' remove laptop
 omasync apps remember 'launcher:Docs' forget laptop
@@ -241,7 +290,7 @@ An equivalent shared configuration looks like this:
 ```toml
 [[launchers.web]]
 name = "Docs"
-url = "https://docs.python.org/"
+url = "https://docs.example.org/"
 icon = "web-browser"
 
 [[launchers.tui]]
@@ -253,11 +302,46 @@ icon = "utilities-terminal"
 
 Use a theme icon name or a PNG file in `~/.config/omasync/icons/`. During creation you can supply a local PNG path. Leave the web icon blank to have Omasync try common favicon paths on the HTTPS origin, with a browser icon as fallback. This lookup only happens during creation, after confirmation or with `--yes`. Local preferences store PNGs in `~/.local/state/omasync/icons/`. Review URLs for private paths, tokens, or account details before sharing.
 
-Definitions match by name. A profile or local definition replaces the whole entry. **Keep removed** saves `state = "remove"` and **Clear preference** clears the entry from the chosen scope. Preview and apply changes to recreate missing launchers, repair changed targets or icons, or remove shortcuts. Removing a shortcut leaves its icon and the underlying app in place.
+Definitions match by name. A profile or local definition replaces the whole entry. **Keep removed** saves `state = "remove"` and **Clear preference** clears the entry from the chosen scope. Preview and apply changes to recreate missing launchers, repair changed targets or icons, or remove shortcuts. Uninstalling a custom shortcut also deletes its installed icon when that shortcut names it and no other shortcut uses it, and leaves the underlying app in place. Omasync never replaces an installed icon that another launcher uses. If it cannot check every launcher, it keeps the icon and refuses the replacement. If Omarchy later ships a launcher with the same name as a saved custom one, clear the custom entry with `omasync apps remember launcher:NAME forget SCOPE`. Clearing a preference or changing its icon deletes the saved PNG when no other scope uses it, along with the icons folder if that leaves it empty. Omasync backs up both files first, and previews list them.
 
-Keep `[sync]` and `[notifications]` together above the custom launchers. Omasync appends new and updated web and terminal launcher entries to the end of the file.
+Omasync adds missing sections in this order: `[sync]`, `[notifications]`, `[apps]`, `[setup]`, `[defaults]`, `[plugins]`, `[themes]`, `[launchers.omarchy]`, `[[launchers.web]]`, and `[[launchers.tui]]`. It edits existing sections and launchers in place, never reorders them, and keeps sorted launcher lists sorted, so you can arrange the file however you like.
 
 Omasync uses Omarchy's native installers to generate `.desktop` files. It supports simple HTTPS web apps and single executable names for terminal apps with `tile` or `float` windows. Install the terminal program separately. Launchers with extra actions, shell commands, or custom arguments require manual review. Omasync won't overwrite an unrecognized launcher.
+
+### Plugins and themes
+
+Use **Keep installed** to request installation during setup or apply. **Skip install** suppresses installation in the selected scope and leaves an existing checkout in place. **Clear preference** removes that scope's choice. **Install** and **Uninstall** act immediately. Uninstalling leaves the saved preference intact, so a later apply may reinstall the item.
+
+Both `[plugins]` and `[themes]` accept `install` and `skip` lists of HTTPS GitHub URLs with an optional `.git` suffix and optional `@<40-hex-commit>` pin. Layers match by owner and repository regardless of case, suffix, or pin. For example, put a shared theme's URL under `[themes].skip` in `local.toml` to omit it on one machine.
+
+```toml
+[plugins]
+install = ["https://github.com/example/studio-clock"]
+
+[themes]
+install = ["https://github.com/example/omarchy-harbor-theme@0123456789abcdef0123456789abcdef01234567"]
+```
+
+Run `omasync themes [list|all|unmanaged]` or `omasync plugins [list|all|unmanaged]` to inspect the inventory. These independent previews use the example configuration above. Removal requires an installed checkout. For plugins, replace `themes` with `plugins` and supply the plugin URL or ID.
+
+```sh
+omasync themes adopt shared --dry-run
+omasync themes keep https://github.com/example/omarchy-harbor-theme shared --dry-run
+omasync themes skip harbor local --dry-run
+omasync themes forget harbor local --dry-run
+omasync themes install harbor --dry-run
+omasync themes remove harbor --dry-run
+```
+
+Use a URL, installed plugin ID, installed theme folder, or configured theme slug as the target. For duplicate origins, inventory names include a `#<folder>` suffix. Use the installed ID or folder to disambiguate. Interactive `adopt` lets you choose per item. An explicit scope with `--yes` saves all supported candidates as **Keep installed**. Choosing **Skip** during interactive adoption writes a local exclusion.
+
+The panel labels linked checkouts, active themes, and unsupported remotes. Details show the expected folder and any pin drift. `omasync plan` and `omasync doctor` report unmanaged Git installs and pin drift (`ahead`, `diverged`, or `unavailable`) without revealing raw unsupported origins.
+
+Omasync verifies staged checkouts before installation and never replaces existing folders. **Plugins run unsandboxed.** Review their code before confirming. Noninteractive plugin installs require both `--yes` and `--trust-plugins`, including through setup, apply, profile use, and `apps install plugin:...`. See [security checks](SECURITY.md#plugins-and-themes) for removal safeguards.
+
+The combined CLI also accepts `omasync apps install|remove plugin:TARGET` and `theme:TARGET`. With `omasync apps remember`, these targets accept `install`, `skip`, or `forget`. Changing between install and skip preserves an existing pin in the same scope unless you supply another pin.
+
+Theme installs leave the active theme unchanged. Omasync strips the `omarchy-` prefix and `-theme` suffix and lowercases the repository name. The example above installs into `~/.config/omarchy/themes/harbor`. Check the plan for folder collisions and bundled theme warnings. Unpinned themes track their default branch with fast-forward pulls. Pinned themes use a detached commit. Track ordinary non-Git theme directories as dotfiles.
 
 ## Updates and privacy
 
@@ -265,13 +349,13 @@ The optional user timer checks local changes every two minutes and fetches `orig
 
 **Settings → Check remote for updates** and `omasync settings checks 30m` edit `[sync].check_interval` in shared `~/.config/omasync/config.toml`. Choose `off`, `30m` (default), `1h`, or `4h`. The minimum interval is 15 minutes. If checks or local reminders are enabled and `omasync.timer` or `omasync.service` is inactive, missing, or failed, **Files → Changed** displays a clickable warning banner to enable the timer (`omasync timer enable`), run `omasync setup`, or inspect status in a terminal. Checkpoint and push the file to share the change. After a pull, the next timer tick reads it without Apply or a restart. A profile or local value overrides the shared choice. In `omasync settings --json`, `checks` is the effective interval and `sharedChecks` is the shared choice.
 
-With checks off, manual Fetch, Pull, and Push still contact the remote. To keep fetching without remote alerts, set `remote_changes = false` under `[notifications]`.
+With checks off, manual Fetch, Pull, and Push still contact the remote. To keep fetching without remote alerts, set `remote_changes = false` under `[notifications]`. Set `default_changes = false` there to turn off reminders about changed default apps.
 
-Setup copies the [example](examples/config.toml) only when the shared config is missing after checkout. The example sets `uncommitted_after = "24h"` and `unpushed_after = "4h"` under `[notifications]`. Setup preserves an existing file, including omitted keys. Edit **Settings → Shared settings** to change either delay using minutes (`30m`), hours (`4h`), days (`1d`), or `"off"`. A delay missing from all layers disables that reminder.
+Setup copies the [example](examples/config.toml) only when the shared config is missing after checkout. The example sets `uncommitted_after = "24h"` and `unpushed_after = "4h"` under `[notifications]`. Setup preserves an existing file, including omitted keys. Edit **Settings → Settings files → Shared settings** to change either delay using minutes (`30m`), hours (`4h`), days (`1d`), or `"off"`. A delay missing from all layers disables that reminder.
 
 Local reminders work with remote checks off. Each delay starts when the two-minute timer first observes the pending changes or outgoing commits on that machine. The timer resets the delay when it observes that condition has cleared.
 
-Click any alert to open Omasync. All alerts stay until clicked, dismissed, replaced, or cleared. Dismissing a remote alert silences the same pending update. A new remote tip, a change in commit counts, or a different pull state can replace it. A successful pull clears the alert. The timer only uses commit counts and fixed messages, keeping paths and commit text out of notifications.
+Click any alert to open Omasync. All alerts stay until clicked, dismissed, replaced, or cleared. Dismissing a remote alert silences the same pending update. A new remote tip, a change in commit counts, or a different pull state can replace it. A successful pull clears the alert. Notifications contain commit counts, fixed messages, and the names of changed default apps, and keep paths and commit text out.
 
 | Alert | When it appears |
 | --- | --- |
@@ -282,6 +366,7 @@ Click any alert to open Omasync. All alerts stay until clicked, dismissed, repla
 | Omasync pull blocked | The upstream is nonstandard or incoming paths fail safety checks. |
 | Omasync has uncommitted changes | Tracked changes remain for the configured delay. |
 | Omasync has unpushed commits | Local commits remain ahead for the configured delay. |
+| Omarchy default changed | A default app changed on this machine and the settings do not have it. |
 
 Each local reminder appears once while its condition remains true. A checkpoint that leaves no tracked changes clears the first reminder. A push that leaves no outgoing commits clears the second. The next timer tick picks up work resolved outside Omasync or a reminder disabled in the configuration.
 
@@ -289,21 +374,11 @@ Divergence alone does not establish a merge conflict. Pull checks again before m
 
 `omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and reload the shell plugins.
 
-### Migrating from Dotfiles (`v0.9.x` and earlier)
-
-Because the plugin ID changed from `dotfiles` to `braydonw.omasync`, `omarchy plugin update` cannot migrate an older `dotfiles` installation in place. On each existing machine:
-
-1. Disable the old timer (`systemctl --user disable --now dotfiles.timer`) and remove old symlinks (`~/.config/omarchy/plugins/dotfiles`, `~/.local/bin/dotfiles`, `~/.agents/skills/dotfiles`, and `~/.config/systemd/user/dotfiles.{service,timer}`).
-2. Preserve machine-local files before pulling or running `omasync setup`: move `~/.config/dotfiles/local.toml` to `~/.config/omasync/local.toml` (`chmod 600`), move `~/.local/state/dotfiles` to `~/.local/state/omasync` (`chmod 700`), and rename `~/.config/mise/conf.d/dotfiles-bitwarden.toml` to `omasync-bitwarden.toml` if present.
-3. On your primary machine, move tracked files from `~/.config/dotfiles/` to `~/.config/omasync/`, update `~/.gitignore` and `~/.dotfiles/info/exclude`, and checkpoint the rename. On secondary machines (such as a laptop), pull `~/.dotfiles` after moving `local.toml` and `~/.local/state/dotfiles` so your local profile and task receipts stay intact and `omasync setup` does not create conflicting example files before the pull.
-4. Install the new plugin (`omarchy plugin add https://github.com/braydonw/omasync.git --enable`, or link your checkout to `~/.config/omarchy/plugins/braydonw.omasync`), update `~/.config/omarchy/shell.json` (`"dotfiles"` → `"braydonw.omasync"`), `~/.config/hypr/bindings.lua` (`panel = "braydonw.omasync"`), `~/.bashrc` (`plugins/braydonw.omasync/shell.bash`), and any custom scripts reading `dotfiles/local.toml` or `.local/state/dotfiles`.
-5. Run `omasync setup` to refresh integration links and enable `omasync.timer`, restart the shell (`omarchy restart shell`), reload Hyprland (`hyprctl reload`), and verify with `omasync validate`, `omasync doctor`, and `omasync plan`.
-
 Before uninstalling, disable `omasync.timer` with `systemctl --user disable --now omasync.timer`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 
-The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches from `dev`. `main` holds releases only. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v

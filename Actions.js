@@ -1,5 +1,12 @@
 .pragma library
 
+function preferenceIcon(state) {
+  if (state === "install") return "\u{F0403}"
+  if (state === "remove") return "\u{F0404}"
+  if (state === "skip") return "\u{F04AD}"
+  return ""
+}
+
 function icons(rtl) {
   return {
   check:"\u{F0957}", pull:"\u{F01DA}", push:"\u{F0552}", publish:"\u{F0552}",
@@ -11,7 +18,7 @@ function icons(rtl) {
   add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
   "ignore-folder":"\u{F06D1}", "unignore-folder":"\u{F06D0}",
   create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
-  keep:"\u{F0931}", exclude:"\u{F073A}", forget:"\u{F0930}",
+  keep:preferenceIcon("install"), save:preferenceIcon("install"), changeIcon:"\u{F11E3}", exclude:preferenceIcon("remove"), skip:preferenceIcon("skip"), forget:"\u{F073A}",
   plan:"\u{F06D0}", apply:"\u{F08A8}",
   use:"\u{F04CB}", setup:"\u{F14DF}", cancel:"\u{F0156}", confirm:"\u{F012C}"
   }

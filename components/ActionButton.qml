@@ -7,6 +7,7 @@ Rectangle {
   id: chip
   property string label
   property string icon: ""
+  property color iconColor: "transparent"
   property string tip: ""
   property string shortcut: ""
   property bool chosen: false
@@ -33,9 +34,9 @@ Rectangle {
     Label {
       id: caption
       text: chip.icon || chip.label
-      font.pixelSize: chip.icon ? Style.font.icon : Style.font.body
+      font.pixelSize: chip.icon ? (chip.icon === "\u{F04AD}" ? Math.round(Style.font.icon * 1.35) : Style.font.icon) : Style.font.body
       font.bold: chipText.parent.chosen
-      color: chipText.parent.chosen ? Commons.Color.accent : Commons.Color.popups.text
+      color: chip.iconColor.a > 0 ? chip.iconColor : (chipText.parent.chosen ? Commons.Color.accent : Commons.Color.popups.text)
     }
   }
   MouseArea {

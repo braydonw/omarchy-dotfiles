@@ -314,7 +314,7 @@ def checkout(repo, confirm):
     target_oid = repo.head_oid()
     if not target_oid:
         return
-    tree = zlist(repo.git("ls-tree", "-rz", target_oid, no_replace=True))
+    tree = zlist(repo.git_names("ls-tree", "-rz", target_oid, no_replace=True))
     require(len(tree) <= 10000, "Review this repository manually (over 10,000 entries).")
     files = []
     risk_entries = []
@@ -411,6 +411,91 @@ def checkout(repo, confirm):
         repo.replace_real_index_if_unchanged(priv_index, expected_sha256=orig_index_sha)
 
 
+PREINSTALL_MARKER = HOME / ".local/state/omarchy/preinstalls-removed"
+PREINSTALL_PACKAGES = (
+    "aether",
+    "cliamp",
+    "libreoffice-fresh",
+    "pinta",
+    "obsidian",
+    "omacut",
+    "monologue",
+    "omacalc",
+    "omawrite",
+    "hype",
+    "signed",
+    "fantasi",
+    "flowtunes",
+)
+
+
+def _preinstalls_available():
+    return bool(shutil.which("omarchy") and shutil.which("omarchy-remove-preinstalls"))
+
+
+def remove_preinstalls_preview(which=None, *, fresh=None):
+    conf = cfg.config(which)
+    requested = bool(conf.get("setup", {}).get("remove_preinstalls", False))
+    marker_exists = PREINSTALL_MARKER.exists()
+    if fresh is None:
+        fresh = not LOCAL.exists()
+    available = _preinstalls_available()
+    if not requested:
+        status = "disabled"
+    elif marker_exists:
+        status = "already-removed"
+    elif not fresh:
+        status = "not-first-setup"
+    elif not available:
+        status = "unavailable"
+    else:
+        status = "ready"
+    packages = ", ".join(PREINSTALL_PACKAGES)
+    return {
+        "action": "remove-preinstalls",
+        "status": status,
+        "requested": requested,
+        "marker": str(PREINSTALL_MARKER),
+        "marker_exists": marker_exists,
+        "available": available,
+        "would_run": status == "ready",
+        "command": ["omarchy", "remove", "preinstalls"],
+        "packages": list(PREINSTALL_PACKAGES),
+        "warnings": [
+            "Removes matching web shortcuts, including custom web apps, and their icons.",
+            "Removes matching terminal shortcuts, including custom TUIs, and their icons. Some stock shortcuts and hotkeys change.",
+            f"Omarchy may remove these packages (the list varies by release): {packages}.",
+        ],
+    }
+
+
+def maybe_remove_preinstalls(which=None, *, fresh=None):
+    preview = remove_preinstalls_preview(which, fresh=fresh)
+    if not preview["would_run"]:
+        if preview["requested"] and preview["status"] == "unavailable":
+            print("Skipping preinstall removal: omarchy remove preinstalls is unavailable.")
+        return preview
+    print("Review Omarchy preinstall removal before installing saved preferences:")
+    for warning in preview["warnings"]:
+        print("  - " + clean(warning))
+    print("  - Writes Omarchy's local preinstalls-removed marker so cleanup is not repeated.")
+    prompt = (
+        "Remove Omarchy preinstalls now? This can delete custom web apps, "
+        "custom TUIs, their icons, and packages including " + ", ".join(PREINSTALL_PACKAGES) + "."
+    )
+    if not yes(clean(prompt)):
+        print("Skipped Omarchy preinstall removal.")
+        return {**preview, "status": "declined"}
+    run("omarchy", "remove", "preinstalls", interactive=True)
+    require(
+        PREINSTALL_MARKER.exists(),
+        "Preinstall removal was canceled or did not complete; no installs were started. "
+        "Review ~/.local/state/omarchy/preinstalls-removed before retrying setup.",
+    )
+    print("Preinstalls removed. Recalculating the remaining plan before installs.")
+    return {**preview, "status": "removed", "marker_exists": True, "would_run": False}
+
+
 def wizard(confirm, choose, recover=None, *, trust_plugins=False):
     repo = Repo()
     if not repo.exists():
@@ -458,6 +543,8 @@ def wizard(confirm, choose, recover=None, *, trust_plugins=False):
     repo.prepare()
     commit_identity(repo)
     for src in (ROOT / "examples").glob("*.toml"):
+        if src.name == "local.toml":
+            continue  # Reference only. A missing local.toml marks a first setup.
         target = SHARED if src.name == "config.toml" else CONFIG / "profiles" / src.name
         if not target.exists():
             atomic(target, read(src))
@@ -466,6 +553,7 @@ def wizard(confirm, choose, recover=None, *, trust_plugins=False):
     which = choice(
         "Machine profile", sorted(cfg.profiles(), key=lambda p: p != ("laptop" if laptop else "desktop"))
     )
+    fresh_setup = not LOCAL.exists()
     if not LOCAL.exists():
         atomic(LOCAL, "version = 1\n")
     if repo.path != HOME / ".dotfiles":
@@ -485,15 +573,7 @@ def wizard(confirm, choose, recover=None, *, trust_plugins=False):
             atomic(rc, read(rc).rstrip() + "\n\n" + line + "\n")
     if not (CONFIG / "omarchy-baseline.json").exists():
         cfg.audit(True)
-    if (
-        not (HOME / ".local/state/omarchy/preinstalls-removed").exists()
-        and shutil.which("omarchy")
-        and shutil.which("omarchy-remove-preinstalls")
-        and yes(
-            "Remove Omarchy preinstalls (web apps, TUIs, and optional apps) before applying your saved preferences?"
-        )
-    ):
-        run("omarchy", "remove", "preinstalls", interactive=True)
+    maybe_remove_preinstalls(which, fresh=fresh_setup)
     print(
         "Track config.toml and profiles through Files > Untracked. Review sensitive paths before syncing."
     )

@@ -2,20 +2,31 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ['v*']
+  # edited covers a new title or base branch.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
+
+# A new push to a pull request replaces its older run.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -24,13 +35,38 @@ jobs:
         run: python -m pip install --quiet ruff==0.17.8
       - name: Run ruff
         run: |
-          ruff check lib tests bin/omasync
-          ruff format --check --line-length 105 lib tests bin/omasync
+          ruff check lib tests scripts bin/omasync
+          ruff format --check --line-length 105 lib tests scripts bin/omasync
       - name: Check whitespace and conflict markers
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Check pull request version and title
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        # Reads the current title, so a rerun sees an edited one.
+        run: |
+          title=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          git show HEAD^1:manifest.json > "$RUNNER_TEMP/base.json"
+          git fetch --quiet --depth=1 origin refs/heads/main
+          git show FETCH_HEAD:manifest.json > "$RUNNER_TEMP/main.json"
+          git show FETCH_HEAD:CHANGELOG.md > "$RUNNER_TEMP/main.md"
+          python scripts/check_release.py pr --title="$title" --base="$BASE" \
+            --base-manifest "$RUNNER_TEMP/base.json" --main-manifest "$RUNNER_TEMP/main.json" \
+            --main-changelog "$RUNNER_TEMP/main.md"
+      - name: Check that merges left released notes alone
+        if: github.ref == 'refs/heads/dev'
+        run: |
+          git fetch --quiet --depth=1 origin refs/heads/main
+          git show FETCH_HEAD:CHANGELOG.md > "$RUNNER_TEMP/main.md"
+          python scripts/check_release.py dev --main-changelog "$RUNNER_TEMP/main.md"
+      - name: Check release commit message
+        if: github.ref == 'refs/heads/main'
+        run: python scripts/check_release.py commit --title="$(git log -1 --format=%s)"
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ['3.11', '3.14']
@@ -63,4 +99,7 @@ jobs:
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -B -m unittest discover -s tests -v
+        # Each file runs in its own process. xargs fails if any of them does.
+        run: |
+          find tests -name 'test_*.py' -printf '%f\n' | sort |
+            xargs -P 4 -I '{}' python -B -m unittest discover -s tests -p '{}'

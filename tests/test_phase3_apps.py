@@ -118,6 +118,52 @@ class Phase3AppsTests(unittest.TestCase):
         self.assertIn("corrupt", findings[0])
         self.assertIn("omarchy-update", findings[0])
 
+    def test_lookup_prefers_exact_names_and_refuses_ties(self):
+        def row(name, display, *aliases):
+            return {"name": name, "display_name": display, "search_aliases": [*aliases, name]}
+
+        rows = [
+            row("dev-ruby", "Ruby on Rails", "ruby"),
+            row("ruby", "Ruby"),
+            row("ai-herdr-desktop", "Herdr Desktop", "herdr"),
+            row("herdr", "Herdr"),
+            row("launcher:agent", "Claude Code", "gpu-lib32"),
+            row("claude-code", "Claude Code", "agent-x"),
+            row("go", "Go (pacman)"),
+            row("dev-go", "Go"),
+            row("rust", "Rust (pacman)"),
+            row("dev-rust", "Rust (mise)"),
+            row("claude-desktop", "Claude Desktop", "agent-x"),
+        ]
+        helper = {"key": "gpu-lib32", "route": ["gaming", "gpu-lib32"], "helper": True}
+        with patch.object(apps, "enriched_catalog", return_value={"gpu-lib32": helper}):
+            for key, expected in {
+                "Ruby": "ruby",
+                "Herdr": "herdr",
+                "claude code": "claude-code",
+                "ruby on rails": "dev-ruby",
+                # The displayed name decides. The exact package name still reaches the package.
+                "Go": "dev-go",
+                "go": "go",
+                "Rust": "dev-rust",
+                "Go (pacman)": "go",
+                "gpu-lib32": "gpu-lib32",
+            }.items():
+                self.assertEqual(apps.lookup(rows, key)["name"], expected)
+            self.assertEqual(apps.lookup(rows, "gpu-lib32")["route"], helper["route"])
+            with self.assertRaisesRegex(ValueError, "claude-code, claude-desktop"):
+                apps.lookup(rows, "agent-x")
+
+    def test_display_url_hides_tokens_in_hosts_and_dotted_webhooks(self):
+        token = "gh" + "p_" + "a" * 30
+        self.assertEqual(apps._display_url(f"https://{token}.example.org/x"), "")
+        mixed = "AK" + "IA" + "B" * 16
+        for host in (mixed, f"user@{mixed}:8443"):
+            self.assertEqual(apps._display_url(f"https://{host}/x"), "")
+        hook = "https://discord.com./api/webhooks/123/" + "b" * 20
+        self.assertEqual(apps._display_url(hook), "https://discord.com.")
+        self.assertEqual(apps._display_url("https://example.org/docs?x=1"), "https://example.org/docs")
+
     def test_pacman_sync_lookup_found(self):
         result = RunResult(0, b"Name            : foo\n", b"")
         with (

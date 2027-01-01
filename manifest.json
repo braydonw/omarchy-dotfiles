@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "braydonw.omasync",
   "name": "Omasync",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "author": "braydonw",
-  "description": "Manage your home Git repository, machine profiles, and Omarchy apps.",
+  "description": "Manage home Git checkpoints, profiles, apps, launchers, plugins, and themes.",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "Omasync.qml" },
   "barWidget": {
