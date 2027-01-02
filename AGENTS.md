@@ -69,3 +69,27 @@ Do what applies to the change, and report anything skipped.
 5. Check the whole diff, including new files and images, for personal data, secrets, and leftover debug code.
 6. For a minor or major version, get one independent review of the final diff and fix or answer its findings.
 7. Raise the [version](#versioning).
+8. Credit every agent that worked on it. See [Agent credits](#agent-credits).
+
+## Agent credits
+
+Every agent that worked on a pull request is a co-author of its squash commit on `main`. GitHub copies `Co-authored-by` lines from the branch's commits into the squash commit, so the last commit before merging carries the full list.
+
+- **Who**: The main agent, every model used after a switch in the middle of a thread, workers, and reviewers, including reviewers that found nothing wrong. Skip agents that failed, were cancelled, or returned nothing useful, and runs that were rolled back. List each model once, however many threads or rounds it had.
+- **Format**: Put the lines together at the very end of the commit message, with no blank lines between them. Use the name of the model that did the work and its provider's address, as below. These addresses link to GitHub profiles. For Antigravity, do not use `noreply@google.com`, which does not. For any other provider, ask the user instead of guessing an address. Keep thread links, thread IDs, and personal data out of commits.
+
+  ```text
+  Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+  Co-authored-by: GPT-6.3 Astra <noreply@openai.com>
+  Co-authored-by: Gemini Neon <antigravity@google.com>
+  ```
+- **Which commit**: The last one after reviews and fixes, usually the version bump. If another agent contributes later, credit it in the next commit. If there will not be one, add an empty commit with the missing lines. Do not amend or force-push just for credits.
+- **Merging**: Do not replace the squash message in a way that drops these lines. After a merge you were asked to make, check the commit on `main` and tell the user if any are missing.
+
+Look the list up instead of relying on memory, because more than one thread may have used the worktree:
+
+1. Call `t3_thread_list` with `includeSubagents: true` and follow `nextCursor` to the end. Repeat with `archived: true`, and make sure settled threads are covered.
+2. The list does not show worktrees or branches. Call `t3_thread_read` with `limit: 1` and `runLimit: 50` on each top-level thread active since the branch began, and keep those whose `worktreePath` or `branch` matches this one. If the worktree was reused, leave out work for other pull requests.
+3. For each match, take every completed model from `recentRuns`, not just the thread's current model. If `runCount` is over 50, check the older messages for switches too.
+4. Add their subagents by following `parentThreadId` through every level. The list already shows each one's model and status.
+5. If the T3 Code tools are not available, use what you know and tell the user the list may be incomplete.

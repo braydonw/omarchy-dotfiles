@@ -6,6 +6,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [0.19.1] - 2027-01-02
 
+### Changed
+
+- `AGENTS.md` now asks agents to credit every model that worked on a pull request as a co-author of its squash commit on `main`.
+
 ### Fixed
 
 - App resolution no longer lets a resolved package provider fuzzy-match an unrelated alias or shortcut, preserves catalog eligibility checks and removal protection for packages that provide protected names, allows removing installed dependency packages, and lets `apps remember NAME packages` fall back to an exact repository package when the resolved app is not in a repository.
