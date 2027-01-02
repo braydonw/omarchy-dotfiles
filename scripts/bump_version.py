@@ -1,4 +1,4 @@
-"""Start a new version: python scripts/bump_version.py minor|patch|X.Y.Z"""
+"""Give a pull request its version: python scripts/bump_version.py minor|patch|X.Y.Z"""
 
 import json
 import re
@@ -24,7 +24,7 @@ def bump(manifest, changelog, wanted, day):
     if link:
         links = f"[Unreleased]: {link[1]}v{version}...HEAD\n[{version}]: {link[1]}v{old}...v{version}"
         text = text.replace(link[0], links, 1)
-    errors = check_release.check_change(f"Release v{version}: x", version, old, text, changelog)
+    errors = check_release.check_change(version, old, text, changelog)
     if json.loads(new_manifest)["version"] != version:
         errors.append("manifest.json was not updated.")
     if errors:
@@ -46,7 +46,7 @@ def main(args):
         return 1
     for file, text in zip(files, texts, strict=True):
         file.write_text(text, encoding="utf-8")
-    print(f"Now {version}. Title the pull request 'Release v{version}: short overview'.")
+    print(f"Now {version}.")
     return 0
 
 

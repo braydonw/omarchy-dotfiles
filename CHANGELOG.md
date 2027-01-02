@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-01
+
 ### Added
 
 - The panel header shows the Omasync version, or the branch name when it runs from a development branch. `omasync status --json` reports both under `omasync`.
@@ -12,6 +14,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Changed
 
 - The README explains how to reload a linked checkout.
+- Every change merged into `main` has its own version, so the version in the panel, README, and changelog matches what an update installs.
 
 ## [0.16.0] - 2027-01-01
 
@@ -348,7 +351,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/braydonw/omasync/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/braydonw/omasync/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/braydonw/omasync/compare/v0.13.0...v0.14.0
