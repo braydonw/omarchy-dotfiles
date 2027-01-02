@@ -99,6 +99,7 @@ _REVIEW = """  --expect-review TOKEN          Stop unless the preview still matc
 _PUSH = """  --allow-public                 Allow a push to a public repository
   --allow-unknown-visibility     Allow a push when visibility is unknown"""
 _DRY_RUN = "  --dry-run                      Preview without changing anything"
+_DRY_RUN_ORIGIN = "  --dry-run                      Check origin and preview, but save nothing"
 _YES = "  --yes                          Skip confirmation, after you have reviewed"
 _TRUST = "  --trust-plugins                Allow plugin installs with --yes, after review"
 
@@ -190,7 +191,7 @@ Commit only these files, then push every outgoing checkpoint to origin after you
 confirm. If the push fails, the checkpoint stays on this machine.
 
 Options
-{_DRY_RUN}
+{_DRY_RUN_ORIGIN}
 {_YES}
 {_REVIEW}
 {_PUSH}""",
@@ -224,7 +225,7 @@ incoming changes that would overwrite local edits stop it.
   push            Push outgoing checkpoints
 
 Options
-  --dry-run                      Check origin, then preview without pulling or pushing
+{_DRY_RUN_ORIGIN}
 {_YES}
 {_REVIEW}
 {_PUSH}""",

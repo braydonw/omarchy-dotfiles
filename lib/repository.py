@@ -445,6 +445,7 @@ class Repo:
     def __init__(self, path=None):
         self.path = Path(path or local().get("repository", {}).get("path", "~/.dotfiles")).expanduser()
         require(self.path.is_absolute() and self.path != HOME, "Set an absolute bare repo path.")
+        self._preview_store = None
 
     def repo_rel_paths(self):
         rel = set()
@@ -492,6 +493,8 @@ class Repo:
         }
         if index is not None:
             extra["GIT_INDEX_FILE"] = str(index)
+        if self._preview_store is not None:
+            extra["GIT_OBJECT_DIRECTORY"] = self._preview_store
         if no_replace:
             extra["GIT_NO_REPLACE_OBJECTS"] = "1"
         if (HOME / ".bitwarden-ssh-agent.sock").is_socket() and not os.getenv("SSH_AUTH_SOCK"):
@@ -513,6 +516,21 @@ class Repo:
         cmd0 = str(args[0]) if args else ""
         env = self._git_env(literal=literal, index=index, no_replace=no_replace, cmd0=cmd0)
         return run(*cmd, env=env, replace_env=True, raw=True, **kw)
+
+    @contextmanager
+    def _preview_objects(self):
+        """Keep the Git objects a preview creates or downloads in a temporary store, then drop them."""
+        with tempfile.TemporaryDirectory(dir=self.path) as store:
+            info = Path(store) / "info"
+            info.mkdir()
+            # Existing objects stay readable through the alternate.
+            objects = _git_c_quote(str((self.path / "objects").resolve()))
+            (info / "alternates").write_bytes(os.fsencode(f'"{objects}"\n'))
+            self._preview_store = store
+            try:
+                yield
+            finally:
+                self._preview_store = None
 
     def read_blobs(
         self,
@@ -1559,22 +1577,75 @@ class Repo:
             )
         return {**vis, "requires_ack": requires_ack}
 
+    def _fetch_origin(self, *options):
+        emit_panel_event({"event": "progress", "stage": "fetch"})
+        remote_info = self.resolve_remote("origin")
+        return self.git(
+            *self._protocol_flags(remote_info["fetch"]["kind"]),
+            "fetch",
+            *options,
+            "--prune",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+            timeout=50,
+        )
+
+    def _tracks_origin(self, branch):
+        """Return whether origin's fetch settings let Git set origin/<branch> as the upstream."""
+        source = "refs/heads/" + branch
+        tracked = False
+        for spec in self.git("config", "--get-all", "remote.origin.fetch", check=False).splitlines():
+            pattern, _, target = spec.lstrip("+^").partition(":")
+            start, star, end = pattern.partition("*")
+            if star and len(source) >= len(start + end):
+                if not (source.startswith(start) and source.endswith(end)):
+                    continue
+                target = target.replace("*", source[len(start) : len(source) - len(end)], 1)
+            elif pattern != source:
+                continue
+            if spec.startswith("^"):
+                return False
+            tracked = tracked or target == "refs/remotes/origin/" + branch
+        return tracked
+
+    def _preview_fetch(self):
+        """Return the status and origin tip that fetch() would save. Needs _preview_objects()."""
+        require(self._preview_store is not None, "Preview fetches need a temporary object store.")
+        refs = self._fetch_origin(
+            "--dry-run", "--porcelain", "--verbose", "--no-auto-maintenance", "--no-write-commit-graph"
+        )
+        branch = self.branch()
+        tip = ""
+        for line in refs.splitlines():
+            # Each line is a one-character flag, then the old ID, new ID, and ref.
+            fields = line[2:].split(" ")
+            if fields[2:] == ["refs/remotes/origin/" + branch] and fields[1] != ZERO_OID:
+                tip = fields[1]
+        status = self.status()
+        head = self.head_oid()
+        if tip and head and not self.git("config", "--get", f"branch.{branch}.remote", check=False):
+            require(
+                self._tracks_origin(branch),
+                "Git is not set to track this branch from origin. Review remote.origin.fetch.",
+            )
+            status["upstream"] = "origin/" + branch
+        if status["upstream"] == "origin/" + branch:
+            ahead = behind = 0
+            if tip and head:
+                counts = self.git(
+                    "rev-list", "--left-right", "--count", f"{head}...{tip}", no_replace=True
+                )
+                ahead, behind = map(int, counts.split())
+            status.update(ahead=ahead, behind=behind)
+        status.update(checked=int(time.time()), error="")
+        return status, tip
+
     def fetch(self):
         saved = STATE / "network.json"
-        emit_panel_event({"event": "progress", "stage": "fetch"})
         try:
-            remote_info = self.resolve_remote("origin")
-            proto_flags = self._protocol_flags(remote_info["fetch"]["kind"])
-            self.git(
-                *proto_flags,
-                "fetch",
-                "--prune",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "origin",
-                "+refs/heads/*:refs/remotes/origin/*",
-                timeout=50,
-            )
+            self._fetch_origin()
             branch = self.branch()
             if (
                 not self.git("config", "--get", f"branch.{branch}.remote", check=False)
@@ -3352,9 +3423,12 @@ class Repo:
         allow_secrets=False,
         allow_binary=False,
     ):
-        with self._candidate_index(
-            paths, staged_only=staged, allow_secrets=allow_secrets, allow_binary=allow_binary
-        ) as cand:
+        with (
+            self._preview_objects(),
+            self._candidate_index(
+                paths, staged_only=staged, allow_secrets=allow_secrets, allow_binary=allow_binary
+            ) as cand,
+        ):
             snapshot = {
                 "action": action,
                 "branch": cand["branch"],
@@ -3551,54 +3625,58 @@ class Repo:
         allow_public=False,
         allow_unknown_visibility=False,
     ):
-        status = self.fetch()
-        branch = self.branch()
-        require(not status["conflict"], "Resolve conflicts first.")
-        require(status["upstream"] in ("", "origin/" + branch), "Review nonstandard upstream manually.")
-        require(
-            not status["behind"], "Incoming commits. Review remote changes before creating and pushing."
-        )
-        with self._candidate_index(
-            paths, staged_only=False, allow_secrets=allow_secrets, allow_binary=allow_binary
-        ) as cand:
-            local_head = cand["local_head"]
-            push_ctx = self._prepare_push_context(
-                branch,
-                local_head,
-                allow_secrets=allow_secrets,
-                allow_binary=allow_binary,
-                allow_public=allow_public,
-                allow_unknown_visibility=allow_unknown_visibility,
-                for_preview=True,
+        with self._preview_objects():
+            status, _ = self._preview_fetch()
+            branch = self.branch()
+            require(not status["conflict"], "Resolve conflicts first.")
+            require(
+                status["upstream"] in ("", "origin/" + branch), "Review nonstandard upstream manually."
             )
-            snapshot = {
-                "action": "checkpoint-push",
-                "branch": branch,
-                "local_head": local_head,
-                "staged_only": False,
-                "entries": cand["entries"],
-                "candidate_tree_oid": cand["candidate_tree"],
-                "push_url": push_ctx["push_url"],
-                "push_ref": push_ctx["push_ref"],
-                "dest_tip": push_ctx["dest_tip"] or "absent",
-                "outgoing_oids": push_ctx["outgoing_oids"],
-                "visibility": push_ctx["visibility"]["state"],
-            }
-            return {
-                "action": "checkpoint-push",
-                "branch": branch,
-                "upstream": status["upstream"],
-                "ahead": len(push_ctx["outgoing_oids"]) + 1,
-                "dest_absent": not bool(push_ctx["dest_tip"]),
-                "files": cand["files"],
-                "file_oids": cand["file_oids"],
-                "candidate_tree_oid": cand["candidate_tree"],
-                "visibility": push_ctx["visibility"],
-                "warnings": cand["warnings"] + push_ctx["warnings"],
-                "notes": cand["notes"] + push_ctx["notes"],
-                "review_token": compute_review_token(snapshot),
-                "status": status,
-            }
+            require(
+                not status["behind"],
+                "Incoming commits. Review remote changes before creating and pushing.",
+            )
+            with self._candidate_index(
+                paths, staged_only=False, allow_secrets=allow_secrets, allow_binary=allow_binary
+            ) as cand:
+                local_head = cand["local_head"]
+                push_ctx = self._prepare_push_context(
+                    branch,
+                    local_head,
+                    allow_secrets=allow_secrets,
+                    allow_binary=allow_binary,
+                    allow_public=allow_public,
+                    allow_unknown_visibility=allow_unknown_visibility,
+                    for_preview=True,
+                )
+                snapshot = {
+                    "action": "checkpoint-push",
+                    "branch": branch,
+                    "local_head": local_head,
+                    "staged_only": False,
+                    "entries": cand["entries"],
+                    "candidate_tree_oid": cand["candidate_tree"],
+                    "push_url": push_ctx["push_url"],
+                    "push_ref": push_ctx["push_ref"],
+                    "dest_tip": push_ctx["dest_tip"] or "absent",
+                    "outgoing_oids": push_ctx["outgoing_oids"],
+                    "visibility": push_ctx["visibility"]["state"],
+                }
+                return {
+                    "action": "checkpoint-push",
+                    "branch": branch,
+                    "upstream": status["upstream"],
+                    "ahead": len(push_ctx["outgoing_oids"]) + 1,
+                    "dest_absent": not bool(push_ctx["dest_tip"]),
+                    "files": cand["files"],
+                    "file_oids": cand["file_oids"],
+                    "candidate_tree_oid": cand["candidate_tree"],
+                    "visibility": push_ctx["visibility"],
+                    "warnings": cand["warnings"] + push_ctx["warnings"],
+                    "notes": cand["notes"] + push_ctx["notes"],
+                    "review_token": compute_review_token(snapshot),
+                    "status": status,
+                }
 
     def checkpoint_push(
         self,
@@ -3959,10 +4037,14 @@ class Repo:
         allow_binary=False,
         allow_public=False,
         allow_unknown_visibility=False,
-        for_preview=True,
+        for_preview=False,
         fetch_remote=True,
     ):
-        status = self.fetch() if fetch_remote else self.status()
+        tip = "@{u}"
+        if for_preview:
+            status, tip = self._preview_fetch()
+        else:
+            status = self.fetch() if fetch_remote else self.status()
         require(not status["conflict"], "Resolve conflicts first.")
         branch = self.branch()
         local_head = self.head_oid()
@@ -3974,7 +4056,7 @@ class Repo:
                 action != "push" and not status["ahead"] and not status["files"],
                 "Remote changes overlap local work. Review and integrate manually; no rebase was attempted.",
             )
-            oid = self.git("rev-parse", "--verify", "@{u}", no_replace=True)
+            oid = self.git("rev-parse", "--verify", tip, no_replace=True)
             details = self.incoming_details(oid)
             bound_files = [
                 [item["path"], item["new_mode"], item["new_oid"]] for item in details["items"]
@@ -4128,18 +4210,17 @@ class Repo:
         allow_binary=False,
         allow_public=False,
         allow_unknown_visibility=False,
-        for_preview=True,
-        fetch_remote=True,
     ):
-        plan = self._sync_plan_internal(
-            action,
-            allow_secrets=allow_secrets,
-            allow_binary=allow_binary,
-            allow_public=allow_public,
-            allow_unknown_visibility=allow_unknown_visibility,
-            for_preview=for_preview,
-            fetch_remote=fetch_remote,
-        )
+        """Preview a pull, push, or sync against the live origin without saving anything."""
+        with self._preview_objects():
+            plan = self._sync_plan_internal(
+                action,
+                allow_secrets=allow_secrets,
+                allow_binary=allow_binary,
+                allow_public=allow_public,
+                allow_unknown_visibility=allow_unknown_visibility,
+                for_preview=True,
+            )
         plan.pop("_push_ctx", None)
         return plan
 
@@ -4161,8 +4242,6 @@ class Repo:
             allow_binary=allow_binary,
             allow_public=allow_public,
             allow_unknown_visibility=allow_unknown_visibility,
-            for_preview=False,
-            fetch_remote=expect_review is None,
         )
         if expect_review is not None:
             require(
@@ -4180,7 +4259,7 @@ class Repo:
             reviewed_token = plan["review_token"]
             reviewed_oid = plan["oid"]
             confirm(clean("Fast-forward: " + ", ".join(plan["files"]) + warn_block))
-            recheck = self._sync_plan_internal("pull", for_preview=False, fetch_remote=False)
+            recheck = self._sync_plan_internal("pull", fetch_remote=False)
             require(
                 recheck.get("review_token") == reviewed_token,
                 "Repository state changed after confirmation. Review again.",
@@ -4188,7 +4267,7 @@ class Repo:
             backup(
                 [HOME / p for p in recheck["files"] if (HOME / p).is_file() or (HOME / p).is_symlink()]
             )
-            recheck2 = self._sync_plan_internal("pull", for_preview=False, fetch_remote=False)
+            recheck2 = self._sync_plan_internal("pull", fetch_remote=False)
             require(
                 recheck2.get("review_token") == reviewed_token,
                 "Repository state changed during backup. Review again.",
@@ -4267,7 +4346,6 @@ class Repo:
                 allow_binary=allow_binary,
                 allow_public=allow_public,
                 allow_unknown_visibility=allow_unknown_visibility,
-                for_preview=False,
                 fetch_remote=False,
             )
             require(

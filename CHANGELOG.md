@@ -32,6 +32,34 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `omasync profile` and `omasync audit` work while another operation is running.
 - Bash completion no longer suggests command names where a file name belongs.
 
+## [0.19.5] - 2027-01-02
+
+### Changed
+
+- Confirming a reviewed `pull`, `push`, or `sync` with `--expect-review` now fetches from `origin` again, as `checkpoint-push` already did. If a new commit arrived after the preview, `pull` refuses and asks for a new preview instead of applying the older commit.
+- Previews of `pull`, `push`, `sync`, and `checkpoint-push` now work while another Omasync operation is running, like other previews.
+
+### Fixed
+
+- `--dry-run` for `pull`, `push`, `sync`, and `checkpoint-push` no longer saves the results of its fetch. It used to update remote-tracking refs, set the branch's upstream, and write `network.json` and `status.json`. Use **Fetch** or `omasync fetch` to update the saved remote state.
+- `--dry-run` for `checkpoint`, `commit`, `checkpoint-files`, `checkpoint-push`, and `sync` no longer leaves the contents of edited files in the repository's object store.
+
+## [0.19.4] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME install` no longer saves a package whose name Omasync reads as another app, such as `emacs` for `omarchy-emacs`, which made the plan install the other app. It now refuses and points to `packages`, or to `aur` for an AUR package, in the scope you chose. **Keep installed** in the panel shows the same message. `remove` and `ignore` also refuse such a name on this machine when only the active profile lists it under `packages` or `aur`.
+- Saving such a package under `packages` or `aur` replaces the wrong `install` entry from an older version, and saving it under `install` in a profile or on this machine keeps its meaning after the shared entry is cleared.
+- Ignoring such a package after its installer fails no longer stops `apply` or ignores the other app. Omasync says why it cannot be ignored and asks again.
+- `omasync apps remember NAME forget` accepts the displayed name of such a package. When nothing is saved for it in that scope, Omasync says so instead of clearing the other app's choice.
+- A settings file that lists such a package under both `install` and `packages` or `aur` no longer overrides the choice for the other app.
+
+## [0.19.3] - 2027-01-02
+
+### Fixed
+
+- For development, the tests for slow secret-scan patterns no longer fail on a busy machine. They compare CPU time as the input grows, or check that the scan is skipped, instead of using wall-clock limits.
+
 ## [0.19.2] - 2027-01-02
 
 ### Fixed
@@ -421,7 +449,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
 [Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
-[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.20.0
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.20.0
+[0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
+[0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
+[0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0

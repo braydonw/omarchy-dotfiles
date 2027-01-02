@@ -1269,20 +1269,48 @@ def _only_provider(key):
     return provider
 
 
-def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
+def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope="shared"):
     """Return the real name to save for a typed app name.
 
     known holds recorded AUR names, and pinned holds the exact names that the saved file can rely on.
     """
     # Errors never repeat a name that is not a package name, because it could be a private URL.
     valid = app_catalog.is_package_name(key)
+    suffix = "" if scope == "shared" else f" {scope}"  # Keep the chosen scope in suggested commands.
     if action == "aur":
         require(valid, "Invalid app name.")
         return key  # An explicit AUR choice is the only way to save an unlisted name.
+
+    def misread(name):
+        # Without a pin, a name such as emacs means omarchy-emacs.
+        return canonical_key(name, pinned=pinned) != name
+
+    def refuse(name):
+        hint = f"Manage the {name} package directly."
+        if action == "install" and _in_repository(name):
+            typed = key if valid else name
+            hint = f"To save the {name} package, use omasync apps remember {typed} packages{suffix}."
+        elif action == "install":
+            hint = f"To save the {name} package, use omasync apps remember {name} aur{suffix}."
+        raise ValueError(f"apps.{action} reads {name} as {canonical_key(name)}. {hint}")
+
+    def check_saved(name):
+        # Clearing a name that is not saved here would clear the other app's choice.
+        require(
+            name in saved_in_scope or not misread(name),
+            f"Nothing is saved for the {name} package in this scope.",
+        )
+
     if action != "packages" and key in known:
         if action == "remove" and key in _protected_packages():
             _refuse_protected_removal(key)
+        if action == "forget":
+            check_saved(key)
+        elif misread(key):
+            refuse(key)
         return key
+    if action == "packages" and key in known and _in_repository(key):
+        return key  # The name already means this package, so do not look for an app it could stand for.
     row = find_app(rows, key)
     saved = row["name"]
     if saved.startswith("launcher:"):
@@ -1293,12 +1321,9 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
     if action == "remove" and row.get("protected") and not extra:
         _refuse_protected_removal(row.get("provider") or saved)
 
-    def misread(name):
-        # Without a pin, a name such as emacs means omarchy-emacs.
-        return key != name and canonical_key(name, pinned=pinned) != name
-
     if action == "forget" and saved in saved_in_scope:
-        return key if misread(saved) else saved
+        # A displayed name is not a saved name, so clear the entry itself.
+        return key if valid and misread(saved) else saved
     listed = _is_listed(rows, row)
     if (
         action == "packages"
@@ -1321,14 +1346,12 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
                 raise
             # The listed name is still a correct choice for non-forget actions.
     if action == "forget":
-        return key if misread(saved) else saved
+        if valid and key != saved:
+            return key if misread(saved) else saved
+        check_saved(saved)
+        return saved
     if action != "packages" and misread(saved):
-        hint = (
-            f"To save the {saved} package, use omasync apps remember {key if valid else saved} packages."
-            if action == "install"
-            else f"Manage the {saved} package directly."
-        )
-        raise ValueError(f"apps.{action} reads {saved} as {canonical_key(saved)}. {hint}")
+        refuse(saved)
     if action != "packages" and (
         listed or run("pacman", "-Qq", "--", saved, check=False).split() == [saved]
     ):
@@ -1336,7 +1359,7 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
     if _in_repository(saved):
         return saved
     hint = (
-        f"To save an AUR package, use omasync apps remember {saved} aur."
+        f"To save an AUR package, use omasync apps remember {saved} aur{suffix}."
         if action in ("install", "packages")
         else "Check the spelling."
     )

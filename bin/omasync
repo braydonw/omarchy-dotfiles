@@ -1657,7 +1657,6 @@ def main(o):
                 allow_binary=o.allow_binary,
                 allow_public=o.allow_public,
                 allow_unknown_visibility=o.allow_unknown_visibility,
-                for_preview=True,
             )
         return repo.sync(
             op,
@@ -1792,6 +1791,7 @@ def _remember_name(key, action, scope):
         known={*saved.get("aur", []), *apps.recorded_aur()},
         saved_in_scope=saved_in_scope,
         pinned=cfg.lasting_pins(scope),
+        scope=scope,
     )
 
 
@@ -2092,7 +2092,7 @@ def cli():
         if (
             o.command in READ
             or o.command == "suggest"
-            or (o.dry_run and o.command not in ("push", "pull", "sync", "checkpoint-push"))
+            or o.dry_run
             or (
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
@@ -2102,14 +2102,7 @@ def cli():
             or (o.command == "profile" and o.args in ([], ["list"]))
             or (
                 o.command in ("themes", "plugins")
-                and (
-                    not o.args
-                    or o.args[0] in ("list", "all", "unmanaged")
-                    or (
-                        o.dry_run
-                        and o.args[0] in ("install", "remove", "adopt", "keep", "skip", "forget")
-                    )
-                )
+                and (not o.args or o.args[0] in ("list", "all", "unmanaged"))
             )
             or (o.command == "timer" and o.args[:1] in ([], ["status"]))
         ):
