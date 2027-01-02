@@ -1,11 +1,12 @@
 """Backend Apps and Extras inventory split for the Extras tab."""
 
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import test_omasync
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
@@ -18,18 +19,7 @@ class ExtrasInventoryTests(unittest.TestCase):
         self.base = Path(temp.name)
         self.home = self.base / "home"
         self.home.mkdir()
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_AUTHOR_NAME": "Test",
-            "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test",
-            "GIT_COMMITTER_EMAIL": "test@example.invalid",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = test_omasync.isolated_env(self.home, runtime_dir=self.base / "runtime")
 
     def write(self, path, text):
         target = self.home / path

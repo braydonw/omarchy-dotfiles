@@ -2087,12 +2087,23 @@ finally:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                start_new_session=True,
             )
-            time.sleep(0.4)
-            tmp_file = tmp_dir / "status.json.tmp"
-            tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
-            os.replace(tmp_file, target)
-            out, _ = proc.communicate(timeout=8)
+            try:
+                time.sleep(0.4)
+                tmp_file = tmp_dir / "status.json.tmp"
+                tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
+                os.replace(tmp_file, target)
+                out, _ = proc.communicate(timeout=8)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if proc.stdout is not None and not proc.stdout.closed:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
             self.assertEqual(proc.returncode, 0, out)
             self.assertIn("QS_FILEVIEW_ATOMIC_OK", out)
 

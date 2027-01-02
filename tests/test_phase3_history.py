@@ -1,12 +1,13 @@
 """Phase 3 Section 3.5 tests for history sync indicators and action routing."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import test_omasync
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
@@ -24,18 +25,7 @@ class Phase3HistoryTests(unittest.TestCase):
         self.peer_home = self.base / "peer"
         self.peer_home.mkdir()
         self.peer_repo = self.peer_home / ".dotfiles"
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_AUTHOR_NAME": "Test",
-            "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test",
-            "GIT_COMMITTER_EMAIL": "test@example.invalid",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = test_omasync.isolated_env(self.home, runtime_dir=self.base / "runtime")
         self.cmd("git", "init", "--bare", "-b", "main", self.remote)
         self.cmd("git", "init", "--bare", "-b", "main", self.repo)
         self.cmd("git", "--git-dir", self.repo, "config", "--local", "user.name", "Test")
@@ -320,7 +310,7 @@ class Phase3HistoryTests(unittest.TestCase):
         self.push_main()
         self.write(self.home, ".config/foo", "child\n")
         self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, "add", ".config/foo")
-        env = dict(os.environ, GIT_AUTHOR_DATE="2000-01-01T00:00:00Z")
+        env = dict(self.env, GIT_AUTHOR_DATE="2000-01-01T00:00:00Z")
         subprocess.run(
             [
                 "git",

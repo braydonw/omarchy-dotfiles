@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_omasync
+
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
 CLI = ROOT / "bin/omasync"
@@ -36,26 +38,11 @@ class LauncherAdoptionTests(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.omarchy = self.base / "omarchy"
-        self.env = {
-            **{
-                k: v
-                for k, v in os.environ.items()
-                if k
-                not in (
-                    "WAYLAND_DISPLAY",
-                    "WAYLAND_SOCKET",
-                    "DISPLAY",
-                    "XAUTHORITY",
-                    "HYPRLAND_INSTANCE_SIGNATURE",
-                )
-            },
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "OMARCHY_PATH": str(self.omarchy),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-        }
+        self.env = test_omasync.isolated_env(
+            self.home,
+            runtime_dir=self.base / "runtime",
+            extra={"OMARCHY_PATH": str(self.omarchy)},
+        )
         self.write(".config/omasync/config.toml", "version = 1\n")
         self.write(
             ".local/share/applications/Demo.desktop",

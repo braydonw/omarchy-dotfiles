@@ -8,11 +8,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
-- For development, `scripts/look.py` renders and checks the bar widget and popup panel completely offscreen without opening floating windows on the live desktop or reading personal dotfiles.
+- For development, `scripts/look.py` renders and checks the bar widget and popup panel completely offscreen using deterministic stock theme and language defaults, without opening floating windows on the live desktop or reading personal dotfiles.
 
 ### Changed
 
-- Test runs and verification now strip live Wayland, X11, and Hyprland display variables and use `scripts/look.py` instead of `omarchy agent look plugin`, keeping background checks out of the way while working on other branches or worktrees.
+- Test runs and verification now strip live Wayland, X11, Hyprland, D-Bus, runtime socket, and ambient Git variables across the test suite and use `scripts/look.py` instead of `omarchy agent look plugin`, keeping background checks isolated while working on other branches or worktrees.
 
 ## [0.17.0] - 2027-01-01
 

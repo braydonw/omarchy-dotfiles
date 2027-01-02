@@ -22,10 +22,27 @@ HEADLESS_DROP_ENV = (
     "DISPLAY",
     "XAUTHORITY",
     "HYPRLAND_INSTANCE_SIGNATURE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SESSION_BUS_PID",
     "QT_QPA_PLATFORMTHEME",
     "QT_STYLE_OVERRIDE",
     "QT_IM_MODULE",
     "OMARCHY_LANGUAGE_FILE",
+)
+BENIGN_OFFSCREEN_LOGS = (
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "setting window masks",
+)
+QML_DIAGNOSTIC_PATTERNS = (
+    "TypeError",
+    "ReferenceError",
+    "SyntaxError",
+    "Binding loop",
+    "Cannot assign",
+    "Unable to assign",
+    "is not a type",
+    "unavailable",
+    "Syntax error",
 )
 
 KEYBOARD_PANEL_SHIM = """import QtQuick
@@ -34,6 +51,7 @@ import qs.Commons as Commons
 
 // Offscreen replacement for Omarchy's layer-shell KeyboardPanel.
 // Matches KeyboardPanel's public API and BorderSurface card layout without PanelWindow.
+// Does not simulate Wayland layer-shell keyboard focus or small-screen size caps.
 Item {
   id: root
 
@@ -137,9 +155,9 @@ def parse_property(spec):
 
 
 def headless_env(home, runtime_dir, base_env=None, omarchy_path=None):
-    """Return an environment that forces Qt/Quickshell offscreen with no compositor access."""
+    """Return an environment that forces Qt/Quickshell offscreen with no compositor or bus access."""
     source = os.environ if base_env is None else base_env
-    env = {k: v for k, v in source.items() if k not in HEADLESS_DROP_ENV}
+    env = {k: v for k, v in source.items() if k not in HEADLESS_DROP_ENV and not k.startswith("GIT_")}
     home_path = Path(home)
     env["HOME"] = str(home_path)
     env["XDG_CONFIG_HOME"] = str(home_path / ".config")
@@ -147,6 +165,8 @@ def headless_env(home, runtime_dir, base_env=None, omarchy_path=None):
     env["XDG_STATE_HOME"] = str(home_path / ".local/state")
     env["XDG_CACHE_HOME"] = str(home_path / ".cache")
     env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     if omarchy_path is not None:
         env.setdefault("OMARCHY_PATH", str(omarchy_path))
     env["QT_QPA_PLATFORM"] = "offscreen"
@@ -154,49 +174,79 @@ def headless_env(home, runtime_dir, base_env=None, omarchy_path=None):
     return env
 
 
+def supported_languages(omarchy_path):
+    """Return the set of Omarchy language codes from locales.json when present."""
+    locales_path = omarchy_path / "default/i18n/locales.json"
+    if not locales_path.is_file():
+        return None
+    try:
+        data = json.loads(locales_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return set(data) if isinstance(data, dict) else None
+
+
 def resolve_theme_dir(theme, real_home, omarchy_path):
-    """Find a theme directory containing colors.toml."""
-    if theme is not None:
-        if not theme.strip():
-            raise ValueError("--theme must name a theme or directory containing colors.toml.")
-        candidates = [Path(theme)]
-        slug = re.sub(r"[\s_]+", "-", theme.strip().lower())
-        if re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
-            candidates.extend(
-                [
-                    real_home / ".config/omarchy/themes" / slug,
-                    omarchy_path / "themes" / slug,
-                ]
-            )
-        for candidate in candidates:
-            if (candidate / "colors.toml").is_file():
-                return candidate
-        raise ValueError(f"No theme {theme!r} with a colors.toml.")
-    current = real_home / ".local/state/omarchy/current/theme"
-    return current if (current / "colors.toml").is_file() else None
+    """Find a theme directory containing colors.toml using deterministic stock defaults."""
+    if theme is None:
+        stock = omarchy_path / "themes/miasma"
+        return stock if (stock / "colors.toml").is_file() else None
+    if not theme.strip():
+        raise ValueError("--theme must name a theme or directory containing colors.toml.")
+    if theme.strip().lower() == "current":
+        current = real_home / ".local/state/omarchy/current/theme"
+        if (current / "colors.toml").is_file():
+            return current
+        raise ValueError("No current theme with a colors.toml.")
+    candidates = [Path(theme)]
+    slug = re.sub(r"[\s_]+", "-", theme.strip().lower())
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+        candidates.extend(
+            [
+                omarchy_path / "themes" / slug,
+                real_home / ".config/omarchy/themes" / slug,
+            ]
+        )
+    for candidate in candidates:
+        if (candidate / "colors.toml").is_file():
+            return candidate
+    raise ValueError(f"No theme {theme!r} with a colors.toml.")
 
 
-def populate_home(fake_home, real_home, omarchy_path, theme=None, language=None):
-    """Copy only theme and language settings into a disposable home directory."""
-    theme_dir = resolve_theme_dir(theme, real_home, omarchy_path)
-    if theme_dir is not None:
-        dst_theme = fake_home / ".local/state/omarchy/current/theme"
-        dst_theme.mkdir(parents=True, exist_ok=True)
-        for name in ("colors.toml", "shell.toml"):
-            src = theme_dir / name
-            if src.is_file():
-                shutil.copy2(src, dst_theme / name)
+def populate_home(
+    fake_home,
+    real_home,
+    omarchy_path,
+    theme=None,
+    language=None,
+    *,
+    apply_defaults=True,
+):
+    """Apply theme and language settings into a disposable home without reading personal dotfiles."""
+    if theme is not None or apply_defaults:
+        theme_dir = resolve_theme_dir(theme, real_home, omarchy_path)
+        if theme_dir is not None:
+            dst_theme = fake_home / ".local/state/omarchy/current/theme"
+            dst_theme.mkdir(parents=True, exist_ok=True)
+            for name in ("colors.toml", "shell.toml"):
+                src = theme_dir / name
+                if src.is_file():
+                    shutil.copy2(src, dst_theme / name)
+                elif (dst_theme / name).exists():
+                    (dst_theme / name).unlink()
     dst_config = fake_home / ".config/omarchy"
     if language is not None:
-        if not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z0-9]+)*", language):
+        locales = supported_languages(omarchy_path)
+        if locales is not None:
+            if language not in locales:
+                raise ValueError(f"Unsupported Omarchy language code: {language!r}")
+        elif not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z0-9]+)?", language):
             raise ValueError(f"Invalid language code: {language!r}")
         dst_config.mkdir(parents=True, exist_ok=True)
         (dst_config / "language").write_text(f"{language}\n", encoding="utf-8")
-    else:
-        src_lang = real_home / ".config/omarchy/language"
-        if src_lang.is_file():
-            dst_config.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_lang, dst_config / "language")
+    elif apply_defaults:
+        dst_config.mkdir(parents=True, exist_ok=True)
+        (dst_config / "language").write_text("en\n", encoding="utf-8")
 
 
 def strip_png_metadata(path):
@@ -244,7 +294,7 @@ def plugin_entry(plugin_dir):
     return target
 
 
-def build_shell_qml(component_path, shot_path, props, panel_mode):
+def build_shell_qml(component_path, shot_path, props, panel_mode, timeout_sec=20, delay_ms=0):
     """Build the offscreen Quickshell harness for either the bar widget or panel card."""
     component_url = "file://" + quote(str(component_path), safe="/")
     url_json = json.dumps(component_url)
@@ -252,9 +302,8 @@ def build_shell_qml(component_path, shot_path, props, panel_mode):
     props_json = json.dumps(props)
     win_width = 640
     win_height = "600" if panel_mode else "Style.bar.sizeHorizontal + 16"
-    grab_step = 3 if panel_mode else 2
-    interval_ms = 350 if panel_mode else 250
     panel_flag = "true" if panel_mode else "false"
+    max_wait_ms = max(1500, (timeout_sec - 3) * 1000)
     return f"""import QtQuick
 import Quickshell
 import qs.Commons
@@ -265,6 +314,56 @@ ShellRoot {{
   property var widget
   property var panelItem
   property int step: 0
+  property double startedAt: 0
+  property double readyAt: 0
+  property bool capturing: false
+
+  function emitError(text) {{
+    var lines = String(text || "").split(/\\r?\\n/)
+    var emitted = false
+    for (var i = 0; i < lines.length; i++) {{
+      var line = lines[i].trim()
+      if (line.length > 0) {{
+        console.log("PREVIEW_ERROR " + line)
+        emitted = true
+      }}
+    }}
+    if (!emitted) console.log("PREVIEW_ERROR unknown error")
+  }}
+
+  function failAndQuit(text) {{
+    captureTimer.stop()
+    emitError(text)
+    Qt.quit()
+  }}
+
+  function panelReady() {{
+    if (!root.panelItem || !root.panelItem.loadedContent) return false
+    var s = root.widget ? root.widget.summary : null
+    return !!(s && (s.configured !== undefined || s.error))
+  }}
+
+  function captureNow() {{
+    if (root.capturing) return
+    root.capturing = true
+    captureTimer.stop()
+    var target = {panel_flag} ? panelHost : frame
+    var ok = target.grabToImage(function(result) {{
+      if (!result || !result.saveToFile({shot_json})) {{
+        failAndQuit("could not save offscreen screenshot")
+        return
+      }}
+      if ({panel_flag}) {{
+        console.log("PREVIEW_SAVED " + Math.round(target.width) + "x" + Math.round(target.height) + " " + Math.round(target.width) + "x" + Math.round(target.height))
+      }} else {{
+        console.log("PREVIEW_SAVED " + Math.round(root.widget.width) + "x" + Math.round(root.widget.height) + " " + Math.round(root.widget.implicitWidth) + "x" + Math.round(root.widget.implicitHeight))
+      }}
+      Qt.quit()
+    }})
+    if (!ok) {{
+      failAndQuit("grabToImage failed for target")
+    }}
+  }}
 
   FloatingWindow {{
     id: win
@@ -293,23 +392,20 @@ ShellRoot {{
 
   Timer {{
     id: captureTimer
-    interval: {interval_ms}
+    interval: 100
     repeat: true
     running: true
     onTriggered: {{
       if (root.step === 0) {{
+        root.startedAt = Date.now()
         var component = Qt.createComponent({url_json})
         if (component.status !== Component.Ready) {{
-          console.log("PREVIEW_ERROR " + component.errorString())
-          captureTimer.stop()
-          Qt.quit()
+          failAndQuit(component.errorString())
           return
         }}
         root.widget = component.createObject(host, {{ moduleName: "preview", height: Style.bar.sizeHorizontal }})
         if (!root.widget) {{
-          console.log("PREVIEW_ERROR could not create the widget: " + component.errorString())
-          captureTimer.stop()
-          Qt.quit()
+          failAndQuit("could not create the widget: " + component.errorString())
           return
         }}
         root.widget.anchors.verticalCenter = host.verticalCenter
@@ -317,17 +413,13 @@ ShellRoot {{
         var sets = {props_json}
         for (var key in sets) {{
           if (!(key in root.widget)) {{
-            console.log("PREVIEW_ERROR --set " + key + ": the widget has no property " + key)
-            captureTimer.stop()
-            Qt.quit()
+            failAndQuit("--set " + key + ": the widget has no property " + key)
             return
           }}
           try {{
             root.widget[key] = sets[key]
           }} catch (err) {{
-            console.log("PREVIEW_ERROR --set " + key + ": " + err)
-            captureTimer.stop()
-            Qt.quit()
+            failAndQuit("--set " + key + ": " + err)
             return
           }}
         }}
@@ -344,31 +436,30 @@ ShellRoot {{
             }}
           }}
           if (!root.panelItem) {{
-            console.log("PREVIEW_ERROR widget has no KeyboardPanel child to capture")
-            captureTimer.stop()
-            Qt.quit()
+            failAndQuit("widget has no KeyboardPanel child to capture")
             return
           }}
         }}
-      }} else if (root.step === {grab_step}) {{
-        captureTimer.stop()
-        var target = {panel_flag} ? panelHost : frame
-        var ok = target.grabToImage(function(result) {{
-          if (!result || !result.saveToFile({shot_json})) {{
-            console.log("PREVIEW_ERROR could not save offscreen screenshot")
-            Qt.quit()
-            return
-          }}
-          if ({panel_flag}) {{
-            console.log("PREVIEW_SAVED " + Math.round(target.width) + "x" + Math.round(target.height) + " " + Math.round(target.width) + "x" + Math.round(target.height))
-          }} else {{
-            console.log("PREVIEW_SAVED " + Math.round(root.widget.width) + "x" + Math.round(root.widget.height) + " " + Math.round(root.widget.implicitWidth) + "x" + Math.round(root.widget.implicitHeight))
-          }}
-          Qt.quit()
-        }})
-        if (!ok) {{
-          console.log("PREVIEW_ERROR grabToImage failed for target")
-          Qt.quit()
+        root.step = 1
+        return
+      }}
+
+      var now = Date.now()
+      if ({panel_flag}) {{
+        if (root.readyAt === 0 && root.panelReady()) {{
+          root.readyAt = now
+        }}
+        if (root.readyAt > 0 && now - root.readyAt >= {max(150, delay_ms)}) {{
+          captureNow()
+          return
+        }}
+        if (now - root.startedAt >= {max_wait_ms}) {{
+          failAndQuit("panel did not finish loading before capture")
+          return
+        }}
+      }} else {{
+        if (root.step >= 3 && now - root.startedAt >= {250 + delay_ms}) {{
+          captureNow()
           return
         }}
       }}
@@ -384,28 +475,33 @@ def collect_problems(log_text, plugin_dir, implicit="", panel_mode=False, includ
     plugin_markers = (str(plugin_dir), quote(str(plugin_dir), safe="/"))
     problems = []
     seen = set()
-    for line in log_text.splitlines():
-        if "PREVIEW_ERROR " in line:
-            msg = line.split("PREVIEW_ERROR ", 1)[1].strip()
-        elif any(marker in line for marker in plugin_markers) and re.search(r"\b(WARN|ERROR)\b", line):
-            msg = re.sub(r"^ *(WARN|ERROR)[^:]*: ", "", line).strip()
-        else:
-            continue
+
+    def add(msg):
         if msg and msg not in seen:
             seen.add(msg)
             problems.append(msg)
+
+    for line in log_text.splitlines():
+        if "PREVIEW_ERROR " in line:
+            add(line.split("PREVIEW_ERROR ", 1)[1].strip())
+            continue
+        if not re.search(r"\b(WARN|ERROR)\b", line):
+            continue
+        if any(benign in line for benign in BENIGN_OFFSCREEN_LOGS):
+            continue
+        if any(marker in line for marker in plugin_markers) or any(
+            pattern in line for pattern in QML_DIAGNOSTIC_PATTERNS
+        ):
+            add(re.sub(r"^ *(WARN|ERROR)[^:]*: ", "", line).strip())
     if include_general and not problems:
         for line in log_text.splitlines():
             if not re.search(r"\b(WARN|ERROR)\b", line):
                 continue
-            if "HYPRLAND_INSTANCE_SIGNATURE" in line or "setting window masks" in line:
+            if any(benign in line for benign in BENIGN_OFFSCREEN_LOGS):
                 continue
-            msg = re.sub(r"^ *(WARN|ERROR)[^:]*: ", "", line).strip()
-            if msg and msg not in seen:
-                seen.add(msg)
-                problems.append(msg)
+            add(re.sub(r"^ *(WARN|ERROR)[^:]*: ", "", line).strip())
     if not panel_mode and implicit and (implicit.startswith("0x") or implicit.endswith("x0")):
-        problems.append(
+        add(
             f"the widget's implicit size is {implicit}, so the bar gives it no room and it draws over its neighbors"
         )
     return problems[:20]
@@ -433,38 +529,80 @@ def prepare_config(work, omarchy_path, shell_qml):
     return cfg
 
 
-def run_quickshell(cmd, env, timeout):
-    """Run Quickshell in its own process group and clean up the whole group on timeout or interrupt."""
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+def _kill_process_group(pid):
     try:
-        raw, _ = proc.communicate(timeout=timeout)
-        return False, raw.decode("utf-8", errors="replace")
-    except subprocess.TimeoutExpired:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_quickshell(cmd, env, timeout, drain_timeout=1.0):
+    """Run Quickshell in its own process group and clean up the whole group on exit or timeout."""
+    with tempfile.TemporaryFile() as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        timed_out = False
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        raw, _ = proc.communicate()
-        return True, raw.decode("utf-8", errors="replace")
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_process_group(proc.pid)
+                try:
+                    proc.wait(timeout=drain_timeout)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            _kill_process_group(proc.pid)
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=drain_timeout)
+                except subprocess.TimeoutExpired:
+                    pass
+        log_file.seek(0)
+        raw = log_file.read()
+    return timed_out, proc.returncode, raw.decode("utf-8", errors="replace")
+
+
+def write_output_png(src_path, out_path):
+    """Write the verified PNG to out_path atomically without following symlinks."""
+    if out_path is None:
+        fd, tmp_name = tempfile.mkstemp(suffix=".png", prefix="look-")
+        os.close(fd)
+        target = Path(tmp_name)
+        shutil.copyfile(src_path, target)
+        return target
+    if out_path.is_symlink():
+        raise ValueError(f"--out must not be a symlink: {out_path}")
+    if out_path.is_dir():
+        raise ValueError(f"--out points to a directory: {out_path}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(suffix=".png", prefix=".look-", dir=out_path.parent)
+    os.close(fd)
+    tmp_target = Path(tmp_name)
+    try:
+        shutil.copyfile(src_path, tmp_target)
+        os.replace(tmp_target, out_path)
     except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+        tmp_target.unlink(missing_ok=True)
         raise
+    return out_path
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Render and check an Omarchy shell plugin offscreen without opening a window."
+        description="Render and check an Omarchy shell plugin offscreen without opening a window.",
+        epilog=(
+            "Uses deterministic stock theme/language defaults so personal dotfiles are not read. "
+            "The offscreen KeyboardPanel shim does not simulate Wayland layer-shell keyboard focus "
+            "or small-screen size caps."
+        ),
     )
     parser.add_argument("plugin", nargs="?", default=".", help="Plugin directory (default: .)")
     parser.add_argument(
@@ -481,11 +619,20 @@ def build_parser():
         help="Open and capture the popup panel instead of the bar widget",
     )
     parser.add_argument("--out", help="Output PNG file path (default: temp file)")
-    parser.add_argument("--theme", help="Theme name or directory containing colors.toml")
-    parser.add_argument("--language", help="Omarchy language code (for example en, da, ar)")
+    parser.add_argument(
+        "--theme",
+        help="Theme name, directory containing colors.toml, or 'current' (default: stock miasma)",
+    )
+    parser.add_argument("--language", help="Omarchy language code (default: en)")
     parser.add_argument(
         "--home",
-        help="Use an existing disposable home directory instead of creating an empty one",
+        help="Use a disposable fixture home directory instead of an empty one (must not be $HOME)",
+    )
+    parser.add_argument(
+        "--delay",
+        type=int,
+        default=0,
+        help="Extra milliseconds to wait after the widget or panel is ready",
     )
     parser.add_argument("--timeout", type=int, default=20, help="Quickshell timeout in seconds")
     return parser
@@ -493,19 +640,26 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    real_home = Path.home().resolve()
     try:
         plugin_dir = Path(args.plugin).resolve()
         entry = plugin_entry(plugin_dir)
         props = dict(parse_property(spec) for spec in args.sets)
-        if args.home is not None and (args.theme is not None or args.language is not None):
-            raise ValueError(
-                "Do not combine --home with --theme or --language; configure them inside --home."
-            )
         if args.timeout < 1:
             raise ValueError("--timeout must be at least 1 second.")
-        out_path = Path(args.out).resolve() if args.out is not None else None
-        if out_path is not None and out_path.is_dir():
-            raise ValueError(f"--out points to a directory: {out_path}")
+        if args.delay < 0:
+            raise ValueError("--delay must be 0 or greater.")
+        out_path = None
+        if args.out is not None:
+            if not args.out.strip():
+                raise ValueError("--out must be a file path.")
+            out_path = Path(args.out).expanduser()
+            if not out_path.is_absolute():
+                out_path = Path.cwd() / out_path
+            if out_path.is_symlink():
+                raise ValueError(f"--out must not be a symlink: {out_path}")
+            if out_path.is_dir():
+                raise ValueError(f"--out points to a directory: {out_path}")
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -516,32 +670,60 @@ def main(argv=None):
         return 1
 
     omarchy_path = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
-    real_home = Path.home()
 
-    with tempfile.TemporaryDirectory(prefix="omasync-look-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="omasync-look-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         runtime_dir = work / "runtime"
         runtime_dir.mkdir(mode=0o700)
         try:
             if args.home is not None:
-                run_home = Path(args.home).resolve()
-                if not run_home.is_dir():
-                    raise ValueError(f"--home directory not found: {run_home}")
+                if not args.home.strip():
+                    raise ValueError("--home must be a directory path.")
+                src_home = Path(args.home).expanduser().resolve()
+                if src_home == real_home:
+                    raise ValueError("--home must be a disposable directory, not your real home.")
+                if not src_home.is_dir():
+                    raise ValueError(f"--home directory not found: {src_home}")
+                if args.theme is not None or args.language is not None:
+                    run_home = work / "home"
+                    shutil.copytree(src_home, run_home, symlinks=True)
+                    populate_home(
+                        run_home,
+                        real_home,
+                        omarchy_path,
+                        theme=args.theme,
+                        language=args.language,
+                        apply_defaults=False,
+                    )
+                else:
+                    run_home = src_home
             else:
                 run_home = work / "home"
                 run_home.mkdir()
                 populate_home(
-                    run_home, real_home, omarchy_path, theme=args.theme, language=args.language
+                    run_home,
+                    real_home,
+                    omarchy_path,
+                    theme=args.theme,
+                    language=args.language,
+                    apply_defaults=True,
                 )
             shot_path = work / "shot.png"
-            shell_qml = build_shell_qml(entry, shot_path, props, args.panel)
+            shell_qml = build_shell_qml(
+                entry,
+                shot_path,
+                props,
+                args.panel,
+                timeout_sec=args.timeout,
+                delay_ms=args.delay,
+            )
             cfg = prepare_config(work, omarchy_path, shell_qml)
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             print(str(error), file=sys.stderr)
             return 2
 
         env = headless_env(run_home, runtime_dir, omarchy_path=omarchy_path)
-        timed_out, log_text = run_quickshell(
+        timed_out, returncode, log_text = run_quickshell(
             [quickshell, "-n", "-p", str(cfg), "--no-color"], env, args.timeout
         )
         if timed_out:
@@ -555,13 +737,17 @@ def main(argv=None):
         match = re.search(r"PREVIEW_SAVED (\d+x\d+) (\d+x\d+)", log_text)
         size, implicit = (match.group(1), match.group(2)) if match else ("", "")
         problems = collect_problems(log_text, plugin_dir, implicit=implicit, panel_mode=args.panel)
+        if returncode != 0:
+            problems.append(f"quickshell exited with status {returncode}")
 
-        if not shot_path.is_file() or shot_path.stat().st_size == 0:
+        if not match or not shot_path.is_file() or shot_path.stat().st_size == 0:
             print("The widget didn't render.", file=sys.stderr)
             for problem in collect_problems(
                 log_text, plugin_dir, implicit=implicit, panel_mode=args.panel, include_general=True
             ):
                 print(problem, file=sys.stderr)
+            if returncode != 0:
+                print(f"quickshell exited with status {returncode}", file=sys.stderr)
             return 1
 
         final_src = shot_path
@@ -572,6 +758,7 @@ def main(argv=None):
             try:
                 res = subprocess.run(
                     [magick, str(shot_path), "-resize", "200%", "-strip", str(scaled_path)],
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
@@ -590,15 +777,13 @@ def main(argv=None):
                 scaled = True
 
         strip_png_metadata(final_src)
-        if out_path is None:
-            fd, tmp_name = tempfile.mkstemp(suffix=".png", prefix="look-")
-            os.close(fd)
-            out_path = Path(tmp_name)
-        else:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(final_src, out_path)
+        try:
+            written = write_output_png(final_src, out_path)
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
 
-    print(f"screenshot: {out_path}")
+    print(f"screenshot: {written}")
     if args.panel:
         print(f"panel: {size or 'unknown'}")
     else:

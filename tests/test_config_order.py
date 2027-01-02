@@ -3,7 +3,6 @@
 import copy
 import itertools
 import json
-import os
 import re
 import subprocess
 import sys
@@ -11,6 +10,8 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+
+import test_omasync
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
@@ -93,7 +94,9 @@ for line in sys.stdin:
         print(json.dumps([False, str(exc)]), flush=True)
 """,
             ],
-            env={**os.environ, "HOME": str(cls.home), "OMARCHY_PATH": str(cls.home / "omarchy")},
+            env=test_omasync.isolated_env(
+                cls.home, git=False, extra={"OMARCHY_PATH": str(cls.home / "omarchy")}
+            ),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -348,7 +351,7 @@ for line in sys.stdin:
                         "-c",
                         f"import sys; sys.path.insert(0, {str(LIB)!r}); {code}",
                     ],
-                    env={**os.environ, "HOME": home},
+                    env=test_omasync.isolated_env(home, git=False),
                     capture_output=True,
                     text=True,
                     timeout=30,
