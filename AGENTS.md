@@ -8,10 +8,10 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 - Before your first edit, check that you are in your own worktree and that its pull request has not merged. If a T3 Code thread is in the main checkout, move it with `t3_worktree_handoff`, starting from `origin/main`. Uncommitted edits stay behind, so if there are any, ask the user what to do with them first. Use one thread, branch, and pull request for each change.
 - Branch from `origin/main` in your own worktree with a prefix that fits the work, such as `feat/…`, `fix/…`, `docs/…`, or `refactor/…`, and open the pull request against `main` with a plain title that says what changed. Keep the name T3 Code generates if it says what the branch does. Otherwise rename it before your first push, because the panel header shows it during a preview. Squash merge. After the user approves, `gh pr merge NUMBER --squash --auto` merges when the checks pass.
 - `~/Projects/omasync` is the normal live checkout and stays on `main`. Do not edit it while working in a worktree. After a merge you were asked to make, fast-forward it to `origin/main` and run `scripts/live reset`, unless a preview is live.
-- Agents may commit to and push their own branch, open pull requests, and file issues without asking. Open the pull request when the work is finished and tested, and give the user its link and anything to check in a live preview. Merging, turning on auto-merge, starting a new version, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit and merge, and set it per command.
+- Agents may commit to and push their own branch, open pull requests, and file issues without asking. Open the pull request when the work is finished and tested and has its [version](#versioning), and give the user its link and anything to check in a live preview. Merging, turning on auto-merge, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit and merge, and set it per command.
 - Check UI changes offscreen. The user previews a worktree with the **Toggle live preview** action in T3 Code, which runs `scripts/live toggle`. `scripts/live status` is always safe to run. Run `toggle`, `preview`, or `reset` only when they ask, because they change which checkout runs against the real dotfiles, and only one can be live. Never remove a worktree that is live. Ask to run `scripts/live reset` first.
-- A branch that is behind `main` is fine while you work. Before opening its pull request, or when it conflicts, merge `origin/main` into it instead of rebasing, and rerun the tests. Resolve conflicts by keeping what both sides meant to do, including both sets of changelog notes. If the changes disagree, ask the user which to keep.
-- Add changelog notes under `[Unreleased]`. Only a release pull request changes the version. Released sections are final. Merging or rebasing across a release can move your note into one without a conflict, so check where it landed and move it back.
+- A branch that is behind `main` is fine while you work. Before opening its pull request, or when it conflicts, merge `origin/main` into it instead of rebasing, and rerun the tests. Resolve conflicts by keeping what both sides meant to do, and [give your change the next version](#versioning). If the changes disagree, ask the user which to keep.
+- Every pull request gets its own version and changelog section, including documentation changes. Released sections are final.
 - Look for issues only when asked. If you notice an unrelated bug while working, search for duplicates and file it instead of fixing it there. Issues and pull requests are public, so leave out personal data. Report security problems to the user privately.
 - If CI fails on a pull request, push the fix to the same branch. Never move a published tag.
 
@@ -44,27 +44,28 @@ Use disposable homes and local remotes. Exercise setup, profile overrides, resto
 
 ## Versioning
 
-Only a release pull request bumps the version, once for everything in `[Unreleased]`, using Semantic Versioning (`MAJOR.MINOR.PATCH`) relative to the latest Git tag. Use the version the user gives, if any. CI rejects a version change in any other pull request.
-
-Choose the bump level from the scope of the unreleased changes, not from the changelog heading they sit under. New capabilities belong under `### Added`, even when they solve a problem:
+Every pull request raises the version in `manifest.json` by one step from `main`, using Semantic Versioning (`MAJOR.MINOR.PATCH`), so the version on `main` always matches what is there. CI rejects a pull request that does not. Use the version the user gives, if any. Otherwise choose the step from what the whole pull request changes:
 
 - **Major (`1.0.0`+)**: Only when explicitly requested. Stay on `0.Y.Z` otherwise.
-- **Minor (`0.Y.0`)**: New features, UI/CLI/config additions, or significant behavioral changes.
+- **Minor (`0.Y.0`)**: New features, UI/CLI/config additions, or significant behavioral changes. Put new capabilities under `### Added`, even when they solve a problem. CI rejects a patch with an `### Added` section.
 - **Patch (`0.Y.Z`)**: Isolated bug fixes, typos, documentation updates, or small polish with no new capabilities.
 
-## New versions
+Write the notes under `[Unreleased]`, then run `python scripts/bump_version.py minor` or `patch` as the last step. It moves the notes into a dated section and updates `manifest.json` and the comparison links. For later changes in the same pull request, edit that section.
 
-Start one only when the user asks. Fetch, create `release/vX.Y.Z` from `origin/main`, work through this list there, and report anything skipped.
+If another pull request merges first, yours conflicts because both added a version. Merge `origin/main`, take its `manifest.json` version and its whole `CHANGELOG.md`, put only your notes back under `[Unreleased]`, and run the script again. Keep any other `manifest.json` changes.
 
-1. Compare the full diff against the latest tag with every entry in the unreleased changelog section. Several agents may have contributed, so add what is missing and correct what later work made stale.
-2. Run every command under [Verification](#verification). Ask the user before checking the version in the live panel.
-3. Update README, `skills/omasync/SKILL.md`, in-panel Help, `shell.bash` completions, `examples/`, and `SECURITY.md` for any changed behavior.
-4. Re-render the screenshots in `docs/screenshots/` that no longer match the UI. Use invented data and the Miasma theme, look at each image, and strip its metadata.
-5. Check the whole diff, including new files and images, for personal data, secrets, and leftover debug code.
-6. Get one independent review of the final diff and fix or answer its findings.
-7. Run `python scripts/bump_version.py minor` or `patch`. It updates `manifest.json`, the dated changelog section, and the comparison links. Update any other file that names the version.
-8. Open a pull request titled `Release vX.Y.Z: short overview`. The user merges it like any other.
-
-GitHub then tests `main` and adds the annotated tag `vX.Y.Z` to that commit. Never create or move a tag by hand. If the run on `main` fails, rerun it. If it needs a fix, leave that version untagged and start the next patch version.
+After the merge, GitHub tests `main` and adds the annotated tag `vX.Y.Z` to that commit. Never create or move a tag by hand. If the run on `main` fails, rerun it. If it needs a fix, leave that version untagged and fix it in the next pull request.
 
 There are no GitHub Releases. `CHANGELOG.md` is the only place for release notes. Publish a GitHub Release only when the user asks for one.
+
+## Before opening a pull request
+
+Do what applies to the change, and report anything skipped.
+
+1. Compare the full diff against `origin/main` with your changelog notes. Add what is missing and correct what later work made stale.
+2. Run every command under [Verification](#verification).
+3. Update README, `skills/omasync/SKILL.md`, in-panel Help, `shell.bash` completions, `examples/`, and `SECURITY.md` for any changed behavior.
+4. Re-render the screenshots in `docs/screenshots/` that no longer match the UI. A different version number alone is no reason to. Use invented data and the Miasma theme, look at each image, and strip its metadata.
+5. Check the whole diff, including new files and images, for personal data, secrets, and leftover debug code.
+6. For a minor or major version, get one independent review of the final diff and fix or answer its findings.
+7. Raise the [version](#versioning).

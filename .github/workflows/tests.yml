@@ -3,26 +3,20 @@ name: Tests
 on:
   push:
     branches: [main]
-  # edited covers a new title or base branch.
   pull_request:
-    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
 
-# A new push to a pull request replaces its older run. An edit gets its own group,
-# because a canceled run for the same commit would block the merge.
+# A new push to a pull request replaces its older run.
 concurrency:
-  group: tests-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,20 +33,12 @@ jobs:
           ruff format --check --line-length 105 lib tests scripts bin/omasync
       - name: Check whitespace and conflict markers
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
-      - name: Check version, title, and changelog
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        # Reads the current title, so a rerun sees an edited one. HEAD^1 is main before the change.
+      - name: Check version and changelog
+        # HEAD^1 is main before the change.
         run: |
-          if [[ -n $NUMBER ]]; then
-            title=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
-          else
-            title=$(git log -1 --format=%s)
-          fi
           git show HEAD^1:manifest.json > "$RUNNER_TEMP/base.json"
           git show HEAD^1:CHANGELOG.md > "$RUNNER_TEMP/base.md"
-          python scripts/check_release.py --title="$title" \
+          python scripts/check_release.py \
             --base-manifest "$RUNNER_TEMP/base.json" --base-changelog "$RUNNER_TEMP/base.md"
   test:
     runs-on: ubuntu-latest

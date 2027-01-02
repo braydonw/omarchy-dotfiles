@@ -30,37 +30,39 @@ def changelog(version="0.17.0", previous="0.16.0", unreleased=""):
 
 
 class ReleaseCheckTests(unittest.TestCase):
-    def release(self, title="Release v0.17.0: add things", version="0.17.0", base="0.16.0", text=None):
+    def release(self, version="0.17.0", base="0.16.0", text=None):
         released = f"## [Unreleased]\n\n## [{base}] - 2027-02-03\n\n### Added\n\n- Thing.\n"
-        return check_release.check_change(
-            title, version, base, text or changelog(version, base), released
-        )
+        return check_release.check_change(version, base, text or changelog(version, base), released)
 
     def test_valid_releases(self):
-        self.assertEqual(self.release(), [])
-        for version in ("0.16.1", "1.0.0"):
-            self.assertEqual(self.release(f"Release v{version}: x (#14)", version), [])
+        for version in ("0.17.0", "1.0.0"):
+            self.assertEqual(self.release(version), [])
+        fixed = changelog("0.16.1").replace("### Added", "### Fixed", 1)
+        self.assertEqual(self.release("0.16.1", text=fixed), [])
 
-    def test_bad_titles(self):
-        for title in (
-            "Add things",
-            "Release 0.17.0: add things",
-            "Release v0.17.0",
-            "Release v0.17.0: ",
-            "Release v0.16.1: add things",
-            "Release v0.17.0: (#14)",
-            "Release v0.17.0: add things (#14) ",
-            "Release v0.017.0: add things",
-        ):
-            with self.subTest(title=title):
-                self.assertEqual(len(self.release(title)), 1)
+    def test_every_change_needs_a_new_version(self):
+        for text in (changelog("0.16.0", "0.15.0"), changelog("0.16.0", "0.15.0", "\n- New.\n")):
+            errors = self.release("0.16.0", text=text)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("needs a new version", errors[0])
+
+    def test_new_capabilities_need_a_minor_version(self):
+        self.assertIn("Use a minor version", "".join(self.release("0.16.1")))
 
     def test_bad_version_steps(self):
-        for version in ("0.16.0", "0.15.9", "0.16.2", "0.17.1", "0.18.0", "1.0.1"):
+        for version in ("0.15.9", "0.16.2", "0.17.1", "0.18.0", "1.0.1"):
             with self.subTest(version=version):
-                self.assertIn(
-                    "does not follow", "".join(self.release(f"Release v{version}: x", version))
-                )
+                self.assertIn("does not follow", "".join(self.release(version)))
+        for version in ("", "0.17", "0.017.0", "0.17.0-rc1"):
+            with self.subTest(version=version):
+                self.assertIn("1.2.3", self.release(version)[0])
+
+    def test_two_pull_requests_cannot_share_a_version(self):
+        # Keeping both sides of a changelog conflict leaves the version main already has.
+        main = changelog("0.17.0")
+        both = main.replace("## [0.17.0]", "## [0.17.0] - 2027-02-04\n\n- Mine.\n\n## [0.17.0]", 1)
+        self.assertTrue(check_release.check_change("0.17.0", "0.17.0", both, main))
+        self.assertTrue(check_release.check_change("0.18.0", "0.17.0", both, main))
 
     def test_changelog_must_match(self):
         self.assertTrue(self.release(text=changelog(unreleased="\n- Left behind.\n")))
@@ -70,20 +72,6 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(self.release(text=changelog().replace("- Thing.\n", "", 1)))
         self.assertTrue(self.release(text=changelog().replace("## [0.16.0] - 2027-02-03\n", "")))
         self.assertTrue(self.release(text=changelog().replace("v0.17.0...HEAD", "v0.16.0...HEAD")))
-
-    def test_other_changes_keep_the_version(self):
-        check = check_release.check_change
-        for title in (
-            "Add things",
-            "Add things (#14)",
-            "Release the lock sooner",
-            "Release version text (#21)",
-        ):
-            self.assertEqual(check(title, "0.16.0", "0.16.0", "", ""), [])
-        self.assertEqual(len(check("Add things", "0.17.0", "0.16.0", "", "")), 1)
-        self.assertTrue(check("Release v0.16.0: x", "0.16.0", "0.16.0", "", ""))
-        self.assertIn("1.2.3", check("Release v0.17.0-rc1: x", "0.17.0-rc1", "0.16.0", "", "")[0])
-        self.assertTrue(check("Add things", "", "0.16.0", "", ""))
 
     def test_released_notes_are_final(self):
         released = changelog()
@@ -104,23 +92,28 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertIn("[0.17.0]", check(moved, released)[0])
 
     def test_current_files_are_consistent(self):
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        version = check_release.manifest_version(ROOT / "manifest.json")
+        previous = check_release.sections(text)[2][0].partition("]")[0].removeprefix("[")
+        self.assertEqual(check_release.check_changelog(text, version, previous), [])
         same = ["--base-manifest", str(ROOT / "manifest.json")]
         same += ["--base-changelog", str(ROOT / "CHANGELOG.md")]
-        self.assertEqual(check_release.main(["--title", "Add things", *same]), 0)
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(check_release.main(["--title", "Release v0.0.1: x", *same]), 1)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(check_release.main(same), 1)
+        self.assertIn("needs a new version", errors.getvalue())
 
 
 class VersionTests(unittest.TestCase):
     def test_bump(self):
         manifest = '{\n  "version": "0.17.0"\n}\n'
-        text = changelog(unreleased="\n### Added\n\n- New.\n")
         for wanted, version in (("minor", "0.18.0"), ("patch", "0.17.1"), ("1.0.0", "1.0.0")):
+            kind = "Fixed" if wanted == "patch" else "Added"
+            text = changelog(unreleased=f"\n### {kind}\n\n- New.\n")
             with self.subTest(wanted=wanted):
                 new, new_manifest, new_text = bump_version.bump(manifest, text, wanted, "2027-03-04")
                 self.assertEqual((new, json.loads(new_manifest)["version"]), (version, version))
                 self.assertIn(
-                    f"## [Unreleased]\n\n## [{version}] - 2027-03-04\n\n### Added\n\n- New.", new_text
+                    f"## [Unreleased]\n\n## [{version}] - 2027-03-04\n\n### {kind}\n\n- New.", new_text
                 )
                 self.assertIn(f"/compare/v0.17.0...v{version}\n", new_text)
         for wanted in ("0.19.0", "0.17.0", "major", "1"):

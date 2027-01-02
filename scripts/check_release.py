@@ -1,4 +1,4 @@
-"""Check the version, title, and changelog of a change to main. CI only."""
+"""Check the version and changelog of a change to main. CI only."""
 
 import argparse
 import json
@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9]\d*)"
-TITLE = re.compile(rf"Release v({NUMBER}\.{NUMBER}\.{NUMBER}): \S(?:.*\S)?")
 
 
 def parts(version):
@@ -19,16 +18,6 @@ def parts(version):
 def next_versions(version):
     major, minor, patch = parts(version)
     return {(major, minor, patch + 1), (major, minor + 1, 0), (major + 1, 0, 0)}
-
-
-def check_title(title, version):
-    # GitHub adds the pull request number when it merges.
-    match = TITLE.fullmatch(re.sub(r" \(#\d+\)$", "", title))
-    if not match:
-        return [f"Use the title 'Release v{version}: short overview'. Found: {title!r}"]
-    if match[1] != version:
-        return [f"The title says v{match[1]}, but manifest.json says {version}."]
-    return []
 
 
 def sections(text):
@@ -42,7 +31,7 @@ def sections(text):
 
 
 def check_released(text, base_text, version=""):
-    """Released sections are final. VERSION is the one a release pull request adds."""
+    """Released sections are final. VERSION is the one this change adds."""
     now, released = (
         [pair for pair in sections(source) if pair[0] != "[Unreleased]"] for source in (text, base_text)
     )
@@ -71,6 +60,10 @@ def check_changelog(text, version, previous):
         )
     elif not re.search(r"^- \S", found[1][1], re.MULTILINE):
         errors.append(f"The changelog section for {version} is empty.")
+    elif parts(version)[2] and "### Added" in found[1][1].splitlines():
+        errors.append(
+            f"{version} is a patch, but its changelog has an Added section. Use a minor version."
+        )
     if not headings[2].startswith(f"[{previous}] - "):
         errors.append(
             f"The changelog section after {version} must be {previous}. Found: {headings[2]!r}"
@@ -81,20 +74,14 @@ def check_changelog(text, version, previous):
     return errors
 
 
-def check_change(title, version, base_version, changelog, base_changelog):
+def check_change(version, base_version, changelog, base_changelog):
     """Return problems with a pull request into main, or with the commit it became."""
     if not re.fullmatch(rf"{NUMBER}\.{NUMBER}\.{NUMBER}", version):
         return [f"The version in manifest.json must look like 1.2.3. Found: {version!r}"]
-    added = version if version != base_version else ""
-    errors = check_released(changelog, base_changelog, added)
-    if not added and not re.match(r"Release v\d", title):
-        return errors
-    if not title.startswith("Release"):
-        return [
-            *errors,
-            f"Only a release pull request changes the version. Put it back to {base_version}.",
-        ]
-    errors += check_title(title, version)
+    if version == base_version:
+        problem = f"Every pull request needs a new version, and main already has {version}."
+        return [f"{problem} Add changelog notes, then run: python scripts/bump_version.py minor|patch"]
+    errors = check_released(changelog, base_changelog, version)
     if parts(version) not in next_versions(base_version):
         errors.append(
             f"{version} does not follow {base_version}. Raise one number and reset the ones after it."
@@ -108,12 +95,10 @@ def manifest_version(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--title", required=True)
     parser.add_argument("--base-manifest", required=True)
     parser.add_argument("--base-changelog", required=True)
     args = parser.parse_args(argv)
     errors = check_change(
-        args.title,
         manifest_version(ROOT / "manifest.json"),
         manifest_version(args.base_manifest),
         (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),

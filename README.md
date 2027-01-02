@@ -382,7 +382,7 @@ Before uninstalling, disable `omasync.timer` with `systemctl --user disable --no
 
 ## Development
 
-Work happens on branches, and each pull request merges into `main`. The panel header shows the version, or the branch name when the plugin runs from any other branch. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches. Each pull request merges into `main` with its own version and changelog notes. The panel header shows the version, or the branch name when the plugin runs from any other branch. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v
