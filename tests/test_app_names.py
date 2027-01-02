@@ -484,6 +484,87 @@ assert apps.saved_name([omarchy_emacs], "emacs", "packages") == "omarchy-emacs"
             self.cli("--dry-run", "apps", "remove", "ember"), ["sudo", "pacman", "-R", "--", "ember"]
         )
 
+    def test_a_protected_package_cannot_be_saved_for_removal(self):
+        self.fake_pacman(
+            installed={"git": "git", "yay": "yay-bin", "yay-bin": "yay-bin", "ember": "ember"},
+            repository={"linux": "linux"},
+        )
+        # The last name is protected even where it is not installed.
+        for typed, real in (("git", "git"), ("yay", "yay-bin"), ("yay-bin", "yay-bin"), ("linux",) * 2):
+            failure = self.remember(typed, "remove", fail=True)
+            self.assertEqual(failure, f"{real} is a protected package, so Omasync never removes it.")
+        # A recorded AUR package is saved without a lookup, but it is still protected.
+        self.write(".local/state/omasync/aur.json", '["yay-bin", "ember"]')
+        self.assertIn("protected package", self.remember("yay-bin", "remove", fail=True))
+        self.assertEqual(self.remember("ember", "remove"), "ember")
+        for action in ("install", "ignore", "forget"):
+            self.assertEqual(self.remember("git", action), "git")
+        self.assertEqual(self.saved("remove"), ["ember"])
+        # So is one that the settings file pins to the AUR.
+        self.write(".local/state/omasync/aur.json", "[]")
+        self.config.write_text('version = 1\n[apps]\naur = ["yay-bin"]\n')
+        self.assertIn("protected package", self.remember("yay-bin", "remove", fail=True))
+        # Omasync's own plugin is protected too, but it is not a package.
+        manifest = '{"id": "braydonw.omasync", "name": "Omasync", "version": "1.0.0"}'
+        plugin = self.write(".config/omarchy/plugins/braydonw.omasync/manifest.json", manifest).parent
+        self.cmd("git", "init", "-q", str(plugin))
+        self.cmd(
+            *("git", "-C", str(plugin), "remote", "add", "origin"),
+            "https://github.com/braydonw/omasync",
+        )
+        self.config.write_text(
+            'version = 1\n[plugins]\ninstall = ["https://github.com/braydonw/omasync"]\n'
+        )
+        self.assertEqual(self.remember("Omasync", "remove", fail=True), "Unknown preference")
+
+    def test_a_protected_package_named_like_another_app_keeps_both_rules(self):
+        self.fake_pacman(installed={"hex": "hex", "yay": "hex"}, repository={"hex-bin": "hex-bin"})
+        for recorded in ("[]", '["hex"]'):
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text('[apps]\ninstall = ["hex-bin"]\n')
+            self.assertIn("hex is a protected package", self.remember("hex", "remove", fail=True))
+            self.assertIn("omasync apps remember hex aur", self.remember("hex", "install", fail=True))
+            self.assertIn("reads hex as hex-bin", self.remember("hex", "ignore", fail=True))
+            self.assertIn("Nothing is saved for the hex", self.remember("hex", "forget", fail=True))
+            self.assertEqual(self.saved("install"), ["hex-bin"])
+
+    def test_the_plan_explains_a_saved_removal_of_a_protected_package(self):
+        self.fake_pacman(
+            installed={"git": "git", "yay": "yay-bin", "yay-bin": "yay-bin", "ember": "ember"},
+            defaults=["yay"],
+        )
+        local = self.write(".config/omasync/local.toml", '[apps]\nremove = ["yay"]\n')
+        self.config.write_text('version = 1\n[apps]\nremove = ["git", "linux"]\n')
+        plan = self.cli("plan")
+        # A protected package that is not installed already matches the choice.
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in plan], [("package-protected", r) for r in ("git", "yay")]
+        )
+        self.assertTrue(all(r["advisory"] for r in plan))
+        text = self.cmd(CLI, "plan")
+        self.assertIn("Omasync never removes it", text)
+        self.assertNotIn("omasync apply", text)
+        self.assertEqual(self.cli("--yes", "apply")["applied"], 0)
+        # Each row names the command that clears it.
+        for row, scope in zip(plan, ("shared", "local")):
+            command = f"omasync apps remember {row['name']} forget {scope}"
+            self.assertIn(command, row["value"])
+            self.cli(*command.split()[1:])
+        self.assertEqual(self.cli("plan"), [])
+        self.assertNotIn("yay", local.read_text())
+        # A choice in a profile that is not active names that profile.
+        desk = self.write(".config/omasync/profiles/desk.toml", '[apps]\nremove = ["git"]\n')
+        (row,) = self.cli("plan", "desk")
+        self.assertIn("omasync apps remember git forget desk", row["value"])
+        self.cli("apps", "remember", "git", "forget", "desk")
+        self.assertNotIn("git", desk.read_text())
+        self.config.write_text('version = 1\n[apps]\nremove = ["ember", "yay-bin"]\n')
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan")],
+            [("package-protected", "yay-bin"), ("remove", "ember")],
+        )
+        self.assertIn("omasync apply", self.cmd(CLI, "plan"))
+
     def test_launcher_previews_agree_with_real_command(self):
         omarchy = Path(self.env["OMARCHY_PATH"])
         (omarchy / "default/regions/us").mkdir(parents=True, exist_ok=True)

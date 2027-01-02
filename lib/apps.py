@@ -1192,6 +1192,10 @@ def _protected_packages():
     return PROTECTED | set(out.split())
 
 
+def _refuse_protected_removal(package):
+    raise ValueError(f"{package} is a protected package, so Omasync never removes it.")
+
+
 def _package_row(rows, key, *, installed=False, protected=False):
     """Return the listed row with exact name key, or a catalog/package row without fuzzy matching."""
     protected = protected or any(r.get("provider") == key and r.get("protected") for r in rows)
@@ -1298,6 +1302,8 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
         )
 
     if action != "packages" and key in known:
+        if action == "remove" and key in _protected_packages():
+            _refuse_protected_removal(key)
         if action == "forget":
             check_saved(key)
         elif misread(key):
@@ -1310,6 +1316,10 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
+    # A plugin or theme matched by its displayed name is not a package. Saving it has its own error.
+    extra = saved.startswith(("plugin:", "theme:"))
+    if action == "remove" and row.get("protected") and not extra:
+        _refuse_protected_removal(row.get("provider") or saved)
 
     if action == "forget" and saved in saved_in_scope:
         # A displayed name is not a saved name, so clear the entry itself.

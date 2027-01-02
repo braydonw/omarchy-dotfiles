@@ -4,8 +4,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-## [0.19.2] - 2027-01-02
-
 ### Fixed
 
 - `omasync apps remember NAME install` no longer saves a package whose name Omasync reads as another app, such as `emacs` for `omarchy-emacs`, which made the plan install the other app. It now refuses and points to `packages`, or to `aur` for an AUR package, in the scope you chose. **Keep installed** in the panel shows the same message. `remove` and `ignore` also refuse such a name on this machine when only the active profile lists it under `packages` or `aur`.
@@ -13,6 +11,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Ignoring such a package after its installer fails no longer stops `apply` or ignores the other app. Omasync says why it cannot be ignored and asks again.
 - `omasync apps remember NAME forget` accepts the displayed name of such a package. When nothing is saved for it in that scope, Omasync says so instead of clearing the other app's choice.
 - A settings file that lists such a package under both `install` and `packages` or `aur` no longer overrides the choice for the other app.
+
+## [0.19.2] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME remove` refuses protected packages, such as `git`, and installed packages that provide one, such as `yay-bin`. Before, it reported success but the package was never removed. `omasync plan` and `omasync apply` now list a removal that is already saved for one, and how to clear it.
 
 ## [0.19.1] - 2027-01-02
 

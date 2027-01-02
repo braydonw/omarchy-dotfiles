@@ -1036,6 +1036,18 @@ def save_defaults(kind, scope=None, *, dry_run=False, expect_review=None):
     return {"saved": [change["name"] for change in changes], "defaults": default_rows()}
 
 
+def _protected_removal(row):
+    """Explain a saved removal that Omasync will never run."""
+    scope = row.get("preference_scope")
+    clear = f"omasync apps remember {row['name']} forget" + (f" {scope}" if scope else "")
+    return {
+        "kind": "package-protected",
+        "advisory": True,
+        "name": row["name"],
+        "value": f"Protected package. Omasync never removes it. To clear this choice, run {clear}.",
+    }
+
+
 def operations(cfg, provenance=None):
     result = []
     extra_snap = extras.snapshot()
@@ -1059,6 +1071,8 @@ def operations(cfg, provenance=None):
             r["desired"] == "install" and r.get("change")
         ):
             if r["desired"] == "remove" and not apps.can_remove(r):
+                if r.get("protected") and not r["name"].startswith("launcher:"):
+                    result.append(_protected_removal(r))
                 continue
             if r["desired"] == "install" and not apps.can_install(r):
                 continue
