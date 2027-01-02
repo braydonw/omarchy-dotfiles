@@ -1265,8 +1265,11 @@ def _only_provider(key):
     return provider
 
 
-def saved_name(rows, key, action, known=(), saved_in_scope=()):
-    """Return the real name to save for a typed app name. known holds recorded AUR names."""
+def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
+    """Return the real name to save for a typed app name.
+
+    known holds recorded AUR names, and pinned holds the exact names that the saved file can rely on.
+    """
     # Errors never repeat a name that is not a package name, because it could be a private URL.
     valid = app_catalog.is_package_name(key)
     if action == "aur":
@@ -1281,9 +1284,8 @@ def saved_name(rows, key, action, known=(), saved_in_scope=()):
         return saved
 
     def misread(name):
-        # Only apps.packages and apps.aur keep a name such as emacs from meaning omarchy-emacs.
-        literal = row.get("manual") or row.get("aur")
-        return key != name and canonical_key(name) != name and not literal
+        # Without a pin, a name such as emacs means omarchy-emacs.
+        return key != name and canonical_key(name, pinned=pinned) != name
 
     if action == "forget" and saved in saved_in_scope:
         return key if misread(saved) else saved

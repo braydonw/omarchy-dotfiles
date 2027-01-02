@@ -712,6 +712,17 @@ def _remember_launcher(
     return result
 
 
+def pinned_names(scope):
+    """Return the exact package names saved in this scope and the layers below it."""
+    layers = [SHARED]
+    if scope == "local" and profile() != "shared":
+        layers.append(layer(profile()))
+    if scope != "shared":
+        layers.append(layer(scope))
+    tables = [load(file).get("apps", {}) for file in layers]
+    return {item for table in tables for group in ("aur", "packages") for item in table.get(group, [])}
+
+
 def remember(
     key,
     action,
@@ -780,15 +791,7 @@ def remember(
     require(expect_review is None, NOT_REVIEWED)
     require(action in SCHEMA["apps"] + ("forget",), "Unknown preference")
     old = load(file).get("apps", {})
-    prior_pinned = set()
-    check_layers = [load(SHARED)]
-    if scope != "shared":
-        if scope == "local" and profile() != "shared":
-            check_layers.append(load(layer(profile())))
-        check_layers.append(load(file))
-    for src in check_layers:
-        tbl = src.get("apps", {})
-        prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
+    prior_pinned = pinned_names(scope)
     old_pinned = set(old.get("aur", [])) | set(old.get("packages", []))
     target = identity("apps", item, action, pinned=prior_pinned)
     write_group = action

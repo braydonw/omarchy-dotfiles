@@ -149,6 +149,18 @@ for action in ("install", "remove", "ignore", "forget"):
             self.config.write_text(f'[apps]\ninstall = ["{name}"]\n')
             self.remember("sample-editor", "forget")
             self.assertEqual(self.saved("install"), [name])
+        # A pin on this machine does not reach the other machines that read the shared file.
+        local = self.write(".config/omasync/local.toml", '[apps]\npackages = ["emacs"]\n')
+        self.config.write_text("version = 1\n")
+        self.assertIn("packages", self.remember("sample-editor", "install", "shared", fail=True))
+        self.assertEqual(self.remember("sample-editor", "install", "local"), "emacs")
+        self.config.write_text('[apps]\ninstall = ["emacs"]\n')
+        self.remember("sample-editor", "forget", "shared")
+        self.assertEqual(self.saved("install"), ["emacs"])
+        # A shared pin does reach local settings.
+        local.unlink()
+        self.config.write_text('[apps]\npackages = ["emacs"]\n')
+        self.assertEqual(self.remember("sample-editor", "install", "local"), "emacs")
 
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """
