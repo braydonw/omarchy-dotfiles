@@ -175,6 +175,13 @@ def merge(layers, local_layer=None):
                         out.setdefault(key, []).append(v)
                 continue
             out = cfg.setdefault(section, {})
+            if section == "apps":
+                # A pin makes the name literal in the whole file, whatever the order of its lists.
+                for group in ("aur", "packages"):
+                    entries = table.get(group)
+                    pinned |= (
+                        {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
+                    )
             for key, val in table.items():
                 require(key in SCHEMA[section], f"Unknown setting: {section}.{key}")
                 if section == "defaults":
@@ -215,8 +222,6 @@ def merge(layers, local_layer=None):
                                 for x in entries
                                 if identity(section, x, group, pinned=pinned) != resolved
                             ]
-                        if section == "apps" and key in ("aur", "packages"):
-                            pinned.add(v)
                         out.setdefault(key, []).append(v)
     stock_names = {title for titles in launchers.stock_preferences(cfg).values() for title in titles}
     launcher_names = set(launchers.definitions(cfg))
@@ -294,13 +299,13 @@ def config_with_provenance(which=None):
     pinned = set()
     for scope_name, source in data:
         apps_table = source.get("apps", {})
+        # A pin makes the name literal in the whole file, whatever the order of its lists.
+        pinned |= {v for group in ("aur", "packages") for v in apps_table.get(group, [])}
         for group, entries in apps_table.items():
             if group in ("install", "remove", "aur", "packages"):
                 action = "remove" if group == "remove" else "install"
                 for v in entries:
                     k = identity("apps", v, group, pinned=pinned)
-                    if group in ("aur", "packages"):
-                        pinned.add(v)
                     history.setdefault(k, []).append((scope_name, action))
             elif group == "ignore":
                 for v in entries:
@@ -798,16 +803,25 @@ def remember(
     for src in check_layers:
         tbl = src.get("apps", {})
         prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
-    old_pinned = set(old.get("aur", [])) | set(old.get("packages", []))
     target = identity("apps", item, action, pinned=prior_pinned)
+    aliased = apps.PACKAGE_ALIASES.get(item, item)
     write_group = action
     if action == "install":
         if target in old.get("packages", []):
             write_group = "packages"
         elif target in old.get("aur", []):
             write_group = "aur"
-    if action in ("remove", "ignore") and (item not in prior_pinned or item in old_pinned):
-        aliased = apps.PACKAGE_ALIASES.get(item, item)
+        elif aliased != item and item in prior_pinned:
+            # Another file holds the pin. Repeat it here, so the name keeps its meaning without that file.
+            write_group = next(
+                k
+                for src in reversed(check_layers)
+                for k in ("packages", "aur")
+                if item in src.get("apps", {}).get(k, [])
+            )
+    # A local choice outlives the active profile, so only a shared pin keeps its name literal.
+    shared_pinned = lasting_pins("shared") if scope != "shared" else set()
+    if action in ("remove", "ignore") and item not in shared_pinned:
         require(
             aliased == item,
             f"{item} aliases {aliased} in apps.{action}; use {aliased} for the Omarchy package or manage {item} directly.",
@@ -824,6 +838,8 @@ def remember(
     # One layer holds one choice per package, whichever of its names was saved.
     # An entry that is read as another app, such as emacs for omarchy-emacs, is not one of them.
     lasting = lasting_pins(scope)
+    # Once this file pins the name, an older entry with it means this package too, so replace it.
+    next_pinned = prior_pinned | ({item} if write_group in ("aur", "packages") else set())
     same = apps.same_package(
         target,
         (
@@ -845,7 +861,7 @@ def remember(
         entries = [
             x
             for x in old.get(k, [])
-            if x not in same and identity("apps", x, k, pinned=prior_pinned) != target
+            if x not in same and identity("apps", x, k, pinned=next_pinned) != target
         ]
         if k == write_group:
             entries.append(item)
@@ -1020,6 +1036,18 @@ def save_defaults(kind, scope=None, *, dry_run=False, expect_review=None):
     return {"saved": [change["name"] for change in changes], "defaults": default_rows()}
 
 
+def _protected_removal(row):
+    """Explain a saved removal that Omasync will never run."""
+    scope = row.get("preference_scope")
+    clear = f"omasync apps remember {row['name']} forget" + (f" {scope}" if scope else "")
+    return {
+        "kind": "package-protected",
+        "advisory": True,
+        "name": row["name"],
+        "value": f"Protected package. Omasync never removes it. To clear this choice, run {clear}.",
+    }
+
+
 def operations(cfg, provenance=None):
     result = []
     extra_snap = extras.snapshot()
@@ -1043,6 +1071,8 @@ def operations(cfg, provenance=None):
             r["desired"] == "install" and r.get("change")
         ):
             if r["desired"] == "remove" and not apps.can_remove(r):
+                if r.get("protected") and not r["name"].startswith("launcher:"):
+                    result.append(_protected_removal(r))
                 continue
             if r["desired"] == "install" and not apps.can_install(r):
                 continue
@@ -1174,11 +1204,15 @@ def apply(which, confirm, choose, recover=None, *, trust_plugins=False):
                     if not recover:
                         raise
                     action = recover(key, str(e))
+                    while action == "ignore":
+                        try:
+                            remember(key, "ignore", "local")
+                            break
+                        except ValueError as refused:  # Say why, and ask again.
+                            action = recover(key, str(refused))
                     if action == "retry":
                         continue
-                    if action == "ignore":
-                        remember(key, "ignore", "local")
-                    elif action != "skip":
+                    if action not in ("ignore", "skip"):
                         raise
                     skipped.append(key)
                     break
