@@ -7,12 +7,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - The panel header shows the Omasync version, or the branch name when it runs from a development branch. `omasync status --json` reports both under `omasync`.
-- For development, `scripts/live toggle` keeps running while a preview is live and goes back to the main checkout when it stops.
+- For development, `scripts/live toggle` keeps running while a preview is live and goes back to the main checkout when it stops. A notification says when a preview starts and ends.
 
 ### Changed
 
-- Preview notifications start with "Omasync preview" and name only the branch, so they fit.
-- The README explains how to reload a linked checkout, and its header is centered with badges in the logo colors.
+- The README explains how to reload a linked checkout.
 
 ## [0.16.0] - 2027-01-01
 
