@@ -1,4 +1,4 @@
-"""Check versions and titles for pull requests and commits on main. CI only."""
+"""Check the version, title, and changelog of a change to main. CI only."""
 
 import argparse
 import json
@@ -42,9 +42,9 @@ def sections(text):
     return found
 
 
-def check_released(text, main_text):
+def check_released(text, base_text):
     """Released sections are final. Merges can move a new entry into one without a conflict."""
-    released = sections(main_text)
+    released = sections(base_text)
     return [
         f"The changelog section {heading} is already released and must match main. Move new entries to [Unreleased]."
         for heading, body in sections(text).items()
@@ -79,20 +79,22 @@ def check_changelog(text, version, previous):
     return errors
 
 
-def check_pr(base, title, version, base_version, main_version, changelog, main_changelog):
-    """Return problems with a pull request into main or dev."""
-    errors = check_released(changelog, main_changelog)
-    if base == "main":
-        errors += check_title(title, version)
-        if parts(version) not in next_versions(base_version):
-            errors.append(
-                f"{version} does not follow {base_version}. Raise one number and reset the ones after it."
-            )
-        return errors + check_changelog(changelog, version, base_version)
-    # After a release, a sync pull request brings main's version into dev.
-    if version not in (base_version, main_version):
-        errors.append(f"Only a release pull request changes the version. Put it back to {base_version}.")
-    return errors
+def check_change(title, version, base_version, changelog, base_changelog):
+    """Return problems with a pull request into main, or with the commit it became."""
+    errors = check_released(changelog, base_changelog)
+    if version == base_version and not title.startswith("Release v"):
+        return errors
+    if not title.startswith("Release"):
+        return [
+            *errors,
+            f"Only a release pull request changes the version. Put it back to {base_version}.",
+        ]
+    errors += check_title(title, version)
+    if parts(version) not in next_versions(base_version):
+        errors.append(
+            f"{version} does not follow {base_version}. Raise one number and reset the ones after it."
+        )
+    return errors + check_changelog(changelog, version, base_version)
 
 
 def manifest_version(path):
@@ -101,35 +103,17 @@ def manifest_version(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commit = commands.add_parser("commit")
-    commit.add_argument("--title", required=True)
-    pr = commands.add_parser("pr")
-    pr.add_argument("--title", required=True)
-    pr.add_argument("--base", required=True)
-    pr.add_argument("--base-manifest", required=True)
-    pr.add_argument("--main-manifest", required=True)
-    pr.add_argument("--main-changelog", required=True)
-    dev = commands.add_parser("dev")
-    dev.add_argument("--main-changelog", required=True)
+    parser.add_argument("--title", required=True)
+    parser.add_argument("--base-manifest", required=True)
+    parser.add_argument("--base-changelog", required=True)
     args = parser.parse_args(argv)
-
-    version = manifest_version(ROOT / "manifest.json")
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    if args.command == "commit":
-        errors = check_title(args.title, version)
-    elif args.command == "dev":
-        errors = check_released(changelog, Path(args.main_changelog).read_text(encoding="utf-8"))
-    else:
-        errors = check_pr(
-            args.base,
-            args.title,
-            version,
-            manifest_version(args.base_manifest),
-            manifest_version(args.main_manifest),
-            changelog,
-            Path(args.main_changelog).read_text(encoding="utf-8"),
-        )
+    errors = check_change(
+        args.title,
+        manifest_version(ROOT / "manifest.json"),
+        manifest_version(args.base_manifest),
+        (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+        Path(args.base_changelog).read_text(encoding="utf-8"),
+    )
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0

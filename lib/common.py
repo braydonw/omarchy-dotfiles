@@ -187,6 +187,29 @@ def printable(value):
     return value
 
 
+def build_info(root=ROOT):
+    """Return the version and Git branch of the Omasync checkout in ROOT, without running Git."""
+    info = {"version": "", "branch": ""}
+    try:
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        info["version"] = str(manifest["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        git_dir = root / ".git"
+        # In a linked worktree, .git is a file that names the real directory.
+        if git_dir.is_file():
+            git_dir = root / git_dir.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return info
+    if head.startswith("ref: refs/heads/"):
+        info["branch"] = head.removeprefix("ref: refs/heads/")
+    elif re.fullmatch(r"[0-9a-f]{40,64}", head):
+        info["branch"] = head[:7]
+    return info
+
+
 def scrubbed_git_env(extra=None):
     """Return an environment with all ambient GIT_* variables removed."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

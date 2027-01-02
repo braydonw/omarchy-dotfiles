@@ -8,6 +8,19 @@ RowLayout {
   Layout.fillWidth: true
   spacing: Style.space(9)
   Label { text: panel.t("title"); font.pixelSize: Style.font.title; font.bold: true }
+  TipLabel {
+    visible: !!text
+    text: panel.buildBranch ? panel.buildBranch : panel.build.version ? "v" + panel.build.version : ""
+    tip: panel.buildBranch ? panel.t("tip.buildBranch").arg(panel.buildBranch).arg(panel.build.version || "") : panel.t("tip.version").arg(panel.build.version || "")
+    color: panel.buildBranch ? panel.accent : panel.ink
+    opacity: panel.buildBranch ? 1 : 0.6
+    font.pixelSize: Style.font.bodySmall
+    // Takes only the free space, and keeps the end of a long branch name.
+    elide: Text.ElideLeft
+    Layout.fillWidth: true
+    Layout.minimumWidth: Math.min(implicitWidth, Style.space(40))
+    Layout.maximumWidth: Math.ceil(implicitWidth)
+  }
   Rectangle {
     visible: !!panel.s.branch || !!panel.s.profile
     implicitWidth: 1

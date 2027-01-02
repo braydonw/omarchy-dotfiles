@@ -18,6 +18,9 @@ Item {
   readonly property color urgent: Commons.Color.urgent
   readonly property color selectedFill: Style.selectedFillFor(ink, accent)
   readonly property var s: host.summary
+  readonly property var build: host.build || ({})
+  // Releases run from main. Any other branch is a development checkout.
+  readonly property string buildBranch: build.branch && build.branch !== "main" ? build.branch : ""
   readonly property bool hasStatusError: !!(s && (s.statusError || (!s.ready && s.error)))
   readonly property bool hasTimerWarning: !!(ready && !hasStatusError && s.timer && (s.timer.state === "inactive" || s.timer.state === "error"))
   readonly property string timerWarnHeadline: {

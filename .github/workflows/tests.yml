@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     tags: ['v*']
   # edited covers a new title or base branch.
   pull_request:
@@ -39,31 +39,22 @@ jobs:
           ruff format --check --line-length 105 lib tests scripts bin/omasync
       - name: Check whitespace and conflict markers
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
-      - name: Check pull request version and title
-        if: github.event_name == 'pull_request'
+      - name: Check version, title, and changelog
+        if: github.ref_type != 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.base_ref }}
           NUMBER: ${{ github.event.pull_request.number }}
-        # Reads the current title, so a rerun sees an edited one.
+        # Reads the current title, so a rerun sees an edited one. HEAD^1 is main before the change.
         run: |
-          title=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          if [[ -n $NUMBER ]]; then
+            title=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          else
+            title=$(git log -1 --format=%s)
+          fi
           git show HEAD^1:manifest.json > "$RUNNER_TEMP/base.json"
-          git fetch --quiet --depth=1 origin refs/heads/main
-          git show FETCH_HEAD:manifest.json > "$RUNNER_TEMP/main.json"
-          git show FETCH_HEAD:CHANGELOG.md > "$RUNNER_TEMP/main.md"
-          python scripts/check_release.py pr --title="$title" --base="$BASE" \
-            --base-manifest "$RUNNER_TEMP/base.json" --main-manifest "$RUNNER_TEMP/main.json" \
-            --main-changelog "$RUNNER_TEMP/main.md"
-      - name: Check that merges left released notes alone
-        if: github.ref == 'refs/heads/dev'
-        run: |
-          git fetch --quiet --depth=1 origin refs/heads/main
-          git show FETCH_HEAD:CHANGELOG.md > "$RUNNER_TEMP/main.md"
-          python scripts/check_release.py dev --main-changelog "$RUNNER_TEMP/main.md"
-      - name: Check release commit message
-        if: github.ref == 'refs/heads/main'
-        run: python scripts/check_release.py commit --title="$(git log -1 --format=%s)"
+          git show HEAD^1:CHANGELOG.md > "$RUNNER_TEMP/base.md"
+          python scripts/check_release.py --title="$title" \
+            --base-manifest "$RUNNER_TEMP/base.json" --base-changelog "$RUNNER_TEMP/base.md"
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15

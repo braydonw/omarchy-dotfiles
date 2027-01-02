@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import os
 import signal
 import subprocess
@@ -8,9 +11,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "lib")]
 
 import check_release
+from common import build_info
 
 ID = "braydonw.omasync"
 
@@ -27,8 +31,8 @@ def changelog(version="0.17.0", previous="0.16.0", unreleased=""):
 class ReleaseCheckTests(unittest.TestCase):
     def release(self, title="Release v0.17.0: add things", version="0.17.0", base="0.16.0", text=None):
         released = changelog(base, "0.15.0")
-        return check_release.check_pr(
-            "main", title, version, base, base, text or changelog(version, base), released
+        return check_release.check_change(
+            title, version, base, text or changelog(version, base), released
         )
 
     def test_valid_releases(self):
@@ -66,11 +70,12 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(self.release(text=changelog().replace("## [0.16.0] - 2027-02-03\n", "")))
         self.assertTrue(self.release(text=changelog().replace("v0.17.0...HEAD", "v0.16.0...HEAD")))
 
-    def test_dev_keeps_its_version_except_for_a_sync(self):
-        check = check_release.check_pr
-        self.assertEqual(check("dev", "Add things", "0.16.0", "0.16.0", "0.16.0", "", ""), [])
-        self.assertTrue(check("dev", "Add things", "0.17.0", "0.16.0", "0.16.0", "", ""))
-        self.assertEqual(check("dev", "Sync v0.17.0", "0.17.0", "0.16.0", "0.17.0", "", ""), [])
+    def test_other_changes_keep_the_version(self):
+        check = check_release.check_change
+        for title in ("Add things", "Add things (#14)", "Release the lock sooner"):
+            self.assertEqual(check(title, "0.16.0", "0.16.0", "", ""), [])
+        self.assertEqual(len(check("Add things", "0.17.0", "0.16.0", "", "")), 1)
+        self.assertTrue(check("Release v0.16.0: x", "0.16.0", "0.16.0", "", ""))
 
     def test_released_notes_are_final(self):
         released = changelog()
@@ -82,8 +87,45 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertIn("[0.17.0]", check(moved, released)[0])
 
     def test_current_files_are_consistent(self):
-        version = check_release.manifest_version(ROOT / "manifest.json")
-        self.assertEqual(check_release.main(["commit", "--title", f"Release v{version}: x"]), 0)
+        same = ["--base-manifest", str(ROOT / "manifest.json")]
+        same += ["--base-changelog", str(ROOT / "CHANGELOG.md")]
+        self.assertEqual(check_release.main(["--title", "Add things", *same]), 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(check_release.main(["--title", "Release v0.0.1: x", *same]), 1)
+
+
+class BuildInfoTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "repo"
+        self.root.mkdir()
+        (self.root / "manifest.json").write_text(json.dumps({"version": "1.2.3"}))
+
+    def git(self, *args):
+        env = {"HOME": str(self.root), "PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"}
+        who = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "-C", str(self.root), *who, *args], check=True, env=env)
+
+    def test_branch_worktree_and_detached_commit(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "x")
+        self.assertEqual(build_info(self.root), {"version": "1.2.3", "branch": "main"})
+        tree = self.root.parent / "tree"
+        self.git("worktree", "add", "-q", "-b", "feature/x", str(tree))
+        self.assertEqual(build_info(tree), {"version": "1.2.3", "branch": "feature/x"})
+        self.git("checkout", "-q", "--detach")
+        self.assertRegex(build_info(self.root)["branch"], r"^[0-9a-f]{7}$")
+
+    def test_missing_or_broken_files(self):
+        self.assertEqual(build_info(self.root), {"version": "1.2.3", "branch": ""})
+        for text in ("{", "[]", "{}"):
+            (self.root / "manifest.json").write_text(text)
+            self.assertEqual(build_info(self.root), {"version": "", "branch": ""})
+        for content in (b"gitdir: /missing", b"\xff"):
+            (self.root / ".git").write_bytes(content)
+            self.assertEqual(build_info(self.root)["branch"], "")
 
 
 class LiveScriptTests(unittest.TestCase):
@@ -115,7 +157,7 @@ class LiveScriptTests(unittest.TestCase):
         ):
             self.write(self.main / path, text)
         (self.main / "scripts/live").chmod(0o755)
-        self.git("init", "-q", "-b", "dev")
+        self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "start")
         self.git("worktree", "add", "-q", "-b", "feature/x", str(self.tree))
@@ -161,7 +203,7 @@ class LiveScriptTests(unittest.TestCase):
         self.assertLive(self.tree)
         self.assertIn("Preview:", self.live(self.main, "status"))
         self.assertIn("restart shell", self.calls.read_text())
-        self.assertIn("(dev)", self.live(self.main, "reset"))
+        self.assertIn("(main)", self.live(self.main, "reset"))
         self.assertLive(self.main)
 
     def test_reset_works_after_the_worktree_is_deleted(self):
@@ -311,7 +353,7 @@ class LiveScriptTests(unittest.TestCase):
             sent,
             [
                 "notification send Previewing branch feature/x",
-                "notification send Preview ended Running dev",
+                "notification send Preview ended Running main",
             ],
         )
 

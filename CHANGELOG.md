@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- The panel header shows the Omasync version, or the branch name when it runs from a development branch. `omasync status --json` reports both under `omasync`.
 - For development, `scripts/live toggle` keeps running while a preview is live and goes back to the main checkout when it stops.
 
 ### Changed

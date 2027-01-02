@@ -2107,6 +2107,66 @@ finally:
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("0 failed, 0 skipped", p.stdout + p.stderr)
 
+    def test_status_reports_the_running_build(self):
+        version = json.loads((ROOT / "manifest.json").read_text())["version"]
+        self.assertEqual(self.cli("status")["omasync"]["version"], version)
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_header_shows_version_or_development_branch(self):
+        qml_dir = self.base / "qml_build_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_build.qml").write_text(
+            r"""
+import QtQuick
+import QtTest
+Item {
+  width: 526; height: 484
+  Omasync { id: plugin }
+  QtObject {
+    id: fakeStrings
+    function t(k) { return k === "tip.buildBranch" ? "%1 %2" : k }
+    function tn(k, n) { return k }
+  }
+  Dashboard { id: dash; anchors.fill: parent; host: plugin; strings: fakeStrings }
+  TestCase {
+    name: "BuildLabel"
+    when: windowShown
+    function shown(o, text) {
+      if (o.text === text && o.visible) return o
+      const kids = o.children || []
+      for (let i = 0; i < kids.length; i++) {
+        const found = shown(kids[i], text)
+        if (found) return found
+      }
+      return null
+    }
+    function test_label() {
+      const s = { ready: true, configured: true, branch: "main", files: [] }
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "main" } }, s))
+      verify(shown(dash, "v1.2.3"))
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "" } }, s))
+      verify(shown(dash, "v1.2.3"))
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "feature/x" } }, s))
+      verify(!shown(dash, "v1.2.3"))
+      const label = shown(dash, "feature/x")
+      verify(label)
+      compare(label.tip, "feature/x 1.2.3")
+      // A long name shrinks instead of widening the panel.
+      const long = "feature/" + "long-".repeat(40)
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: long } }, s))
+      tryVerify(() => shown(dash, long).width < dash.width)
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "feature/x" } }, s))
+      // An error summary has no build, so the last one stays.
+      plugin.applySummary({ files: [], error: "broken", statusError: true })
+      verify(shown(dash, "feature/x"))
+    }
+  }
+}
+"""
+        )
+        self.run_qml_case(qml_dir, "tst_build.qml")
+
     @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
     def test_app_row_badges_install_button_and_plain_text_markup(self):
         qml_dir = self.base / "qml_approw_test"

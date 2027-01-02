@@ -4,11 +4,11 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 
 ## Development workflow
 
-- `main` holds releases only, because `omarchy plugin update` installs it. Every commit on `main` is `Release vX.Y.Z: short overview`, with no pull request number. Never push to it directly.
-- `dev` holds finished work for the next release. Branch from `origin/dev` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `dev` with a plain title that says what changed. T3 Code starts new worktrees from `main`, so confirm the base before your first commit.
-- `~/Projects/omasync` is the normal live checkout and stays on `dev`. Do not edit it while working in a worktree.
+- `main` is the only long-lived branch. `omarchy plugin update` installs whatever is on it, so merge only finished, tested work. Never push to it directly.
+- Branch from `origin/main` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `main` with a plain title that says what changed. Use a short branch name that says what it does, and rename a generated one before your first push, because the panel header shows it during a preview. Squash merge.
+- `~/Projects/omasync` is the normal live checkout and stays on `main`. Do not edit it while working in a worktree.
 - Agents may commit to and push their own branch, open pull requests, and file issues without asking. Merging, tagging, releasing, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit, merge, and tag, and set it per command.
-- Check UI changes offscreen. The user previews a worktree with the **Preview live** action in T3 Code, which runs `scripts/live toggle`. Run `scripts/live` yourself only when they ask: it runs the branch against their real dotfiles, and only one checkout can be live. Run `scripts/live reset` from the main checkout before removing that worktree.
+- Check UI changes offscreen. The user previews a worktree with the **Toggle live preview** action in T3 Code, which runs `scripts/live toggle`. Run `scripts/live` yourself only when they ask: it runs the branch against their real dotfiles, and only one checkout can be live. Run `scripts/live reset` from the main checkout before removing that worktree.
 - Add changelog notes under `[Unreleased]`. Only a release pull request changes the version. Released sections are final. Merging or rebasing across a release can move your note into one without a conflict, so check where it landed and move it back.
 - Look for issues only when asked. If you notice an unrelated bug while working, search for duplicates and file it instead of fixing it there. Issues and pull requests are public, so leave out personal data. Report security problems to the user privately.
 - If CI fails on a pull request, push the fix to the same branch. Never move a published tag.
@@ -58,7 +58,7 @@ Whenever you bump the version, update every file that references it:
 
 ## Before a release
 
-Fetch, then create `release/vX.Y.Z` from `origin/dev`, work through this list there, and report anything skipped before asking for release approval.
+Fetch, then create `release/vX.Y.Z` from `origin/main`, work through this list there, and report anything skipped before asking for release approval.
 
 1. Compare the full diff against the latest tag with every entry in the unreleased changelog section. Several agents may have contributed, so add what is missing and correct what later work made stale.
 2. Run every command under [Verification](#verification). Ask the user before checking the release in the live panel with `scripts/live preview`.
@@ -67,17 +67,16 @@ Fetch, then create `release/vX.Y.Z` from `origin/dev`, work through this list th
 5. Check the whole diff, including new files and images, for personal data, secrets, and leftover debug code.
 6. Get one independent review of the final diff and fix or answer its findings.
 7. Confirm that the version in `manifest.json`, the changelog heading and date, and the comparison links agree.
-8. Open a pull request into `main` titled `Release vMAJOR.MINOR.PATCH: short overview`. List `Closes #N` for every issue it resolves, because GitHub ignores those lines in pull requests into `dev`.
+8. Open a pull request into `main` titled `Release vMAJOR.MINOR.PATCH: short overview`.
 
 ## Releases
 
 Only merge, tag, or publish a release when explicitly authorized. Confirm the version and that CI passes on the release pull request for Python 3.11 and 3.14 first.
 
-1. Squash merge with the exact message, because GitHub's button appends the pull request number: `gh pr merge NUMBER --squash --match-head-commit SHA --author-email 17246072+braydonw@users.noreply.github.com --subject "Release vMAJOR.MINOR.PATCH: short overview" --body ""`. Keep the local release branch for step 4. The pull request lists older `dev` commits too, so review its file diff instead.
+1. Squash merge with the exact message, because GitHub's button appends the pull request number: `gh pr merge NUMBER --squash --match-head-commit SHA --author-email 17246072+braydonw@users.noreply.github.com --subject "Release vMAJOR.MINOR.PATCH: short overview" --body ""`.
 2. Wait for GitHub Actions to pass on `main`. Then create the annotated tag `vMAJOR.MINOR.PATCH`, with the version as its message, on that commit, and push only the tag. Verify that it matches the manifest and that its Actions run passes.
 3. Publish the GitHub Release using the format below. Verify the URL and published version. Never include the personal dotfiles repo in a plugin release.
-4. Sync `dev`: fetch, merge `origin/main` into the local release branch, and check that this made a merge commit and changed no files, then merge `origin/dev` and move any note that landed in the released section back under `[Unreleased]`. Push it as `sync/vMAJOR.MINOR.PATCH`, open a pull request into `dev`, and merge it with a merge commit once CI passes. Do not squash it, or the next release will show old changes again.
-5. Fast-forward `~/Projects/omasync` to `origin/dev`, then run `scripts/live reset` there.
+4. Fast-forward `~/Projects/omasync` to `origin/main`, then run `scripts/live reset` there.
 
 Format every GitHub Release consistently:
 
