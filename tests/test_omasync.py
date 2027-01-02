@@ -748,14 +748,14 @@ with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_
         else:
             raise AssertionError(f"Expected rejection for {bad_text}")
 
-    # 3. Non-DeepSeek model failure recommends DeepSeek V4.1 Flash in Settings without switching models.
+    # 3. Non-DeepSeek model failure recommends DeepSeek v4.1 cleanly without long model names.
     with patch.object(s, "chosen_model", return_value="opencode/nemotron-3.5-lightning-free"):
         captured["timeout"] = True
         try:
             s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
         except ValueError as exc:
-            assert "nemotron-3.5-lightning-free" in str(exc)
-            assert "DeepSeek V4.1 Flash in Settings" in str(exc)
+            assert "nemotron-3.5-lightning-free" not in str(exc)
+            assert "Try a different model (DeepSeek v4.1)." in str(exc)
         else:
             raise AssertionError("Expected timeout error")
         captured["timeout"] = False
@@ -764,7 +764,7 @@ with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_
         try:
             s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
         except ValueError as exc:
-            assert "DeepSeek V4.1 Flash in Settings" in str(exc)
+            assert "Try a different model (DeepSeek v4.1)." in str(exc)
         else:
             raise AssertionError("Expected invalid JSON hint")
 
@@ -811,7 +811,7 @@ with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_
         try:
             s._parse_group_response(deep_json, [".config/a", ".config/b"], "opencode/nemotron-3.5-lightning-free")
         except ValueError as exc:
-            assert "DeepSeek V4.1 Flash in Settings" in str(exc)
+            assert "Try a different model (DeepSeek v4.1)." in str(exc)
         else:
             raise AssertionError("Expected invalid JSON error on deep nesting")
 
@@ -820,7 +820,7 @@ with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_
         try:
             s.generate_groups("payload", [".config/a", ".config/b"])
         except ValueError as exc:
-            assert "DeepSeek V4.1 Flash in Settings" in str(exc)
+            assert "Try a different model (DeepSeek v4.1)." in str(exc)
         else:
             raise AssertionError("Expected missing model hint")
     with patch.object(s, "chosen_model", return_value="opencode/nemotron-3.5-lightning-free"), \\
@@ -828,7 +828,7 @@ with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_
         try:
             s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/app/icon.bin"])
         except ValueError as exc:
-            assert "DeepSeek V4.1 Flash in Settings" in str(exc)
+            assert "Try a different model (DeepSeek v4.1)." in str(exc)
         else:
             raise AssertionError("Expected single-file fallback DeepSeek hint")
 

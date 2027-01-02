@@ -399,6 +399,8 @@ ColumnLayout {
     visible: !!(review.error || message.pasteError || review.notice)
     text: review.error || message.pasteError || review.notice
     tip: truncated ? text : ""
+    wrapMode: Text.Wrap
+    maximumLineCount: 2
     opacity: (review.error || message.pasteError) ? 1 : 0.78
     font.pixelSize: Style.font.bodySmall
   }

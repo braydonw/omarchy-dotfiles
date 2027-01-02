@@ -12,7 +12,7 @@ import secret_scan
 from common import HOME, LOCAL, emit_panel_event, local, require, run, update
 
 MODEL = "opencode/deepseek-v4.1-flash-free"
-RECOMMENDED_MODEL_LABEL = "DeepSeek V4.1 Flash"
+RECOMMENDED_MODEL_LABEL = "DeepSeek v4.1"
 MAX_DIFF_BYTES = 24000
 MAX_GROUP_FILES = 80
 MAX_NOT_SENT_ITEMS = 50
@@ -251,8 +251,8 @@ def _group_error_hint(message, model):
     if RECOMMENDED_MODEL_LABEL in message:
         return message
     if model != MODEL:
-        return f"{message} Try {RECOMMENDED_MODEL_LABEL} in Settings, or pick files manually."
-    if "pick files manually" in message.lower():
+        return f"{message} Try a different model ({RECOMMENDED_MODEL_LABEL})."
+    if "pick files manually" in message.lower() or "pick manually" in message.lower():
         return message
     return f"{message} Pick files manually."
 
@@ -261,7 +261,7 @@ def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
     model = chosen_model()
     if model not in models():
         if grouping:
-            raise ValueError(_group_error_hint("Model unavailable or not free.", model))
+            raise ValueError(_group_error_hint("Model unavailable.", model))
         raise ValueError("Model unavailable or not free. Pick another in Settings.")
     require(
         Path("/usr/bin/bwrap").is_file(),
@@ -359,19 +359,12 @@ def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
         except subprocess.TimeoutExpired:
             if grouping:
                 if model != MODEL:
-                    name = model.removeprefix("opencode/")
-                    raise ValueError(
-                        _group_error_hint(f"Grouping timed out with {name}.", model)
-                    ) from None
-                raise ValueError(
-                    "Grouping timed out. Select fewer files or pick files manually."
-                ) from None
+                    raise ValueError(_group_error_hint("Grouping timed out.", model)) from None
+                raise ValueError("Grouping timed out. Select fewer files or pick manually.") from None
             raise ValueError("Generation timed out. Enter a message or leave it blank.") from None
         except ValueError:
             if grouping:
-                raise ValueError(
-                    _group_error_hint("OpenCode output exceeded the limit.", model)
-                ) from None
+                raise ValueError(_group_error_hint("OpenCode output too large.", model)) from None
             raise ValueError("Unable to start OpenCode. Enter a message or leave it blank.") from None
         except OSError:
             if grouping:
@@ -401,16 +394,23 @@ def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
                 chunks.append(part["text"])
     if errors:
         msg = _error_message(errors[0], model)
-        if grouping and model != MODEL and RECOMMENDED_MODEL_LABEL not in msg:
-            msg = f"{msg} Try {RECOMMENDED_MODEL_LABEL} in Settings, or pick files manually."
+        if grouping and model != MODEL:
+            status = errors[0].get("status")
+            err_type = errors[0].get("type")
+            if status == 404:
+                msg = _group_error_hint("Model unavailable.", model)
+            elif status == 429 or err_type == "provider.free-limit":
+                msg = _group_error_hint("OpenCode rate limit.", model)
+            else:
+                msg = _group_error_hint("Grouping request failed.", model)
         raise ValueError(msg)
     if result.returncode != 0:
         if grouping:
-            raise ValueError(_group_error_hint("OpenCode exited with an error.", model))
+            raise ValueError(_group_error_hint("Grouping request failed.", model))
         raise ValueError("OpenCode exited with an error. Enter a message or leave it blank.")
     if malformed and not chunks:
         if grouping:
-            raise ValueError(_group_error_hint("Unable to parse OpenCode output.", model))
+            raise ValueError(_group_error_hint("Unable to parse grouping output.", model))
         raise ValueError("Unable to parse OpenCode output. Enter a message or leave it blank.")
     return "".join(chunks), model
 
@@ -538,7 +538,7 @@ def _build_group_payload(items, *, max_bytes=MAX_DIFF_BYTES):
 
 def _parse_group_response(raw, paths, model):
     text = raw.strip()
-    require(text, _group_error_hint("OpenCode returned an empty grouping plan.", model))
+    require(text, _group_error_hint("Empty grouping plan.", model))
     fence = re.fullmatch(r"```[a-zA-Z0-9_-]*[ \t]*\r?\n(.*?)\r?\n```", text, flags=re.DOTALL)
     if fence:
         text = fence.group(1).strip()
@@ -547,23 +547,23 @@ def _parse_group_response(raw, paths, model):
     try:
         parsed = json.loads(text)
     except (ValueError, RecursionError):
-        raise ValueError(_group_error_hint("OpenCode returned invalid grouping JSON.", model)) from None
+        raise ValueError(_group_error_hint("Invalid grouping JSON.", model)) from None
     require(
         isinstance(parsed, dict) and isinstance(parsed.get("groups"), list) and parsed["groups"],
-        _group_error_hint("OpenCode returned an invalid grouping plan.", model),
+        _group_error_hint("Invalid grouping plan.", model),
     )
     seen = set()
     groups = []
     for entry in parsed["groups"]:
         require(
             isinstance(entry, dict) and isinstance(entry.get("files"), list) and entry["files"],
-            _group_error_hint("OpenCode returned an invalid grouping plan.", model),
+            _group_error_hint("Invalid grouping plan.", model),
         )
         group_files = []
         for fid in entry["files"]:
             require(
                 type(fid) is int and 1 <= fid <= len(paths) and fid not in seen,
-                _group_error_hint("OpenCode returned unknown or duplicate file numbers.", model),
+                _group_error_hint("Invalid file numbers in grouping plan.", model),
             )
             seen.add(fid)
             group_files.append(paths[fid - 1])
