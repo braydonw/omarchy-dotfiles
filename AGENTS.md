@@ -29,10 +29,19 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 - Configuration merges shared, profile, and local layers in that order. Shared configuration lives in `~/.config/omasync/`; `local.toml` and `~/.local/state/omasync/` stay local. Keep setup, setup task scripts and optional package and service lists, example files, exclusions, `shell.bash`, systemd units, and the skill in sync.
 - Keep Markdown paragraphs and list items unwrapped (one line per block, no 80-column hard wraps) so files render cleanly in editors and viewers that treat single newlines as line breaks.
 
+## Tests
+
+- Update tests in the same commit as the behavior. Add tests for new features, flags, and edge cases, update existing tests when behavior changes, and remove tests when behavior is removed. Start bug fixes with a regression test that fails before the fix.
+- Cover both the CLI and the GUI for every user-facing feature. CLI, library, and JSON changes need CLI and unit tests, and if the panel uses them, GUI tests too. New or changed views, tabs, actions, keyboard shortcuts, mouse interactions, confirmations, banners, tooltips, and settings need GUI tests covering keyboard and mouse use, cancellation, and failure states.
+- Name test files `tests/test_<area>.py` by feature or subsystem, never by phase, review round, or date. Name GUI test wrappers `tests/test_gui_<area>.py` with their QML cases in `tests/qml/tst_<area>.qml`. Extend the matching file before creating a new one, and keep all `test_*.py` files directly in `tests/` because CI runs each file by basename.
+- Put shared fixtures, fakes, CLI loaders, and QML stubs in `tests/support/`. Never import one test file from another or duplicate a helper across files.
+- Test real behavior rather than grepping source text. GUI tests load the real QML components with the real `i18n/en.json`, fail on unexpected QML warnings, and wait for running processes to finish between tests. Keep QML and JavaScript compatible with Qt 6.4, which CI runs.
+- When adding, changing, or removing UI text, update `i18n/en.json` together so i18n checks catch missing keys, unused keys, and placeholder mismatches.
+
 ## Verification
 
 ```sh
-python -B -m unittest discover -s tests -v
+python -B scripts/run_tests.py --timing
 uvx --offline ruff check lib tests scripts bin/omasync
 uvx --offline ruff format --check --line-length 105 lib tests scripts bin/omasync
 git diff --check
@@ -40,7 +49,7 @@ omarchy plugin validate .
 python scripts/look.py . --set preview=dirty
 ```
 
-Use disposable homes and local remotes. Exercise setup, profile overrides, restore, and sync there. Check empty and changed lists, incoming and outgoing commits, errors, both Tab directions, tooltips, text input, Help, and Escape. Check the panel separately from the bar preview using `python scripts/look.py . --panel` (with a disposable `--home` and optional `--theme miasma` when showing sample data; its offscreen `KeyboardPanel` shim does not simulate Wayland layer-shell keyboard focus or small-screen size caps, so note those for live checks when changed). Do not run `omarchy agent look plugin` during verification or tests, because it opens a visible floating window via `hyprctl` whenever the display is on. When your checkout is the live one and you change any QML, JS, or `i18n` file, restart the running shell with `omarchy restart shell` (do not rely on `omarchy-shell shell reloadPlugins` alone, as it can leave stale QML loaded in the live panel) and verify the actual running panel before reporting completion. In any other checkout, check offscreen and list what is left to check live in the pull request. Whenever proposing or suggesting UI/UX changes (or comparing UI/UX options), render and include offscreen panel-sized screenshots (using invented data, never personal dotfiles or history) showing how each option looks and feels across all applicable scenarios before editing. For any implemented UI change, also include an offscreen panel-sized screenshot for the user to review. Keep personal data out of screenshots. After an authorized desktop change, run `omasync validate`, `omasync doctor`, and `omasync plan --json`. Run `hyprctl reload` followed by `hyprctl configerrors` after binding edits. Review `omasync audit` after Omarchy updates before saving a new baseline.
+Use disposable homes and local remotes. Exercise setup, profile overrides, restore, and sync there. Check empty and changed lists, incoming and outgoing commits, errors, both Tab directions, tooltips, text input, Help, and Escape. GUI tests require `qmltestrunner` and Node (`OMASYNC_REQUIRE_QML=1` turns a missing Qt test runner into a failure, as in CI); if any GUI test is skipped locally, report it in the pull request. Check the panel separately from the bar preview using `python scripts/look.py . --panel` (with a disposable `--home` and optional `--theme miasma` when showing sample data; its offscreen `KeyboardPanel` shim does not simulate Wayland layer-shell keyboard focus or small-screen size caps, so note those for live checks when changed). Do not run `omarchy agent look plugin` during verification or tests, because it opens a visible floating window via `hyprctl` whenever the display is on. When your checkout is the live one and you change any QML, JS, or `i18n` file, restart the running shell with `omarchy restart shell` (do not rely on `omarchy-shell shell reloadPlugins` alone, as it can leave stale QML loaded in the live panel) and verify the actual running panel before reporting completion. In any other checkout, check offscreen and list what is left to check live in the pull request. Whenever proposing or suggesting UI/UX changes (or comparing UI/UX options), render and include offscreen panel-sized screenshots (using invented data, never personal dotfiles or history) showing how each option looks and feels across all applicable scenarios before editing. For any implemented UI change, also include an offscreen panel-sized screenshot for the user to review. Keep personal data out of screenshots. After an authorized desktop change, run `omasync validate`, `omasync doctor`, and `omasync plan --json`. Run `hyprctl reload` followed by `hyprctl configerrors` after binding edits. Review `omasync audit` after Omarchy updates before saving a new baseline.
 
 ## Versioning
 
@@ -62,7 +71,7 @@ There are no GitHub Releases. `CHANGELOG.md` is the only place for release notes
 
 Do what applies to the change, and report anything skipped.
 
-1. Compare the full diff against `origin/main` with your changelog notes. Add what is missing and correct what later work made stale.
+1. Compare the full diff against `origin/main` with your changelog notes. Add what is missing and correct what later work made stale. Check that every added, changed, or removed behavior has matching CLI and GUI test additions, updates, or removals, and that no obsolete tests remain.
 2. Run every command under [Verification](#verification).
 3. Update README, `skills/omasync/SKILL.md`, in-panel Help, `shell.bash` completions, `examples/`, and `SECURITY.md` for any changed behavior.
 4. Re-render the screenshots in `docs/screenshots/` that no longer match the UI. A different version number alone is no reason to. Use invented data and the Miasma theme, look at each image, and strip its metadata.

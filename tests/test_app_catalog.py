@@ -1,13 +1,16 @@
 """Unit tests for pure-data app catalog discovery and taxonomy."""
 
 import json
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "lib"))
+from support.paths import CLI, LIB, ROOT
+from support.sandbox import SandboxCase
+
+sys.path.insert(0, str(LIB))
 
 import app_catalog
 
@@ -636,6 +639,369 @@ class AppCatalogTest(unittest.TestCase):
 
             cn_cat = app_catalog.discover_catalog(command_catalog, root, region="cn")
             self.assertFalse(cn_cat["dropbox"]["eligible"])
+
+
+class CatalogInventoryTests(SandboxCase):
+    """Menu and command catalogs as the inventory and the CLI use them."""
+
+    def test_baseline_catalog_unchanged_by_menu_only_items(self):
+        self.write(
+            "stock/default/omarchy/omarchy-menu.jsonc",
+            json.dumps(
+                {
+                    "install.service.bitwarden": {
+                        "label": "Bitwarden",
+                        "action": 'omarchy-install-and-launch "Bitwarden" "bitwarden" "bitwarden-desktop"',
+                    },
+                    "install.service.menu-extra": {
+                        "label": "Menu Extra",
+                        "action": "omarchy-pkg-add-curated menu-extra",
+                    },
+                }
+            ),
+        )
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "firefox": ("browser", ["browser", "firefox"], "firefox"),
+    "cli-basecamp": ("cli", ["cli", "basecamp"], "basecamp"),
+    "hermes": ("ai", ["ai", "hermes"], "hermes"),
+}
+c.run = lambda *args, **kw: "1.0.0"
+base = c.baseline()
+assert base["catalog"] == ["cli-basecamp", "firefox", "hermes"]
+enriched = apps.enriched_catalog()
+assert "bitwarden" in enriched and "menu-extra" in enriched
+assert "basecamp-cli" in enriched and "hermes-desktop" in enriched
+""")
+
+    def test_manual_ollama_lookup_and_remember_refusal(self):
+        menu = {
+            "install.ai.cli.ollama": {
+                "label": "Ollama",
+                "action": "omarchy-install-ai-cli ollama",
+            }
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        self.py(f"""
+import importlib.machinery, importlib.util, apps, configuration as c
+from types import SimpleNamespace
+loader = importlib.machinery.SourceFileLoader("omasync_cli", {str(CLI)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "global"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {{}}
+apps.run = lambda *args, **kw: ""
+
+c.SHARED.parent.mkdir(parents=True, exist_ok=True)
+for config_text in ("", '[apps]\\ninstall = ["ollama"]\\n'):
+    c.SHARED.write_text(config_text)
+    try:
+        cli.main(SimpleNamespace(command="apps", args=["install", "ollama"], dry_run=True, yes=False, json=True))
+    except ValueError as exc:
+        assert "manually" in str(exc).lower()
+    else:
+        raise AssertionError(f"expected manual install refusal for config {{config_text!r}}")
+
+try:
+    cli.main(SimpleNamespace(command="apps", args=["remember", "ollama", "install"], dry_run=False, yes=False, json=True))
+except ValueError as exc:
+    assert "ollama-cuda" in str(exc)
+else:
+    raise AssertionError("expected remember refusal for manual ollama")
+
+# Explicit package variant via apps.packages is allowed.
+c.remember("ollama", "packages", "shared")
+assert c.load(c.SHARED)["apps"]["packages"] == ["ollama"]
+""")
+
+    def test_command_route_menu_eligibility(self):
+        menu = {
+            "install.service.dropbox": {
+                "label": "Dropbox",
+                "when": "omarchy-region-global",
+                "action": "omarchy-launch-floating-terminal-with-presentation omarchy-install-service-dropbox",
+            },
+            "install.service.microsoft": {
+                "label": "Microsoft",
+                "when": "omarchy-region-global",
+                "action": "omarchy-launch-floating-terminal-with-presentation omarchy-install-service-microsoft",
+            },
+        }
+        self.write("stock/default/omarchy/omarchy-menu.jsonc", json.dumps(menu))
+        self.py("""
+import apps, configuration as c
+apps.OM = apps.HOME / "stock"
+apps.LOCAL_DB = apps.HOME / "pacman-local"
+apps.APPLICATIONS = apps.HOME / "usr-apps"
+apps._region = lambda: "cn"
+apps.defaults = lambda: set()
+apps.launchers = lambda: set()
+apps.catalog = lambda: {
+    "dropbox": ("service", ["service", "dropbox"], "dropbox"),
+    "microsoft": ("service", ["service", "microsoft"], "microsoft"),
+}
+apps.run = lambda *args, **kw: ""
+
+# Absent and unconfigured Dropbox/Microsoft are hidden under region=cn.
+for view in ("catalog", "all"):
+    names = {r["name"] for r in apps.inventory({}, view)}
+    assert "dropbox" not in names and "microsoft" not in names
+
+# Looking up an ineligible route refuses installation instead of fabricating yay -Sa.
+ms_row = apps.lookup(apps.inventory({}, "all"), "microsoft")
+assert ms_row["installer_kind"] == "unavailable"
+try:
+    apps.command(ms_row, "install")
+except ValueError as exc:
+    assert "not available" in str(exc)
+else:
+    raise AssertionError("expected unavailable route refusal for microsoft")
+
+# Visible when configured, but ineligible route is still refused for install and omitted from executable ops.
+cfg = {"apps": {"install": ["dropbox"]}}
+for view in ("catalog", "all"):
+    rows = {r["name"]: r for r in apps.inventory(cfg, view)}
+    assert "dropbox" in rows
+    assert rows["dropbox"]["installer_kind"] == "unavailable"
+    assert rows["dropbox"]["eligible"] is False
+try:
+    apps.command(apps.lookup(apps.inventory(cfg, "all"), "dropbox"), "install")
+except ValueError as exc:
+    assert "not available" in str(exc)
+else:
+    raise AssertionError("expected unavailable route refusal for configured dropbox")
+assert c.operations(cfg) == []
+
+# Visible when installed.
+apps.run = lambda *args, **kw: (
+    "dropbox 1.0" if args[:2] == ("pacman", "-Q")
+    else "dropbox" if args[:2] == ("pacman", "-Qqe")
+    else ""
+)
+assert "dropbox" in {r["name"] for r in apps.inventory({}, "all")}
+""")
+
+
+WRAPPER = "omarchy-launch-floating-terminal-with-presentation"
+
+
+class MenuActionTests(unittest.TestCase):
+    """Menu actions are parsed as data, so anything unexpected is ignored."""
+
+    def parse(self, action, menu_id="install.service.sample"):
+        return app_catalog._parse_action(menu_id, action)
+
+    def test_unusable_actions_are_ignored(self):
+        cases = {
+            "not text": 7,
+            "blank": "   ",
+            "only empty quotes": "''",
+            "unbalanced quotes": "omarchy-install-app 'Sample sample",
+            "unbalanced quotes inside the wrapper": f'{WRAPPER} "omarchy-install-app \'Sample"',
+            "wrapper without a command": WRAPPER,
+            "wrapper with a blank command": f"{WRAPPER} ' '",
+            "nested wrapper": f"{WRAPPER} '{WRAPPER} omarchy-install-browser'",
+            "wrapper with loose words": f"{WRAPPER} omarchy-install-browser firefox",
+            "command substitution": "omarchy-install-app Sample $(sample)",
+            "chained commands": "omarchy-install-app Sample sample; sample",
+            "unknown command": "sample-installer sample",
+        }
+        for reason, action in cases.items():
+            with self.subTest(reason):
+                self.assertIsNone(self.parse(action))
+
+    def test_wrong_argument_counts_are_ignored(self):
+        for action in (
+            "omarchy-install-and-launch Sample sample",
+            "omarchy-install-and-launch Sample sample sample extra",
+            "omarchy-install-app Sample",
+            "omarchy-install-app Sample sample extra",
+            "omarchy-pkg-add-curated",
+            "omarchy-install-browser",
+            "omarchy-install-browser firefox zen",
+            "omarchy-install-terminal",
+            "omarchy-install-dev-env ruby extra",
+            "omarchy-install-docker-dbs extra",
+            "omarchy-install-service-dropbox extra",
+        ):
+            with self.subTest(action):
+                self.assertIsNone(self.parse(action))
+
+    def test_invalid_package_and_choice_names_are_ignored(self):
+        for action in (
+            "omarchy-install-and-launch Sample 'sample ../other' sample",
+            "omarchy-install-and-launch Sample '' sample",
+            "omarchy-install-app Sample --overwrite",
+            "omarchy-install-app Sample Sample",
+            "omarchy-install-app Sample ''",
+            "omarchy-pkg-add-curated sample /tmp/other",
+            "omarchy-install-browser ../firefox",
+            "omarchy-install-service-Dropbox",
+            "omarchy-install-gaming-",
+        ):
+            with self.subTest(action):
+                self.assertIsNone(self.parse(action))
+
+    def test_valid_actions_keep_packages_and_routes(self):
+        several = self.parse("omarchy-pkg-add-curated sample sample-extra")
+        self.assertEqual(several["key"], "sample")
+        self.assertEqual(several["installer_packages"], ["sample", "sample-extra"])
+        self.assertEqual(several["route"], [])
+        wrapped = self.parse(f"{WRAPPER} 'omarchy-install-dev-env ruby'")
+        self.assertEqual((wrapped["key"], wrapped["route"]), ("dev-ruby", ["dev-env", "ruby"]))
+        databases = self.parse("omarchy-install-docker-dbs")
+        self.assertEqual((databases["key"], databases["route"]), ("docker-dbs", ["docker", "dbs"]))
+
+    def test_when_with_an_empty_or_unreadable_part_is_not_met(self):
+        for when in ("omarchy-hw-x86 && ", "&& omarchy-hw-x86", "omarchy-hw-x86 && && x", " ", ["x"]):
+            with self.subTest(when):
+                self.assertFalse(app_catalog._eval_when(when, region="global", arch="x86_64"))
+        for when in (None, "", "omarchy-hw-x86", "omarchy-hw-x86 && omarchy-region-global"):
+            with self.subTest(when):
+                self.assertTrue(app_catalog._eval_when(when, region="global", arch="x86_64"))
+
+    def test_damaged_menu_has_no_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(app_catalog.menu_labels(root), {})
+            for text in ("{broken", "[]", '{"install.cli.sample": {"label": "Sample"', "[" * 100_000):
+                with self.subTest(text[:20]):
+                    _write_menu(root, text)
+                    self.assertEqual(app_catalog.menu_labels(root), {})
+            _write_menu(
+                root,
+                json.dumps(
+                    {
+                        "install.cli.sample": {"label": "Sample App", "action": "x"},
+                        "install.cli.label-only": {"label": "No Action"},
+                        "install.cli.blank": {"label": "...", "action": "x"},
+                        "install.cli.list": ["not", "an", "entry"],
+                    }
+                ),
+            )
+            self.assertEqual(app_catalog.menu_labels(root), {"sampleapp": "Sample App"})
+
+
+class DesktopEntryTests(unittest.TestCase):
+    """Package desktop entries decide the folder and name of apps that Omarchy does not list."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.local_db = Path(temp.name) / "local"
+        self.applications = Path(temp.name) / "applications"
+        self.applications.mkdir()
+
+    def classify(self, *entries):
+        """Classify an invented package that ships the given desktop entries."""
+        package = self.local_db / "samplepkg-1.0-1"
+        package.mkdir(parents=True, exist_ok=True)
+        manifest = ["%FILES%", "usr/bin/samplepkg"]
+        for number, entry in enumerate(entries):
+            name = f"sample-{number}.desktop"
+            (self.applications / name).write_text("[Desktop Entry]\n" + entry)
+            manifest.append(f"usr/share/applications/{name}")
+        (package / "files").write_text("\n".join(manifest) + "\n")
+        path, name, _aliases = app_catalog.classify_package(
+            "samplepkg",
+            app_type="cli",
+            local_db=self.local_db,
+            applications_dir=self.applications,
+            version="1.0-1",
+        )
+        return path, name
+
+    def test_browsers_terminals_and_editors_by_category(self):
+        cases = {
+            "Categories=Network;WebBrowser;": ["browser"],
+            "Categories=System;TerminalEmulator;": ["terminal"],
+            "Categories=Utility;TextEditor;": ["editor"],
+            "Categories=Utility;TextEditor;\nTerminal=false": ["editor"],
+            "Categories=Utility;TextEditor;\nTerminal=true": ["tui"],
+            "Categories=Graphics;": ["desktop"],
+            "Categories=Graphics;\nTerminal=true": ["tui"],
+        }
+        for fields, folder in cases.items():
+            with self.subTest(fields):
+                self.assertEqual(self.classify(f"Name=Sample\nExec=sample\n{fields}\n")[0], folder)
+
+    def test_games_by_category_or_command(self):
+        for command in (
+            "steam",
+            "/usr/bin/steam %U",
+            "env A=1 steam",
+            "/usr/bin/env -i A=1 /usr/bin/lutris",
+            "xdg-open steam://rungameid/1",
+            "flatpak run --branch=stable com.valvesoftware.Steam",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self.classify(f"Name=Sample\nExec={command}\n")[0], ["gaming"])
+        self.assertEqual(self.classify("Name=Sample\nExec=sample\nCategories=Game;\n")[0], ["gaming"])
+
+    def test_other_commands_are_not_games(self):
+        for command in (
+            "'steam",
+            "",
+            "env A=1",
+            "sample steam",
+            "flatpak run org.example.Sample",
+            "flatpak info com.valvesoftware.Steam",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self.classify(f"Name=Sample\nExec={command}\n")[0], ["desktop"])
+
+    def test_hidden_entries_do_not_name_a_package(self):
+        browser = "Name=Helper\nExec=sample\nCategories=WebBrowser;\n"
+        for flag in ("NoDisplay=true", "Hidden=true", "NoDisplay=True"):
+            with self.subTest(flag):
+                self.assertEqual(self.classify(f"{browser}{flag}\n"), (["cli"], "samplepkg"))
+                self.assertEqual(
+                    self.classify(f"{browser}{flag}\n", "Name=Sample Paint\nExec=sample\n"),
+                    (["desktop"], "Sample Paint"),
+                )
+        self.assertEqual(self.classify(f"{browser}NoDisplay=false\n"), (["browser"], "Helper"))
+
+    def test_suites_use_shared_words_or_their_first_entry(self):
+        self.assertEqual(
+            self.classify("Name=Sample Office Writer\n", "Name=Sample Office Calc\n")[1],
+            "Sample Office",
+        )
+        self.assertEqual(self.classify("Name=Writer\n", "Name=Calc\n")[1], "Writer")
+
+
+class CatalogOrderTests(unittest.TestCase):
+    """The command line and the panel list folders in the same order."""
+
+    def javascript(self, name):
+        source = (ROOT / "AppGroups.js").read_text()
+        value = re.search(rf"^var {name} = (\[.*?^\]|\{{.*?^\}})", source, re.MULTILINE | re.DOTALL)
+        return json.loads(re.sub(r"(?m)^(\s*)(\w+):", r'\1"\2":', value[1]))
+
+    def test_panel_and_python_folder_orders_match(self):
+        panel = self.javascript("TOP_ORDER")
+        # Plugins and themes come from Extras, so only the panel has folders for them.
+        self.assertEqual(set(panel) - set(app_catalog.TOP_ORDER), {"plugins", "themes"})
+        self.assertEqual(
+            [name for name in panel if name not in ("plugins", "themes")], list(app_catalog.TOP_ORDER)
+        )
+        self.assertEqual(
+            self.javascript("SUB_ORDER"),
+            {key: list(value) for key, value in app_catalog.SUB_ORDER.items()},
+        )
 
 
 if __name__ == "__main__":

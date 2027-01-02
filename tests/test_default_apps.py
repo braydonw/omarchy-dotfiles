@@ -1,18 +1,13 @@
 """Omarchy's default apps: names, drift, saving, reminders, and the local example."""
 
 import json
-import os
 import re
-import subprocess
-import sys
-import tempfile
 import tomllib
 import unittest
-from pathlib import Path
 
-import test_omasync
+from support.paths import ROOT
+from support.sandbox import SandboxCase
 
-ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ".config/omasync/"
 EDITOR = """#!/bin/bash
 if (($# == 0)); then
@@ -27,34 +22,35 @@ quill | quilledit) selection="quill"; editor="quilledit" ;;
   ;;
 esac
 """
-OMARCHY = """#!/usr/bin/env python3
-import json, pathlib, sys
-home = pathlib.Path.home()
-if sys.argv[1:2] == ["default"]:
-    if (home / "broken").exists():
-        sys.exit(2)
-    if sys.argv[2] == "dictation" and not json.loads((home / "current.json").read_text()).get("dictation"):
-        sys.exit("No dictation backend configured. Select one in Setup.")
-    print(json.loads((home / "current.json").read_text()).get(sys.argv[2], ""))
-else:
-    with (home / "messages").open("a") as f:
-        print(json.dumps(sys.argv[1:]), file=f)
+# Reports the defaults saved under ~/current, records each one it is asked to set, and records every
+# other call with its arguments split by \037 and ended by \036.
+OMARCHY = r"""#!/bin/sh
+if [ "$1" = default ] && [ "$#" -eq 2 ]; then
+  [ -e "$HOME/broken" ] && exit 2
+  value=
+  [ -f "$HOME/current/$2" ] && read -r value < "$HOME/current/$2"
+  if [ "$2" = dictation ] && [ -z "$value" ]; then
+    echo "No dictation backend configured. Select one in Setup." >&2
+    exit 1
+  fi
+  printf '%s\n' "$value"
+  exit 0
+fi
+{ printf '%s\037' "$@"; printf '\036'; } >> "$HOME/messages"
+if [ "$1" = default ]; then
+  printf '%s\n' "$3" > "$HOME/current/$2"
+fi
 """
+FAILING_OMARCHY = OMARCHY.replace("{ printf", "exit 1\n{ printf")
 
 
-class DefaultAppTests(unittest.TestCase):
+class DefaultAppTests(SandboxCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name) / "home"
-        self.home.mkdir()
-        self.env = test_omasync.isolated_env(
-            self.home, git=False, extra={"OMARCHY_PATH": str(self.home.parent / "omarchy")}
-        )
+        super().setUp()
         for program in ("omarchy", "omarchy-shell"):
-            self.write("bin/" + program, OMARCHY).chmod(0o755)
-        self.env["PATH"] = str(self.home / "bin") + os.pathsep + self.env["PATH"]
-        scripts = self.home.parent / "omarchy/bin"
+            self.stub_bin(program, OMARCHY)
+        self.env["OMARCHY_PATH"] = str(self.base / "omarchy")
+        scripts = self.base / "omarchy/bin"
         scripts.mkdir(parents=True)
         (scripts / "omarchy-default-editor").write_text(EDITOR)
         self.write(CONFIG + "config.toml", "version = 1\n")
@@ -62,41 +58,14 @@ class DefaultAppTests(unittest.TestCase):
         self.write(CONFIG + "profiles/desk.toml", "version = 1\n")
         self.current(editor="plain")
 
-    def write(self, path, text):
-        target = self.home / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
-        return target
-
     def current(self, **values):
-        self.write("current.json", json.dumps(values))
+        for kind in ("browser", "terminal", "editor", "dictation", "agent"):
+            self.write(f"current/{kind}", values.get(kind, "") + "\n")
 
-    def cli(self, *args, fail=False):
-        p = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "bin/omasync"), "--json", *args],
-            check=False,
-            env=self.env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(bool(p.returncode), fail, p.stdout + p.stderr)
-        return json.loads(p.stdout)
-
-    def py(self, code):
-        p = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                "-c",
-                f"import sys; sys.path.insert(0, {str(ROOT / 'lib')!r})\n{code}",
-            ],
-            check=False,
-            env=self.env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(p.returncode, 0, p.stderr)
-        return p.stdout
+    def messages(self):
+        """Return the arguments of every recorded omarchy call."""
+        records = (self.home / "messages").read_text().split("\036")[:-1]
+        return [record.split("\037")[:-1] for record in records]
 
     def rows(self):
         return {r["name"]: r for r in self.cli("defaults")["defaults"]}
@@ -164,14 +133,14 @@ class DefaultAppTests(unittest.TestCase):
 
     def notice(self, enabled=True):
         """Run one timer check and return what it sent."""
-        messages = self.write("messages", "")
+        self.write("messages", "")
         self.py(
             "import json, notifications as n\n"
             "memo = n.read_json_under(n.HOME, n.TICK, default={})\n"
             f"n.default_notice({enabled}, memo, n.strings())\n"
             "n.dump(n.TICK, memo)\n"
         )
-        return [json.loads(line) for line in messages.read_text().splitlines()]
+        return self.messages()
 
     def test_a_changed_default_is_reported_once(self):
         self.write(CONFIG + "config.toml", '[defaults]\neditor = "plain"\n')
@@ -211,10 +180,9 @@ class DefaultAppTests(unittest.TestCase):
     def test_a_reminder_that_fails_is_sent_again(self):
         self.notice()
         self.current(editor="quilledit")
-        stub = self.home / "bin/omarchy"
-        stub.write_text(OMARCHY.replace("else:", "elif True:\n    sys.exit(1)\nelse:"))
+        self.stub_bin("omarchy", FAILING_OMARCHY)
         self.assertEqual(self.notice(), [])
-        stub.write_text(OMARCHY)
+        self.stub_bin("omarchy", OMARCHY)
         self.assertEqual(len(self.notice()), 1)
 
     def test_the_first_choice_of_an_unset_default_is_reported(self):
@@ -248,11 +216,11 @@ class DefaultAppTests(unittest.TestCase):
         self.notice()
         self.current(editor="quilledit", terminal="kitty")
         self.notice()
-        messages = self.write("messages", "")
+        self.write("messages", "")
         self.write(CONFIG + "config.toml", "[notifications]\ndefault_changes = false\n")
         self.py("import notifications as n\nn.clear_resolved({'files': [], 'ahead': 0, 'behind': 0})\n")
         self.assertEqual(
-            [json.loads(line)[:2] for line in messages.read_text().splitlines()],
+            [call[:2] for call in self.messages()],
             [["notifications", "dismiss"]],
         )
 
@@ -272,15 +240,8 @@ class DefaultAppTests(unittest.TestCase):
             ("", 'profile = "$BASH_VERSION"', ["shared", "local"]),
         ):
             self.write(CONFIG + "local.toml", settings)
-            p = subprocess.run(
-                ["bash", "-c", script.replace("$1", typed)],
-                check=False,
-                env=self.env,
-                cwd=self.home,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p.stdout.split(), expected, p.stderr)
+            out = self.cmd("bash", "-c", script.replace("$1", typed), cwd=self.home)
+            self.assertEqual(out.split(), expected)
 
     def test_a_partly_saved_reminder_names_only_the_rest(self):
         self.current(editor="plain", terminal="foot")
@@ -300,11 +261,10 @@ class DefaultAppTests(unittest.TestCase):
         self.current(editor="plain", terminal="foot", agent="two")
         # Installing a terminal also makes it the default. The agent changed before that.
         self.py(
-            "import json, notifications as n\n"
+            "import notifications as n\n"
             "try:\n"
             "    with n.expected_defaults():\n"
-            "        (n.HOME / 'current.json').write_text(json.dumps("
-            "{'editor': 'plain', 'terminal': 'kitty', 'agent': 'two'}))\n"
+            "        (n.HOME / 'current/terminal').write_text('kitty')\n"
             "        raise ValueError('later step')\n"
             "except ValueError as e:\n"
             "    assert str(e) == 'later step'\n"
@@ -379,7 +339,7 @@ class DefaultAppTests(unittest.TestCase):
         self.assertEqual(self.load("profiles/desk.toml"), {"editor": "quill"})
 
     def test_choices_come_from_the_setter_or_its_installers(self):
-        scripts = self.home.parent / "omarchy/bin"
+        scripts = self.base / "omarchy/bin"
         (scripts / "omarchy-default-terminal").write_text(
             '#!/bin/bash\nhelper() {\n  case "$1" in\n  foot.desktop) echo foot ;;\n  esac\n}\n'
             'case "$1" in\nfoot) terminal=foot ;;\n*) exit 1 ;;\nesac\n'
@@ -398,7 +358,7 @@ class DefaultAppTests(unittest.TestCase):
         self.assertEqual(rows["dictation"]["state"], "unsaved")
 
     def test_choices_survive_script_formatting(self):
-        script = self.home.parent / "omarchy/bin/omarchy-default-editor"
+        script = self.base / "omarchy/bin/omarchy-default-editor"
         self.write(CONFIG + "config.toml", '[defaults]\neditor = "quill"\n')
         for text in (
             EDITOR.replace('case "$1" in', 'case "$1" in # names'),
@@ -467,6 +427,67 @@ class DefaultAppTests(unittest.TestCase):
             self.write(CONFIG + "profiles/desktop.toml", "version = 1\n")
             self.assertEqual(self.cli("info")["profile"], "desktop")
             self.py("import configuration as c; c.validate(); c.config()")
+
+    def apply(self, rows=(), *, confirm="prompts.append", recover="None"):
+        """Apply every planned change with these app rows and no plugins or themes."""
+        out = self.py(f"""
+import configuration as c, json
+from unittest.mock import patch
+prompts = []
+def cancel(message):
+    raise ValueError("Canceled")
+with patch.object(c.apps, "inventory", return_value={list(rows)!r}), \\
+        patch.object(c.extras, "plan_items", return_value=[]):
+    try:
+        result = c.apply(None, {confirm}, lambda items: items, {recover})
+    except ValueError as exc:
+        result = str(exc)
+print("\\n" + json.dumps([prompts, result]))
+""")
+        return json.loads(out.splitlines()[-1])
+
+    def test_apply_sets_each_changed_default_after_confirmation(self):
+        self.write(CONFIG + "config.toml", '[defaults]\neditor = "quill"\nterminal = "foot"\n')
+        self.current(editor="plain", terminal="foot")
+        self.assertEqual(self.apply(confirm="cancel"), [[], "Canceled"])
+        self.assertFalse((self.home / "messages").exists())
+        prompts, result = self.apply()
+        self.assertEqual(prompts, ["Set editor to quill"])
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(self.messages(), [["default", "editor", "quill"]])
+        self.assertEqual(self.apply(), [[], {"profile": "desk", "applied": 0}])
+
+    def test_a_skipped_install_also_skips_its_default(self):
+        failing = OMARCHY.replace("{ printf", '[ "$1" = install ] && exit 1\n{ printf', 1)
+        self.stub_bin("omarchy", failing)
+        for kind, choice, package in (
+            ("browser", "brave", "brave-bin"),
+            ("browser", "firefox", "firefox"),
+            ("terminal", "kitty", "kitty"),
+        ):
+            with self.subTest(choice):
+                (self.home / "messages").unlink(missing_ok=True)
+                self.write(
+                    CONFIG + "config.toml", f'[defaults]\n{kind} = "{choice}"\neditor = "quill"\n'
+                )
+                self.current(editor="plain")
+                row = {
+                    "name": package,
+                    "desired": "install",
+                    "installed": False,
+                    "category": kind,
+                    "route": [kind, choice],
+                    "installer_kind": "omarchy",
+                    "manual": False,
+                    "aur": False,
+                    "protected": False,
+                }
+                prompts, result = self.apply([row], recover='lambda key, error: "skip"')
+                self.assertEqual(result["skipped"], [package, f"default {kind}"])
+                self.assertEqual(result["applied"], 1)
+                # The unrelated editor default is still set.
+                self.assertEqual(self.messages(), [["default", "editor", "quill"]])
+                self.assertNotIn(f"Set {kind} to {choice}", prompts)
 
 
 if __name__ == "__main__":

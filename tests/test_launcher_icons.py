@@ -1,24 +1,15 @@
 """Lifecycle of saved and installed custom launcher icons, using disposable homes and invented data."""
 
-import base64
 import hashlib
 import json
 import os
-import subprocess
 import sys
-import tempfile
 import unittest
-from pathlib import Path
 
-import test_omasync
+from support.images import PNG_1X1, PNG_1X1_OTHER
+from support.paths import CLI
+from support.sandbox import DotfilesCase
 
-ROOT = Path(__file__).resolve().parents[1]
-LIB = ROOT / "lib"
-CLI = ROOT / "bin/omasync"
-PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
-)
-OTHER = PNG + b"other"
 SHARED = ".config/omasync/config.toml"
 LOCAL = ".config/omasync/local.toml"
 LAPTOP = ".config/omasync/profiles/laptop.toml"
@@ -40,33 +31,14 @@ def desktop(name="Demo", icon="demo"):
     )
 
 
-class LauncherIconTests(unittest.TestCase):
+class LauncherIconTests(DotfilesCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name) / "home"
-        self.home.mkdir()
-        self.env = test_omasync.isolated_env(
-            self.home, extra={"OMARCHY_PATH": str(self.home.parent / "omarchy")}
-        )
-        omarchy = """case "$1" in
-region) echo us ;;
-commands) echo '{"commands": []}' ;;
-esac"""
-        for program, body in (("omarchy", omarchy), ("pacman", "")):
-            stub = self.write("bin/" + program, f"#!/bin/sh\n{body}\nexit 0\n")
-            stub.chmod(0o755)
-        self.env["PATH"] = str(stub.parent) + os.pathsep + self.env["PATH"]
+        super().setUp()
+        self.fake_pacman()
         self.write(SHARED, "version = 1\n")
         self.write(APPS + "Demo.desktop", desktop())
-        self.write(ICONS + "demo.png", PNG)
+        self.write(ICONS + "demo.png", PNG_1X1)
         self.write(".local/state/omarchy/current/icons/demo.svg", "<svg/>")
-
-    def write(self, path, data):
-        target = self.home / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data if isinstance(data, bytes) else data.encode())
-        return target
 
     def text(self, path):
         return (self.home / path).read_text()
@@ -79,18 +51,7 @@ esac"""
         return [path.read_bytes() for path in sorted(found) if path.is_file()]
 
     def run_cli(self, *args, fail=False):
-        p = subprocess.run(
-            [str(CLI), *args],
-            cwd=self.home,
-            env=self.env,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        self.assertEqual(bool(p.returncode), fail, p.stdout + p.stderr)
-        return p.stdout
+        return self.cmd(sys.executable, "-B", CLI, *args, fail=fail, timeout=30)
 
     def cli(self, *args, **kw):
         return json.loads(self.run_cli("--json", *args, **kw))
@@ -111,29 +72,15 @@ esac"""
             if p.is_symlink() or p.is_file()
         }
 
-    def py(self, code):
-        p = subprocess.run(
-            [sys.executable, "-c", f"import sys;sys.path.insert(0,{str(LIB)!r});" + code],
-            cwd=self.home,
-            env=self.env,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        return p.stdout
-
     def row(self):
         rows = self.cli("list", "extras", "launchers")
         return next(r for r in rows if r["name"] == TARGET)
 
     def test_adopt_then_clear_removes_only_the_saved_copy(self):
-        user_png = self.write(".config/omasync/icons/mine.png", OTHER)
+        user_png = self.write(".config/omasync/icons/mine.png", PNG_1X1_OTHER)
         saved = self.remember("install", "shared", "--icon", "existing")
         self.assertEqual(saved["track_icon"], SAVED)
-        self.assertEqual((self.home / SAVED).read_bytes(), PNG)
+        self.assertEqual((self.home / SAVED).read_bytes(), PNG_1X1)
         self.assertEqual(self.row()["change"], "")
 
         self.assertEqual(self.preview("forget")["removed_icons"], [SAVED])
@@ -142,8 +89,8 @@ esac"""
         cleared = self.remember("forget")
         self.assertEqual(cleared["removed_icons"], [SAVED])
         self.assertFalse(self.exists(SAVED))
-        self.assertEqual(self.backups("demo.png"), [PNG])
-        self.assertEqual(user_png.read_bytes(), OTHER)
+        self.assertEqual(self.backups("demo.png"), [PNG_1X1])
+        self.assertEqual(user_png.read_bytes(), PNG_1X1_OTHER)
         self.assertTrue(self.exists(ICONS + "demo.png"))
         self.assertTrue(self.row()["unmanaged"])
 
@@ -188,7 +135,7 @@ esac"""
 
         changed = self.remember("install", "shared", "--icon", "existing")
         self.assertEqual((changed["track_icon"], changed["applied_icon"]), (SAVED, "demo"))
-        self.assertEqual((self.home / SAVED).read_bytes(), PNG)
+        self.assertEqual((self.home / SAVED).read_bytes(), PNG_1X1)
         row = self.row()
         self.assertEqual((row["change"], row["icon_options"]["mode"]), ("", "existing"))
         self.assertTrue(self.exists(".local/state/omarchy/current/icons/demo.svg"))
@@ -197,14 +144,14 @@ esac"""
         for flags in (("--icon", "existing"), ()):
             with self.subTest(flags):
                 self.write(APPS + "Demo.desktop", desktop(icon="fancy"))
-                self.write(ICONS + "fancy.png", OTHER)
+                self.write(ICONS + "fancy.png", PNG_1X1_OTHER)
                 result = self.remember("install", "shared", *flags)
                 self.assertEqual(result["applied_icon"], "demo")
-                self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), OTHER)
-                self.assertIn(PNG, self.backups("demo.png"))
+                self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), PNG_1X1_OTHER)
+                self.assertIn(PNG_1X1, self.backups("demo.png"))
                 self.assertEqual(self.row()["change"], "")
                 self.remember("forget")
-                self.write(ICONS + "demo.png", PNG)
+                self.write(ICONS + "demo.png", PNG_1X1)
 
     def test_change_preserves_command_style_and_comments(self):
         self.write(
@@ -213,7 +160,7 @@ esac"""
             'command = "sample"  # from a package\nstyle = "float"\nicon = "demo.png"\n\n[themes]\n'
             "install = []\n",
         )
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.write(
             APPS + "Demo.desktop",
             "[Desktop Entry]\nName=Demo\nType=Application\n"
@@ -233,7 +180,7 @@ esac"""
                 self.write(SHARED, entry())
                 for path, text in others.items():
                     self.write(path, text)
-                self.write(SAVED, PNG)
+                self.write(SAVED, PNG_1X1)
                 self.write(LOCAL, "version = 1\n")
                 self.py("""
 import configuration as c
@@ -257,23 +204,23 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
 
     def test_hashed_variant_and_local_folder_are_separate_files(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.write(LAPTOP, "version = 1\n")
-        self.write(ICONS + "demo.png", OTHER)
+        self.write(ICONS + "demo.png", PNG_1X1_OTHER)
         result = self.remember("install", "laptop", "--icon", "existing")
         hashed = result["track_icon"]
         # This machine still uses the shared entry, so its installed icon stays as it was.
         self.assertNotIn("applied_icon", result)
-        self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), OTHER)
+        self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), PNG_1X1_OTHER)
         self.assertRegex(hashed, r"^\.config/omasync/icons/demo-[0-9a-f]{10}\.png$")
         self.assertEqual(self.remember("forget", "laptop")["removed_icons"], [hashed])
-        self.assertEqual((self.home / SAVED).read_bytes(), PNG)
+        self.assertEqual((self.home / SAVED).read_bytes(), PNG_1X1)
 
         # A local override copies the image into the local folder, and clearing it stops there.
         local = ".local/state/omasync/icons/demo.png"
         result = self.remember("install", "local", "--icon", "existing")
         self.assertNotIn("track_icon", result)
-        self.assertEqual((self.home / local).read_bytes(), OTHER)
+        self.assertEqual((self.home / local).read_bytes(), PNG_1X1_OTHER)
         self.assertEqual(self.row()["change"], "")
         self.remember("install", "shared", "--icon", "default", fail=True)
         self.assertEqual(self.remember("forget", "local")["removed_icons"], [local])
@@ -291,7 +238,7 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
 
     def test_override_scope_keeps_the_shared_entry_and_its_icon(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.write(LAPTOP, "version = 1\n")
         self.write(LOCAL, '[machine]\nprofile = "laptop"\n')
         result = self.remember("install", "laptop", "--icon", "theme", "--icon-name", "alpha")
@@ -304,7 +251,7 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
 
     def test_keep_removed_keeps_the_saved_icon(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.assertNotIn("removed_icons", self.remember("remove"))
         self.assertIn('state = "remove"', self.text(SHARED))
         self.assertTrue(self.exists(SAVED))
@@ -341,11 +288,11 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
         result = self.cli("--yes", "apps", "remove", TARGET)
         self.assertEqual(result["removed_icons"], [ICONS + "demo.png"])
         self.assertFalse(self.exists(ICONS + "demo.png"))
-        self.assertEqual(self.backups("demo.png"), [PNG])
+        self.assertEqual(self.backups("demo.png"), [PNG_1X1])
         self.assertTrue(self.exists(".local/state/omarchy/current/icons/demo.svg"))
 
     def test_symlinks_and_missing_files_never_block_or_get_followed(self):
-        outside = self.write("elsewhere/demo.png", PNG)
+        outside = self.write("elsewhere/demo.png", PNG_1X1)
         self.write(SHARED, entry())
         (self.home / SAVED).parent.mkdir(parents=True)
         (self.home / SAVED).symlink_to(outside)
@@ -357,7 +304,7 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
         (self.home / SAVED).parent.symlink_to(outside.parent)
         self.write(SHARED, entry())
         self.assertNotIn("removed_icons", self.remember("install", "shared", "--icon", "default"))
-        self.assertEqual(outside.read_bytes(), PNG)
+        self.assertEqual(outside.read_bytes(), PNG_1X1)
 
         (self.home / SAVED).parent.unlink()
         self.write(SHARED, entry())
@@ -368,12 +315,12 @@ assert l.unused_saved_icon(l.SHARED, "", old) is None
         self.assertNotIn("removed_icons", self.cli("--yes", "apps", "remove", TARGET))
         self.assertFalse(self.exists(APPS + "Demo.desktop"))
         self.assertTrue(self.exists(ICONS + "demo.png"))
-        self.assertEqual(outside.read_bytes(), PNG)
+        self.assertEqual(outside.read_bytes(), PNG_1X1)
 
     def test_failed_config_write_leaves_icons_alone(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
-        self.write(ICONS + "demo.png", OTHER)
+        self.write(SAVED, PNG_1X1)
+        self.write(ICONS + "demo.png", PNG_1X1_OTHER)
         self.py("""
 import configuration as c, launchers as l
 before = c.SHARED.read_bytes()
@@ -396,7 +343,7 @@ for action, kw in (
     assert c.SHARED.read_bytes() == before
     assert [p.name for p in (c.CONFIG / "icons").iterdir()] == ["demo.png"]
 """)
-        self.assertEqual((self.home / SAVED).read_bytes(), PNG)
+        self.assertEqual((self.home / SAVED).read_bytes(), PNG_1X1)
 
     def test_rows_share_one_suggestion_list(self):
         self.write(".config/omarchy/icons/papercraft/alpha.svg.tpl", "<svg/>")
@@ -423,8 +370,8 @@ for action, kw in (
     def test_uninstall_ignores_an_icon_the_shortcut_does_not_name(self):
         demo = ICONS + "demo.png"
         cases = {
-            "another icon name": (desktop(icon="web-browser"), PNG),
-            "not a PNG": (desktop(), b"not a png"),
+            "another icon name": (desktop(icon="web-browser"), PNG_1X1),
+            "not a PNG_1X1": (desktop(), b"not a png"),
         }
         for label, (shortcut, data) in cases.items():
             with self.subTest(label):
@@ -437,7 +384,7 @@ for action, kw in (
                 self.assertFalse(self.exists(APPS + "Demo.desktop"))
                 self.assertEqual((self.home / demo).read_bytes(), data)
         # Nothing is installed now, and the saved entry alone does not own the file.
-        self.write(demo, PNG)
+        self.write(demo, PNG_1X1)
         self.write(SHARED, entry())
         self.assertEqual(self.cli("--dry-run", "apps", "remove", TARGET), ["remove launcher", "Demo"])
         self.assertNotIn("removed_icons", self.cli("--yes", "apps", "remove", TARGET))
@@ -445,7 +392,7 @@ for action, kw in (
 
     def test_replacing_an_installed_icon_refuses_other_users(self):
         self.write(APPS + "Demo.desktop", desktop(icon="fancy"))
-        self.write(ICONS + "fancy.png", OTHER)
+        self.write(ICONS + "fancy.png", PNG_1X1_OTHER)
         other = self.write(APPS + "Other.desktop", desktop("Other"))
         save = ("apps", "remember", TARGET, "install", "shared", "--icon", "existing")
         self.refused(*save, contains="Other also uses")
@@ -459,11 +406,11 @@ for action, kw in (
         human = self.run_cli("--dry-run", *save)
         self.assertIn("Replaces icon: ~/" + ICONS + "demo.png", human)
         self.assertEqual(self.cli("--yes", *save)["replaced_icons"], [ICONS + "demo.png"])
-        self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), OTHER)
-        self.assertIn(PNG, self.backups("demo.png"))
+        self.assertEqual((self.home / ICONS / "demo.png").read_bytes(), PNG_1X1_OTHER)
+        self.assertIn(PNG_1X1, self.backups("demo.png"))
 
         # Installing or repairing uses the same decision, and the plan explains a conflict.
-        self.write(ICONS + "demo.png", PNG)
+        self.write(ICONS + "demo.png", PNG_1X1)
         self.assertEqual(
             self.cli("--dry-run", "apps", "install", TARGET)["replaced_icons"], [ICONS + "demo.png"]
         )
@@ -479,8 +426,8 @@ for action, kw in (
 
     def test_create_refuses_a_shared_icon_name_before_saving(self):
         self.write(APPS + "Other.desktop", desktop("Other", "sample"))
-        self.write(ICONS + "sample.png", PNG)
-        picture = self.write("picture.png", OTHER)
+        self.write(ICONS + "sample.png", PNG_1X1)
+        picture = self.write("picture.png", PNG_1X1_OTHER)
         before = self.contents()
         create = ("apps", "create", "web", "Sample", "https://example.org/s", str(picture), "shared")
         self.assertIn("Other also uses", self.cli("--yes", *create, fail=True)["failure"])
@@ -527,7 +474,7 @@ for action, kw in (
                 self.assertTrue(self.exists(demo))
                 # Replacing the file needs the same certainty.
                 self.write(SHARED, entry())
-                self.write(SAVED, OTHER)
+                self.write(SAVED, PNG_1X1_OTHER)
                 self.refused("apps", "install", TARGET)
                 self.write(SHARED, "version = 1\n")
             for path in (self.home / APPS).iterdir():
@@ -539,7 +486,7 @@ for action, kw in (
 
     def test_unreadable_profiles_and_aliases_keep_the_saved_icon(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         folder = self.write(LAPTOP, entry()).parent
         if os.geteuid():
             folder.chmod(0)
@@ -569,7 +516,7 @@ for action, kw in (
         # Another profile counts too, even when this machine does not use it.
         self.write(LAPTOP, entry("Demo+", "alpha"))
         self.refused("apps", "remember", TARGET, "install", "shared", contains="laptop configuration")
-        picture = str(self.write("picture.png", PNG))
+        picture = str(self.write("picture.png", PNG_1X1))
         create = ("apps", "create", "tui", "Demo-", "sample", picture, "shared")
         self.assertIn("laptop", self.cli("--yes", *create, fail=True)["failure"])
         self.assertEqual(self.text(SHARED), "version = 1\n")
@@ -583,7 +530,7 @@ for action, kw in (
 
     def test_icon_options_need_install(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         for action in ("remove", "forget"):
             for flags in (("--icon", "default"), ("--icon-name", "alpha")):
                 self.refused(
@@ -595,10 +542,10 @@ for action, kw in (
         (self.home / APPS / "Demo.desktop").unlink()
         self.write(LOCAL, '[machine]\nprofile = "laptop"\n')
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         (self.home / ICONS / "demo.png").unlink()
         self.write(LAPTOP, entry(icon="laptop.png").replace("example.org/a", "laptop.example/b?token=x"))
-        self.write(".config/omasync/icons/laptop.png", OTHER)
+        self.write(".config/omasync/icons/laptop.png", PNG_1X1_OTHER)
         flags = ("--icon", "existing")
         row = self.row()
         shared = self.preview("install", "shared", *flags)
@@ -629,24 +576,26 @@ for action, kw in (
     def test_execution_refuses_a_result_that_changed_after_review(self):
         token = self.preview("install", "shared", "--icon", "existing")["review_token"]
         save = ("install", "shared", "--icon", "existing", "--expect-review", token)
-        self.write(ICONS + "demo.png", OTHER)
+        self.write(ICONS + "demo.png", PNG_1X1_OTHER)
         before = self.contents()
         self.assertIn("Review it again", self.remember(*save, fail=True)["failure"])
         self.assertEqual(self.contents(), before)
-        self.write(ICONS + "demo.png", PNG)
+        self.write(ICONS + "demo.png", PNG_1X1)
         self.assertEqual(self.remember(*save)["track_icon"], SAVED)
 
     def test_hashed_name_is_never_reused_for_another_image(self):
         self.write(SHARED, entry("Second"))
-        self.write(SAVED, PNG)
-        self.write(ICONS + "demo.png", OTHER)
+        self.write(SAVED, PNG_1X1)
+        self.write(ICONS + "demo.png", PNG_1X1_OTHER)
         hashed = (
-            self.home / ".config/omasync/icons" / f"demo-{hashlib.sha256(OTHER).hexdigest()[:10]}.png"
+            self.home
+            / ".config/omasync/icons"
+            / f"demo-{hashlib.sha256(PNG_1X1_OTHER).hexdigest()[:10]}.png"
         )
-        hashed.write_bytes(PNG + b"unrelated")
+        hashed.write_bytes(PNG_1X1 + b"unrelated")
         save = ("apps", "remember", TARGET, "install", "shared", "--icon", "existing")
         self.refused(*save, contains="Another image already uses")
-        hashed.write_bytes(OTHER)
+        hashed.write_bytes(PNG_1X1_OTHER)
         self.cli("--dry-run", *save)
         self.assertEqual(self.cli("--yes", *save)["track_icon"], str(hashed.relative_to(self.home)))
 
@@ -672,7 +621,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
     def test_batch_removal_keeps_an_icon_the_plan_did_not_list(self):
         both = entry(extra='state = "remove"\n') + "\n" + entry("Alto", "demo", 'state = "remove"\n')
         self.write(SHARED, both)
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.write(APPS + "Alto.desktop", desktop("Alto"))
         plan = self.cli("plan")
         self.assertEqual([item["name"] for item in plan], ["launcher:Alto", TARGET])
@@ -706,7 +655,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
             ):
                 with self.subTest(label, path=path):
                     self.write(SHARED, entry())
-                    self.write(SAVED, PNG)
+                    self.write(SAVED, PNG_1X1)
                     self.write(APPS + "Demo.desktop", desktop())
                     arrange(path)
                     self.assertNotIn("removed_icons", self.cli("--dry-run", *command))
@@ -720,14 +669,14 @@ assert (c.CONFIG / "icons/demo.png").is_file()
                     self.assertEqual(self.cli("--dry-run", *command)["removed_icons"], [path])
                     self.assertEqual(self.cli("--yes", *command)["removed_icons"], [path])
                     self.assertFalse(self.exists(path))
-                    self.write(path, PNG)
+                    self.write(path, PNG_1X1)
 
     def test_linked_icon_alias_blocks_replacement(self):
         alias = self.home / ".local/share/icons/hicolor/128x128/apps/alias.png"
         alias.parent.mkdir(parents=True)
         alias.symlink_to(self.home / ICONS / "demo.png")
         self.write(SHARED, entry())
-        self.write(SAVED, OTHER)
+        self.write(SAVED, PNG_1X1_OTHER)
         self.refused("apps", "install", TARGET, contains="alias.png also uses")
 
     def test_stale_review_never_runs(self):
@@ -737,8 +686,8 @@ assert (c.CONFIG / "icons/demo.png").is_file()
         def reset():
             self.write(SHARED, entry())
             self.write(LOCAL, "version = 1\n")
-            self.write(SAVED, PNG)
-            self.write(ICONS + "demo.png", PNG)
+            self.write(SAVED, PNG_1X1)
+            self.write(ICONS + "demo.png", PNG_1X1)
             shortcut.write_text(desktop())
             second.unlink(missing_ok=True)
 
@@ -751,7 +700,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
                 forget,
                 lambda: self.write(SHARED, entry().replace("example.org/a", "example.org/b")),
             ),
-            "saved image changed": (forget, lambda: self.write(SAVED, OTHER)),
+            "saved image changed": (forget, lambda: self.write(SAVED, PNG_1X1_OTHER)),
             "shortcut changed": (theme, lambda: shortcut.write_text(desktop(icon="beta"))),
             "shortcut removed": (theme, shortcut.unlink),
             "scope now in effect": (
@@ -782,10 +731,10 @@ assert (c.CONFIG / "icons/demo.png").is_file()
 
     def test_replaced_installed_image_needs_a_new_review(self):
         self.write(APPS + "Demo.desktop", desktop(icon="fancy"))
-        self.write(ICONS + "fancy.png", OTHER)
+        self.write(ICONS + "fancy.png", PNG_1X1_OTHER)
         save = ("install", "shared", "--icon", "existing")
         token = self.preview(*save)["review_token"]
-        self.write(ICONS + "demo.png", PNG + b"newer")
+        self.write(ICONS + "demo.png", PNG_1X1 + b"newer")
         before = self.contents()
         self.assertIn(
             "Review it again", self.remember(*save, "--expect-review", token, fail=True)["failure"]
@@ -798,7 +747,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
         before = self.contents()
         self.remember("forget", "shared", "--expect-review", "", fail=True)
         # Omarchy ships this name now, so installing it means something else.
-        stock = self.home.parent / "omarchy/applications/Demo.desktop"
+        stock = self.base / "fake-omarchy/applications/Demo.desktop"
         stock.parent.mkdir(parents=True)
         stock.write_text(desktop())
         for value in (token, ""):
@@ -815,20 +764,20 @@ assert (c.CONFIG / "icons/demo.png").is_file()
 
     def test_dangling_links_do_not_block_changes(self):
         self.write(SHARED, entry())
-        self.write(SAVED, OTHER)
+        self.write(SAVED, PNG_1X1_OTHER)
         for path in (APPS + "Gone.desktop", ICONS + "gone.png", APPS + "gone-folder"):
             (self.home / path).symlink_to(self.home / "missing" / "target")
-        (self.home / ICONS / "fancy.png").write_bytes(OTHER)
+        (self.home / ICONS / "fancy.png").write_bytes(PNG_1X1_OTHER)
         self.write(APPS + "Demo.desktop", desktop(icon="fancy"))
         demo = ICONS + "demo.png"
         self.assertEqual(self.cli("--dry-run", "apps", "install", TARGET)["replaced_icons"], [demo])
         save = ("install", "shared", "--icon", "existing")
         self.assertEqual(self.preview(*save)["replaced_icons"], [demo])
         self.assertEqual(self.remember(*save)["replaced_icons"], [demo])
-        self.assertEqual((self.home / demo).read_bytes(), OTHER)
+        self.assertEqual((self.home / demo).read_bytes(), PNG_1X1_OTHER)
 
     def test_forget_reaches_a_custom_entry_whose_name_is_now_stock(self):
-        stock = self.home.parent / "omarchy/applications/Demo.desktop"
+        stock = self.base / "fake-omarchy/applications/Demo.desktop"
         stock.parent.mkdir(parents=True)
         listed = '[launchers.omarchy]\ninstall = ["Demo"]\n'
         for label, shipped, other in (
@@ -841,7 +790,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
                 self.write(LAPTOP, other)
                 self.write(LOCAL, '[machine]\nprofile = "laptop"\n')
                 self.write(SHARED, entry())
-                self.write(SAVED, PNG)
+                self.write(SAVED, PNG_1X1)
                 self.cli("validate", fail=True)
                 self.assertEqual(self.preview("forget")["removed_icons"], [SAVED])
                 self.assertEqual(self.remember("forget")["removed_icons"], [SAVED])
@@ -850,7 +799,7 @@ assert (c.CONFIG / "icons/demo.png").is_file()
                 self.cli("validate")
 
     def test_stock_preference_cannot_collide_with_a_custom_entry(self):
-        stock = self.home.parent / "omarchy/applications/Demo.desktop"
+        stock = self.base / "fake-omarchy/applications/Demo.desktop"
         stock.parent.mkdir(parents=True)
         stock.write_text(desktop())
         self.write(LAPTOP, entry())
@@ -872,8 +821,8 @@ assert (c.CONFIG / "icons/demo.png").is_file()
 
     def test_dotted_theme_icon_survives_a_reinstall(self):
         # Omarchy's installer drops the last part of a dotted icon name.
-        stub = self.write(
-            "bin/omarchy",
+        self.stub_bin(
+            "omarchy",
             """#!/bin/sh
 case "$1 $2" in
 "region "*) echo us ;;
@@ -888,7 +837,6 @@ case "$1 $2" in
 esac
 """,
         )
-        stub.chmod(0o755)
         (self.home / APPS / "Demo.desktop").unlink()
         self.write(
             SHARED,
@@ -926,7 +874,7 @@ esac
                 self.assertFalse(self.exists(folder))
                 self.assertTrue((self.home / folder).parent.is_dir())
                 self.remember("install", scope, "--icon", "existing")
-                self.assertEqual((self.home / folder / "demo.png").read_bytes(), PNG)
+                self.assertEqual((self.home / folder / "demo.png").read_bytes(), PNG_1X1)
                 self.remember("forget", scope)
         # Uninstalling never removes the shared icon theme folder.
         self.cli("--yes", "apps", "remove", TARGET)
@@ -935,7 +883,7 @@ esac
 
     def test_folder_removal_failure_is_ignored(self):
         self.write(SHARED, entry())
-        self.write(SAVED, PNG)
+        self.write(SAVED, PNG_1X1)
         self.py("""
 import configuration as c, pathlib
 def fail(self):
@@ -946,8 +894,8 @@ assert (c.CONFIG / "icons").is_dir()
 """)
 
     def test_human_install_preview_shows_the_redacted_target(self):
-        self.write(ICONS + "demo.png", OTHER)
-        self.write(SAVED, PNG)
+        self.write(ICONS + "demo.png", PNG_1X1_OTHER)
+        self.write(SAVED, PNG_1X1)
         private = entry().replace("example.org/a", "example.org/a?token=private")
         program = '[[launchers.tui]]\nname = "Demo"\ncommand = "sample"\nicon = "demo.png"\n'
         preview = ("--dry-run", "apps", "install", TARGET)

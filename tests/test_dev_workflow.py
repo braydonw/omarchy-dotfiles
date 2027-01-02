@@ -1,25 +1,29 @@
+"""Release checks, version bumps, live previews, offscreen rendering, and the test runner."""
+
 import contextlib
 import io
 import json
 import os
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-import zlib
 from pathlib import Path
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "lib"), str(ROOT / "tests")]
+from support.images import make_png
+from support.paths import LIB, ROOT
+from support.sandbox import HEADLESS_QT_ENV_DROP, headless_qt_env, isolated_env
+
+sys.path[:0] = [str(ROOT / "scripts"), str(LIB)]
 
 import bump_version
 import check_release
 import look
-import test_omasync
+import run_tests
 from common import build_info
 
 ID = "braydonw.omasync"
@@ -126,6 +130,51 @@ class VersionTests(unittest.TestCase):
                 bump_version.bump(manifest, text, wanted, "2027-03-04")
         with self.assertRaisesRegex(ValueError, "empty"):
             bump_version.bump(manifest, changelog(), "minor", "2027-03-04")
+
+    def run_bump(self, *args, unreleased="\n### Fixed\n\n- New.\n"):
+        """Run the script's command line on disposable copies of both files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            files = Path(tmp) / "manifest.json", Path(tmp) / "CHANGELOG.md"
+            before = '{\n  "version": "0.17.0"\n}\n', changelog(unreleased=unreleased)
+            for file, text in zip(files, before, strict=True):
+                file.write_text(text, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(bump_version, "ROOT", Path(tmp)),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                code = bump_version.main(list(args))
+            after = tuple(file.read_text(encoding="utf-8") for file in files)
+        return code, out.getvalue(), err.getvalue(), after if after != before else None
+
+    def test_bump_command_line(self):
+        for args in ((), ("--help",), ("-h",), ("minor", "patch")):
+            with self.subTest(args=args):
+                code, out, err, changed = self.run_bump(*args)
+                self.assertEqual((code, out, changed), (2, "", None))
+                self.assertIn("python scripts/bump_version.py minor|patch|X.Y.Z", err)
+        for wanted, version in (("patch", "0.17.1"), ("minor", "0.18.0"), ("1.0.0", "1.0.0")):
+            with self.subTest(wanted=wanted):
+                code, out, err, (manifest, text) = self.run_bump(wanted)
+                self.assertEqual((code, out, err), (0, f"Now {version}.\n", ""))
+                self.assertEqual(json.loads(manifest), {"version": version})
+                self.assertRegex(text, rf"## \[{version}\] - \d{{4}}-\d\d-\d\d\n\n### Fixed\n\n- New\.")
+                self.assertIn(f"/compare/v{version}...HEAD\n", text)
+
+    def test_refused_bump_changes_neither_file(self):
+        added = "\n### Added\n\n- New.\n"
+        for wanted, notes, message in (
+            ("patch", added, "Use a minor version"),
+            ("minor", "", "empty"),
+            ("sideways", added, "1.2.3"),
+            ("0.17.0", added, "needs a new version"),
+        ):
+            with self.subTest(wanted=wanted):
+                code, out, err, changed = self.run_bump(wanted, unreleased=notes)
+                self.assertEqual((code, out, changed), (1, "", None))
+                self.assertTrue(err.startswith("Nothing changed. "), err)
+                self.assertIn(message, err)
 
     def test_tag_only_a_commit_that_changes_the_version(self):
         tmp = tempfile.TemporaryDirectory()
@@ -667,24 +716,53 @@ class LiveScriptTests(unittest.TestCase):
         )
 
     def test_usage(self):
-        self.live(self.main, code=1)
-        self.live(self.main, "other", code=1)
+        usage = "scripts/live: usage: scripts/live toggle|preview|reset|status\n"
+        for args in ((), ("other",), ("status", "extra"), ("--help",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.live(self.main, *args, code=1), usage)
+        self.assertFalse(self.calls.exists())
+
+    def test_messages_name_the_live_checkout(self):
+        normal, preview = f"Normal: {self.main} (main)\n", f"Preview: {self.tree} (feature/x)\n"
+        self.assertEqual(self.live(self.main, "status"), normal)
+        self.assertEqual(self.live(self.tree, "status"), normal)
+        self.assertEqual(self.live(self.tree, "preview"), preview)
+        self.assertEqual(self.live(self.main, "status"), preview)
+        self.assertEqual(self.live(self.tree, "reset"), normal)
+        # A detached checkout has no branch, so its commit stands in for one.
+        subprocess.run(["git", "-C", self.tree, "checkout", "-q", "--detach"], check=True, env=self.env)
+        self.assertRegex(self.live(self.tree, "preview"), rf"^Preview: {self.tree} \([0-9a-f]{{7,}}\)$")
+
+    def test_toggle_says_how_to_end_and_that_it_ended(self):
+        first = self.start_toggle(self.tree)
+        self.assertEqual(first.stdout.readline(), f"Preview: {self.tree} (feature/x)\n")
+        self.assertEqual(first.stdout.readline(), "Press Enter to end the preview.\n")
+        self.assertEqual(self.live(self.tree, "toggle"), f"Normal: {self.main} (main)\n")
+        self.assertEqual(first.wait(10), 0)
+        self.assertEqual(first.stdout.read(), "This preview has ended.\n")
+
+    def test_failures_say_what_to_do(self):
+        self.env["FAIL_ON"] = "restart shell"
+        out = self.live(self.main, "reset", code=1)
+        self.assertIn(f"now using {self.main}, but the shell did not restart", out)
+        self.assertIn("Run: omarchy restart shell", out)
+        self.env["FAIL_ON"] = ""
+        self.write(self.tree / "manifest.json", '{"id": "someone.else"}')
+        self.assertEqual(
+            self.live(self.tree, "preview", code=1),
+            f"scripts/live: not an Omasync checkout: {self.tree}\n",
+        )
+        self.plugin.unlink()
+        for command in ("status", "preview", "reset"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.live(self.main, command, code=1),
+                    f"scripts/live: {self.plugin} is not a development link\n",
+                )
 
 
 def _make_png_with_text():
-    def chunk(kind, data):
-        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    idat = zlib.compress(b"\x00\x00\x00\x00")
-    return (
-        look.PNG_SIGNATURE
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"tEXt", b"Software\x00personal-machine")
-        + chunk(b"IDAT", idat)
-        + chunk(b"IEND", b"")
-    )
+    return make_png(extra_chunks=[(b"tEXt", b"Software\x00personal-machine")])
 
 
 class LookTests(unittest.TestCase):
@@ -731,7 +809,7 @@ class LookTests(unittest.TestCase):
             self.assertEqual(env["XDG_RUNTIME_DIR"], str(root / "runtime"))
             self.assertEqual(env["OMARCHY_PATH"], str(root / "omarchy"))
 
-            iso = test_omasync.isolated_env(root / "home", runtime_dir=root / "runtime", base_env=dirty)
+            iso = isolated_env(root / "home", runtime_dir=root / "runtime", base_env=dirty)
             for key in (
                 "WAYLAND_DISPLAY",
                 "DISPLAY",
@@ -747,15 +825,15 @@ class LookTests(unittest.TestCase):
             # Default runtime_dir stays inside home with 0700 permissions, and git=False still scrubs GIT_*.
             default_home = root / "isolated-home"
             default_home.mkdir()
-            iso_nogit = test_omasync.isolated_env(default_home, base_env=dirty, git=False)
+            iso_nogit = isolated_env(default_home, base_env=dirty, git=False)
             self.assertEqual(iso_nogit["XDG_RUNTIME_DIR"], str(default_home / ".runtime"))
             self.assertEqual((default_home / ".runtime").stat().st_mode & 0o777, 0o700)
             self.assertNotIn("GIT_INDEX_FILE", iso_nogit)
             self.assertNotIn("GIT_DIR", iso_nogit)
             self.assertNotIn("GIT_CONFIG_GLOBAL", iso_nogit)
 
-            qt_env = test_omasync.headless_qt_env(root / "home", base_env=dirty)
-            for key in (*test_omasync.HEADLESS_QT_ENV_DROP, "GIT_INDEX_FILE", "GIT_DIR"):
+            qt_env = headless_qt_env(root / "home", base_env=dirty)
+            for key in (*HEADLESS_QT_ENV_DROP, "GIT_INDEX_FILE", "GIT_DIR"):
                 self.assertNotIn(key, qt_env)
             self.assertNotIn("XDG_RUNTIME_DIR", qt_env)
             self.assertEqual(qt_env["QT_QPA_PLATFORM"], "offscreen")
@@ -987,7 +1065,7 @@ class LookTests(unittest.TestCase):
             )
             fake_qs.chmod(0o755)
             out_png = root / "out.png"
-            env = test_omasync.isolated_env(
+            env = isolated_env(
                 root / "home",
                 runtime_dir=root / "runtime",
                 extra={"PATH": str(fake_bin), "OMARCHY_PATH": str(fake_omarchy)},
@@ -1172,6 +1250,191 @@ class LookTests(unittest.TestCase):
             self.assertEqual(broken.returncode, 1, broken.stdout + broken.stderr)
             self.assertIn("Type Child unavailable", broken.stdout + broken.stderr)
             self.assertIn("Child.qml", broken.stdout + broken.stderr)
+
+
+class RunTestsTests(unittest.TestCase):
+    """Run the test runner on a small, disposable test folder."""
+
+    PASSING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        pass\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.tests = self.root / "tests"
+        self.tests.mkdir()
+        for target, name in ((self.root, "ROOT"), (self.tests, "TESTS_DIR")):
+            patcher = patch.object(run_tests, name, target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def add(self, *names, text=""):
+        for name in names:
+            (self.tests / name).write_text(text or self.PASSING)
+
+    def names(self, **options):
+        return [path.name for path in run_tests.discover_files(**options)]
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run_tests.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_parse_shard(self):
+        self.assertEqual(run_tests.parse_shard("1/1"), (1, 1))
+        self.assertEqual(run_tests.parse_shard("2/4"), (2, 4))
+        for spec in ("", "1", "1/2/3", "a/2", "1/b", "0/2", "3/2", "1/0", "-1/2", "1.5/2"):
+            with self.subTest(spec=spec), self.assertRaisesRegex(SystemExit, "Invalid --shard value"):
+                run_tests.parse_shard(spec)
+
+    def test_shards_cover_every_file_once_and_stay_even(self):
+        files = []
+        for number, size in enumerate((900, 500, 400, 300, 200, 100, 0)):
+            path = self.tests / f"test_{number}.py"
+            path.write_text("#" * size)
+            files.append(path)
+        for total in (1, 2, 3, 10):
+            shards = [run_tests.shard_files(files, index, total) for index in range(1, total + 1)]
+            with self.subTest(total=total):
+                self.assertCountEqual([path for shard in shards for path in shard], files)
+                again = [run_tests.shard_files(files[::-1], n, total) for n in range(1, total + 1)]
+                self.assertEqual(shards, again)
+        loads = [
+            sum(path.stat().st_size for path in run_tests.shard_files(files, index, 2))
+            for index in (1, 2)
+        ]
+        self.assertLessEqual(max(loads) - min(loads), 100)
+
+    def test_discovery(self):
+        self.add("test_b.py", "test_a.py", "test_gui_x.py", "test_panel_protocol.py", "helper.py")
+        (self.tests / "test_folder.py").mkdir()
+        unit = ["test_a.py", "test_b.py", "test_panel_protocol.py"]
+        self.assertEqual(
+            self.names(), ["test_a.py", "test_b.py", "test_gui_x.py", "test_panel_protocol.py"]
+        )
+        self.assertEqual(self.names(unit_only=True), unit)
+        # The panel protocol runs with both, because it is the contract between the two halves.
+        self.assertEqual(self.names(gui_only=True), ["test_gui_x.py", "test_panel_protocol.py"])
+        self.assertEqual(self.names(pattern="test_[ab].py"), ["test_a.py", "test_b.py"])
+
+    def test_targets(self):
+        self.add("test_a.py", "test_b.py", "test_gui_x.py")
+        for target in (
+            "test_b.py",
+            "test_b",
+            "tests/test_b.py",
+            str(self.tests / "test_b.py"),
+            " test_b ",
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(self.names(targets=[target]), ["test_b.py"])
+        # Targets keep the order given, and overlapping ones do not run a file twice.
+        self.assertEqual(self.names(targets=["test_b", "test_*"])[0], "test_b.py")
+        self.assertEqual(len(self.names(targets=["test_b", "test_*"])), 3)
+        for options in ({"targets": ["missing"]}, {"targets": ["test_gui_x"], "unit_only": True}):
+            with (
+                self.subTest(options=options),
+                self.assertRaisesRegex(SystemExit, "No test files matched"),
+            ):
+                self.names(**options)
+
+    def test_summaries(self):
+        ran = "Ran 12 tests in 1.234s\n\n"
+        for text, code, expected in (
+            (ran + "OK\n", 0, (12, 0, 0, 0)),
+            (ran + "OK (skipped=3)\n", 0, (12, 0, 0, 3)),
+            (ran + "FAILED (failures=1, errors=2, skipped=3)\n", 1, (12, 1, 2, 3)),
+            (ran + "FAILED (errors=2)\n", 1, (12, 0, 2, 0)),
+            ("Ran 1 test in 0.001s\n\nOK (expected failures=1)\n", 0, (1, 0, 0, 0)),
+            # A crash reports no summary, and must still count as an error.
+            ("Segmentation fault\n", 139, (0, 0, 1, 0)),
+            (ran + "OK\n", 1, (12, 0, 1, 0)),
+        ):
+            with self.subTest(text=text, code=code):
+                self.assertEqual(run_tests._parse_unittest_summary(text, code), expected)
+
+    def test_runs_files_and_reports_every_outcome(self):
+        self.add("test_good.py")
+        self.add("test_skip.py", text=self.PASSING.replace("pass", "self.skipTest('no reason')"))
+        code, out, err = self.run_main("--timing", "-j", "2")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Ran 2 tests across 2 files in ", out)
+        self.assertIn("(jobs=2, failures=0, errors=0, skipped=1)", out)
+        self.assertRegex(out, r"(?s)TIMING.*\d+\.\d\ds    1 tests  test_(good|skip)\.py")
+        self.add("test_bad.py", text=self.PASSING.replace("pass", "self.fail('on purpose')"))
+        self.add("test_broken.py", text="import no_such_module\n")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("failures=1, errors=1, skipped=1", out)
+        self.assertIn("[FAIL] test_bad.py: 1 tests", out)
+        self.assertNotIn("test_good.py", out)
+        self.assertIn("on purpose", err)
+        self.assertIn("no_such_module", err)
+        self.assertIn("[OK] test_good.py", self.run_main("-v", "test_good")[1])
+
+    def test_failfast_stops_scheduling(self):
+        # The larger file runs first.
+        self.add("test_bad.py", text=self.PASSING.replace("pass", "self.fail()") + "#" * 500)
+        self.add("test_good.py")
+        code, out, _ = self.run_main("-j", "1", "--failfast")
+        self.assertEqual(code, 1)
+        self.assertIn("across 1 files", out)
+        self.assertIn("across 2 files", self.run_main("-j", "1")[1])
+
+    def test_shards_and_options_on_the_command_line(self):
+        self.add("test_a.py", "test_b.py")
+        outputs = [self.run_main("-v", "--shard", f"{index}/2")[1] for index in (1, 2)]
+        self.assertEqual([("test_a.py" in out, "test_b.py" in out) for out in outputs], [(1, 0), (0, 1)])
+        self.assertEqual(self.run_main("--shard", "3/3"), (0, "No test files selected.\n", ""))
+        with self.assertRaisesRegex(SystemExit, "--jobs must be at least 1"):
+            self.run_main("-j", "0")
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main("--unit-only", "--gui-only")
+        self.assertEqual(caught.exception.code, 2)
+        with self.assertRaisesRegex(SystemExit, "--chunk-size must be non-negative"):
+            self.run_main("--chunk-size", "-1")
+        with self.assertRaisesRegex(SystemExit, "--timeout must be at least 1"):
+            self.run_main("--timeout", "0")
+        code, _, err = self.run_main("--pattern", "test_does_not_exist_*.py")
+        self.assertEqual(code, 1)
+        self.assertIn("No test files matched", err)
+
+    def test_empty_test_file_timeout_and_skip_reasons(self):
+        self.add("test_empty.py", text="import unittest\n")
+        code, out, err = self.run_main("-j", "1", "test_empty.py")
+        self.assertEqual(code, 1)
+        self.assertIn("errors=1", out)
+        self.assertIn("no tests ran", err.lower())
+
+        self.add("test_skip_reason.py", text=self.PASSING.replace("pass", "self.skipTest('needs tool')"))
+        code, out, err = self.run_main("-j", "1", "test_skip_reason.py")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("=== SKIPPED ===", out)
+        self.assertIn("needs tool", out)
+
+        self.add(
+            "test_hang.py",
+            text="import time, unittest\nclass T(unittest.TestCase):\n    def test_x(self): time.sleep(5)\n",
+        )
+        code, out, err = self.run_main("-j", "1", "--timeout", "1", "test_hang.py")
+        self.assertEqual(code, 1)
+        self.assertIn("Timed out after 1s", err)
+
+    def test_chunks_large_files_and_aggregates_results(self):
+        methods = "\n".join(
+            f"    def test_case_{i}(self):\n        self.assertTrue(True)" for i in range(5)
+        )
+        body = f"import unittest\nclass T(unittest.TestCase):\n{methods}\n"
+        self.add("test_big.py", text=body)
+        with patch.object(run_tests, "MIN_CHUNK_BYTES", 0):
+            units = run_tests.build_work_units([self.tests / "test_big.py"], jobs=2, chunk_size=2)
+            self.assertEqual(len(units), 3)
+            self.assertEqual(sum(len(u.test_ids or []) for u in units), 5)
+            code, out, err = self.run_main("-j", "2", "--chunk-size", "2", "--timing")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Ran 5 tests across 1 files in ", out)
+        self.assertIn("  5 tests  test_big.py", out)
 
 
 if __name__ == "__main__":
