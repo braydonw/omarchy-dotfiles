@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Fixed
+
+- `omasync plan` (and `omasync apply` in the terminal) now reports an advisory `remove-manual` row when `remove` is saved for an installed app that Omasync cannot uninstall automatically, such as a mise development environment or Gaming Tools, noting that it must be removed manually instead of leaving it out silently.
+
 ## [0.19.3] - 2027-01-02
 
 ### Fixed

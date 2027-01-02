@@ -3919,7 +3919,7 @@ for manual_row in (all_rows["battlenet"], all_rows["gaming-tools"]):
     else:
         raise AssertionError(f"expected manual removal refusal for {manual_row['name']}")
 
-# Full Gaming Tools package set marks it installed (respecting arch) and Keep removed does not emit failing ops.
+# Full Gaming Tools package set marks it installed (respecting arch) and Keep removed emits advisory ops.
 orig_x86 = app_catalog.is_x86
 app_catalog.is_x86 = lambda arch=None: True
 apps.run = lambda *args, **kw: (
@@ -3934,7 +3934,12 @@ assert {r["name"]: r for r in apps.inventory(conf, "all", provenance=prov)}["gam
 (apps.HOME / "Games/battlenet").mkdir(parents=True, exist_ok=True)
 c.SHARED.write_text('[apps]\\nremove = ["gaming-tools", "battlenet"]\\n')
 rm_conf, rm_prov = c.config_with_provenance()
-assert c.operations(rm_conf, provenance=rm_prov) == []
+rm_ops = c.operations(rm_conf, provenance=rm_prov)
+assert [(o["kind"], o["name"]) for o in rm_ops] == [
+    ("remove-manual", "battlenet"),
+    ("remove-manual", "gaming-tools"),
+], rm_ops
+assert all(o.get("advisory") is True and "uninstaller" in o.get("value", "") for o in rm_ops), rm_ops
 app_catalog.is_x86 = lambda arch=None: False
 apps.run = lambda *args, **kw: (
     "mangohud 1.0\\ngamescope 1.0\\ngamemode 1.0" if args[:2] == ("pacman", "-Q") else ""
