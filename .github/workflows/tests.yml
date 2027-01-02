@@ -10,9 +10,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its older run.
+# A new push to a pull request replaces its older run. An edit gets its own group,
+# because a canceled run for the same commit would block the merge.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  group: tests-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
