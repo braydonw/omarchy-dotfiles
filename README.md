@@ -131,6 +131,7 @@ Paths are home-relative or absolute under `$HOME`. Filenames are passed as argum
 omasync status
 omasync files tracked
 omasync files untracked .config/nvim
+omasync files changed .config --search theme
 omasync ignored
 omasync add .config/nvim/init.lua
 omasync untrack .config/example/state.json

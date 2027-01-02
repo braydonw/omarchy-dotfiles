@@ -26,7 +26,7 @@ _omasync_complete() {
         else
             case "$word" in
                 --) only_words=1 ;;
-                --expect-review|--icon|--icon-name|--max-bytes|--max-chars)
+                --search|--expect-review|--icon|--icon-name|--max-bytes|--max-chars)
                     flag=$word
                     if [[ ${COMP_WORDS[i+1]} == = ]]; then i=$(( i + 1 )); fi
                     i=$(( i + 1 ))
@@ -50,7 +50,8 @@ _omasync_complete() {
     if [[ $cur == -* && -z $only_words ]]; then
         choices='--help --json'
         case "$cmd" in
-            '') choices+=" --version --staged --groups --permissions --trust-plugins --icon --icon-name $review $push" ;;
+            '') choices+=" --version --search --staged --groups --permissions --trust-plugins --icon --icon-name $review $push" ;;
+            files|changed|tracked|untracked|ignored) choices+=' --search' ;;
             checkpoint|commit) choices+=" --staged $review" ;;
             add|stage|unstage|untrack|untrack-ignore|ignore|unignore|checkpoint-files) choices+=" $review" ;;
             discard|restore) choices+=" --yes $review" ;;

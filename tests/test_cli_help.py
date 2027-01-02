@@ -524,6 +524,80 @@ class CommandTests(unittest.TestCase):
             for dry in ((), ("--dry-run",)):
                 self.assertEqual(self.cli(*dry, *args, fail=True)["failure"], expected, args)
 
+    def test_every_file_view_filters_by_folder_and_search(self):
+        for name in (
+            ".config/app/Theme.toml",
+            ".config/app/keys",
+            ".config/apple",
+            ".gone/theme",
+            ".old",
+        ):
+            self.write(name, name + "\n" * 20)
+        names = (".config/app/Theme.toml", ".config/app/keys", ".config/apple", ".gone/theme", ".old")
+        self.cli("add", *names)
+        self.cli("checkpoint", "Sample")
+        for name in names:
+            self.write(name, "changed\n")
+        (self.home / ".gone/theme").unlink()
+        (self.home / ".gone").rmdir()
+
+        def listed(*args):
+            return [row["name"] for row in self.cli(*args)]
+
+        app = [".config/app/keys", ".config/app/Theme.toml"]
+        for view in ("changed", "tracked"):
+            for command in ((view,), ("files", view)):
+                self.assertCountEqual(listed(*command, ".config/app"), app)
+                self.assertCountEqual(listed(*command, str(self.home / ".config/app/")), app)
+                self.assertEqual(listed(*command, ".gone"), [".gone/theme"])  # Deleted here.
+                self.assertCountEqual(
+                    listed(*command, "--search", "THEME"), [".config/app/Theme.toml", ".gone/theme"]
+                )
+                self.assertEqual(
+                    listed(*command, ".config", "--search", "theme"), [".config/app/Theme.toml"]
+                )
+                self.assertEqual(listed(*command, "--search", "nothing"), [])
+        self.assertGreater(len(listed("files")), len(app))
+
+        self.write(".config/app/new-theme", "new\n")
+        self.write(".config/other/new-theme", "new\n")
+        self.write(".config/app/cache-theme", "cache\n")
+        self.cli("ignore", ".config/app/cache-theme")
+        self.assertEqual(
+            listed("untracked", ".config/app", "--search", "Theme"), [".config/app/new-theme"]
+        )
+        self.assertEqual(
+            listed("ignored", ".config/app", "--search", "CACHE"), [".config/app/cache-theme"]
+        )
+        self.assertEqual(listed("ignored", ".config/app", "--search", "new"), [])
+
+        for view in ("changed", "tracked", "untracked", "ignored"):
+            for folder in (".config/missing", ".config/apple"):
+                self.assertEqual(
+                    self.cli("files", view, folder, fail=True)["failure"], "Not a folder: " + folder
+                )
+            self.cli("files", view, "../outside", fail=True)
+        for args in (("status",), ("history",), ("apps",), ("checkpoint",)):
+            self.assertIn(
+                "--search does not work with", self.cli(*args, "--search", "x", fail=True)["failure"]
+            )
+
+    def test_changed_files_match_the_path_before_a_rename(self):
+        self.write(".config/before/sample", "line\n" * 40)
+        self.cli("add", ".config/before/sample")
+        self.cli("checkpoint", "Sample")
+        (self.home / ".config/after").mkdir()
+        self.cmd(
+            "git", "--git-dir", self.repo, "--work-tree", self.home, "mv",
+            self.home / ".config/before/sample", self.home / ".config/after/sample",
+        )  # fmt: skip
+        for args in ((".config/before",), (".config/after",), ("--search", "before")):
+            rows = self.cli("changed", *args)
+            self.assertEqual(
+                [(r["name"], r["original"]) for r in rows],
+                [(".config/after/sample", ".config/before/sample")],
+            )
+
     def test_options_that_guard_a_change_are_never_ignored(self):
         self.write(".config/foo", "two\n")
         config = self.config.read_text()
@@ -619,6 +693,8 @@ class CompletionTests(unittest.TestCase):
             (("apps", "remember", "x", "install", "--icon", "=", "t"), ["theme"]),
             (("apps", "remember", "x", "install", "--icon", "="), ["existing", "theme", "default"]),
             (("--icon-name", "t"), []),
+            (("files", "--search", "c"), []),
+            (("files", "--search", "theme", "c"), ["changed"]),
         ):
             self.assertEqual(self.complete(*words), expected, words)
         self.assertFalse((self.home / "ran").exists())
@@ -638,6 +714,7 @@ class CompletionTests(unittest.TestCase):
             "--json",
             "--dry-run",
             "--yes",
+            "--search",
             "--staged",
             "--permissions",
             "--groups",

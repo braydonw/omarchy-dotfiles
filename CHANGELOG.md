@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `omasync help COMMAND`, `omasync COMMAND --help`, and `-h` explain every command and its options, including what `omasync doctor` checks. `omasync help` now groups commands by task with a short description of each.
 - `omasync version`, `--version`, and `-V` print the version, and the branch when it is not `main`.
 - `omasync timer disable` stops background checks and keeps the timer installed, so `omasync timer enable` works again.
+- `omasync files --search TEXT` lists only paths that contain the text, in any view.
 - `omasync doctor` reports a missing, stopped, or failing background timer when remote checks or reminders are on.
 - Bash completion covers subcommands, scopes, profiles, and the options each command accepts.
 
@@ -21,6 +22,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- `omasync files changed FOLDER` and `omasync files tracked FOLDER` list only that folder instead of every file, and every view reports a folder that does not exist.
 - `omasync edit FILE --dry-run` no longer opens the editor.
 - `--dry-run` rejects unknown commands and invalid arguments, and commands that only read show their usual output.
 - Missing or extra arguments show how to use the command instead of `list index out of range` or being ignored. Before, `omasync apply PROFILE EXTRA` still switched profiles.

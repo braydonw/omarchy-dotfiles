@@ -81,6 +81,7 @@ Options
   --json                         Print JSON for scripts
   --dry-run                      Preview without changing anything
   --yes                          Skip confirmation, after you have reviewed
+  --search TEXT                  List only matching paths (files)
   --staged                       Commit only the staged changes (checkpoint)
   --groups                       Suggest several checkpoints (suggest)
   --permissions                  List every tracked 0600 file (doctor)
@@ -132,7 +133,10 @@ or reminders are on, the state of the background timer.""",
        omasync changed|tracked|ignored|untracked [FOLDER]
 
 List files, optionally only those inside one folder. Without a view, files lists
-tracked files. Untracked and ignored cover dotfiles and dotfolders in $HOME.""",
+tracked files. Untracked and ignored cover dotfiles and dotfolders in $HOME.
+
+Options
+  --search TEXT                  List only paths that contain this text, in any case""",
     "diff": """Usage: omasync diff [FILE]
 
 Show changes since the last checkpoint, for one file or all tracked files. Diffs of

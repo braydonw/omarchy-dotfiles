@@ -43,11 +43,11 @@ omasync plan --json
 
 `omasync help` lists the commands, `omasync help COMMAND` or `omasync COMMAND --help` explains one, and `omasync version` prints the version and, off `main`, the branch (`--json` returns `version` and `branch`).
 
-Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint, including partially staged files), `--groups` (propose reviewed file groups and subjects with `suggest`), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
+Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--search TEXT` (only matching paths in `files`), `--staged` (staged-only checkpoint, including partially staged files), `--groups` (propose reviewed file groups and subjects with `suggest`), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 
-- `omasync files [changed|tracked|ignored|untracked] [folder]` (folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
+- `omasync files [changed|tracked|ignored|untracked] [folder] [--search TEXT]` (every view accepts a folder; `--search` matches any part of the path, ignoring case; folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
 - `omasync diff [FILE]`
 - `omasync history [FILE]` (`--json` includes `sync`: `synced`, `unpushed`, `unpulled` for fetched incoming commits, `local` when no `origin` remote is configured, or `detached` on detached `HEAD`) and `omasync compare HASH [FILE]`
 - `omasync show HASH [FILE]` lists the files a checkpoint changed against its first parent, or prints one file's diff. Protected files have `"protected": true`, and their diffs are refused. Use `compare` to diff a checkpoint against `HEAD`.

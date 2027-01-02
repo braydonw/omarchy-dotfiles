@@ -846,12 +846,13 @@ def checkup(repo, *, show_permissions=False):
 
 
 def check_guards(o):
-    """Refuse options that limit or guard a change when the command would ignore them."""
+    """Refuse options that limit or guard a command when it would ignore them."""
     op, action = o.command, o.args[0] if o.args else ""
     target = f"{op} {action}" if op == "apps" and action else op
     for name, allowed in (
         ("staged", op in ("checkpoint", "commit")),
         ("permissions", op == "doctor"),
+        ("search", cli_help.ALIASES.get(op, op) == "files"),
         ("icon", op == "apps" and action in ("remember", "create")),
         ("icon_name", op == "apps" and action in ("remember", "create")),
         ("expect_review", op in REVIEWED or (op == "apps" and action == "remember")),
@@ -1489,7 +1490,7 @@ def main(o):
     if op in ("files", "tracked", "changed", "untracked", "ignored"):
         view = (arg or "tracked") if op == "files" else op
         rest = args[1:] if op == "files" else args
-        return repo.files(view, rest[0] if rest else None)
+        return repo.files(view, rest[0] if rest else None, query=getattr(o, "search", None) or "")
     if op == "history":
         return repo.history(arg)
     if op == "compare":
@@ -2019,6 +2020,7 @@ def cli():
         "trust-plugins",
     ):
         parser.add_argument("--" + flag, action="store_true")
+    parser.add_argument("--search", default=None)
     parser.add_argument("--expect-review", default=None)
     parser.add_argument("--icon", default=None)
     parser.add_argument("--icon-name", default=None)
