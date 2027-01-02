@@ -11,7 +11,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `omasync apps remember NAME install` no longer saves a package whose name Omasync reads as another app, such as `emacs` for `omarchy-emacs`, which made the plan install the other app. It now refuses and points to `packages`, or to `aur` for an AUR package, in the scope you chose. **Keep installed** in the panel shows the same message. `remove` and `ignore` also refuse such a name on this machine when only the active profile lists it under `packages` or `aur`.
 - Saving such a package under `packages` or `aur` replaces the wrong `install` entry from an older version, and saving it under `install` in a profile or on this machine keeps its meaning after the shared entry is cleared.
 - Ignoring such a package after its installer fails no longer stops `apply` or ignores the other app. Omasync says why it cannot be ignored and asks again.
-- `omasync apps remember NAME forget` accepts the displayed name of such a package.
+- `omasync apps remember NAME forget` accepts the displayed name of such a package. When nothing is saved for it in that scope, Omasync says so instead of clearing the other app's choice.
+- A settings file that lists such a package under both `install` and `packages` or `aur` no longer overrides the choice for the other app.
 
 ## [0.19.1] - 2027-01-02
 

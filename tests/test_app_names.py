@@ -296,7 +296,8 @@ apps.pacman_sync_lookup = lambda key: ("error", "broken")
 apps.sync_db_findings = lambda: ["extra.db is missing"]
 assert "omarchy-update" in refused([plain], "emacs", "install")
 assert "Manage the emacs package directly" in refused([plain], "emacs", "remove")
-assert apps.saved_name([plain], "emacs", "forget") == "emacs"
+assert apps.saved_name([plain], "emacs", "forget", saved_in_scope={"emacs"}) == "emacs"
+assert "Nothing is saved for the emacs package" in refused([plain], "emacs", "forget")
 """)
 
     def test_an_older_duplicate_entry_does_not_mark_the_other_app(self):
@@ -306,6 +307,27 @@ import configuration as c
 prov = c.config_with_provenance()[1]
 assert "omarchy-emacs" not in prov and prov["emacs"]["literal"], prov
 """)
+        # It does not replace a choice for the other app either.
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both)
+        duplicate = 'install = ["emacs"]\npackages = ["emacs"]\n'
+        local = self.write(".config/omasync/local.toml", "")
+        for shared, here in (("", duplicate), (duplicate, "")):
+            self.config.write_text(f'[apps]\nremove = ["omarchy-emacs"]\n{shared}')
+            local.write_text(f"[apps]\n{here}")
+            plan = [(x["kind"], x["name"]) for x in self.cli("plan")]
+            self.assertEqual(plan, [("remove", "omarchy-emacs")])
+
+    def test_clearing_an_unsaved_package_keeps_the_other_app(self):
+        for name, other, recorded in (("emacs", "omarchy-emacs", "[]"), ("hex", "hex-bin", '["hex"]')):
+            self.fake_pacman(installed={name: name}, repository={other: other})
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text(f'[apps]\ninstall = ["{other}"]\n')
+            failure = self.remember(name, "forget", fail=True)
+            self.assertIn(f"Nothing is saved for the {name} package", failure)
+            self.assertEqual(self.saved("install"), [other])
+            self.remember(other, "forget")
+            self.assertEqual(self.saved("install"), [])
 
     def test_an_aur_package_named_like_another_app_points_to_the_aur_choice(self):
         self.fake_pacman(installed={"hex": "hex"}, repository={"hex-bin": "hex-bin"})

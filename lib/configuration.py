@@ -175,6 +175,13 @@ def merge(layers, local_layer=None):
                         out.setdefault(key, []).append(v)
                 continue
             out = cfg.setdefault(section, {})
+            if section == "apps":
+                # A pin makes the name literal in the whole file, whatever the order of its lists.
+                for group in ("aur", "packages"):
+                    entries = table.get(group)
+                    pinned |= (
+                        {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
+                    )
             for key, val in table.items():
                 require(key in SCHEMA[section], f"Unknown setting: {section}.{key}")
                 if section == "defaults":
@@ -215,8 +222,6 @@ def merge(layers, local_layer=None):
                                 for x in entries
                                 if identity(section, x, group, pinned=pinned) != resolved
                             ]
-                        if section == "apps" and key in ("aur", "packages"):
-                            pinned.add(v)
                         out.setdefault(key, []).append(v)
     stock_names = {title for titles in launchers.stock_preferences(cfg).values() for title in titles}
     launcher_names = set(launchers.definitions(cfg))

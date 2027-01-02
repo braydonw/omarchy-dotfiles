@@ -1290,8 +1290,17 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
             hint = f"To save the {name} package, use omasync apps remember {name} aur{suffix}."
         raise ValueError(f"apps.{action} reads {name} as {canonical_key(name)}. {hint}")
 
+    def check_saved(name):
+        # Clearing a name that is not saved here would clear the other app's choice.
+        require(
+            name in saved_in_scope or not misread(name),
+            f"Nothing is saved for the {name} package in this scope.",
+        )
+
     if action != "packages" and key in known:
-        if action != "forget" and misread(key):
+        if action == "forget":
+            check_saved(key)
+        elif misread(key):
             refuse(key)
         return key
     if action == "packages" and key in known and _in_repository(key):
@@ -1327,8 +1336,10 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
                 raise
             # The listed name is still a correct choice for non-forget actions.
     if action == "forget":
-        require(valid or not misread(saved), f"Nothing is saved for the {saved} package in this scope.")
-        return key if misread(saved) else saved
+        if valid and key != saved:
+            return key if misread(saved) else saved
+        check_saved(saved)
+        return saved
     if action != "packages" and misread(saved):
         refuse(saved)
     if action != "packages" and (
