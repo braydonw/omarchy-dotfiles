@@ -22,11 +22,10 @@ def next_versions(version):
 
 
 def check_title(title, version):
-    match = TITLE.fullmatch(title)
-    if not match or re.search(r"\(#\d+\)$", title):
-        return [
-            f"Use 'Release v{version}: short overview', without a pull request number. Found: {title!r}"
-        ]
+    # GitHub adds the pull request number when it merges.
+    match = TITLE.fullmatch(re.sub(r" \(#\d+\)$", "", title))
+    if not match:
+        return [f"Use the title 'Release v{version}: short overview'. Found: {title!r}"]
     if match[1] != version:
         return [f"The title says v{match[1]}, but manifest.json says {version}."]
     return []

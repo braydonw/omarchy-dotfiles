@@ -5,9 +5,9 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 ## Development workflow
 
 - `main` is the only long-lived branch. `omarchy plugin update` installs whatever is on it, so merge only finished, tested work. Never push to it directly.
-- Branch from `origin/main` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `main` with a plain title that says what changed. Use a short branch name that says what it does, and rename a generated one before your first push, because the panel header shows it during a preview. Squash merge.
-- `~/Projects/omasync` is the normal live checkout and stays on `main`. Do not edit it while working in a worktree.
-- Agents may commit to and push their own branch, open pull requests, and file issues without asking. Merging, tagging, releasing, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit, merge, and tag, and set it per command.
+- Branch from `origin/main` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `main` with a plain title that says what changed. Use a short branch name that says what it does, and rename a generated one before your first push, because the panel header shows it during a preview. Squash merge. After the user approves, `gh pr merge NUMBER --squash --auto` merges when the checks pass.
+- `~/Projects/omasync` is the normal live checkout and stays on `main`. Do not edit it while working in a worktree. After a merge you were asked to make, fast-forward it to `origin/main` and run `scripts/live reset`, unless a preview is live.
+- Agents may commit to and push their own branch, open pull requests, and file issues without asking. Merging, turning on auto-merge, starting a new version, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit and merge, and set it per command.
 - Check UI changes offscreen. The user previews a worktree with the **Toggle live preview** action in T3 Code, which runs `scripts/live toggle`. `scripts/live status` is always safe to run. Run `toggle`, `preview`, or `reset` only when they ask, because they change which checkout runs against the real dotfiles, and only one can be live. Never remove a worktree that is live. Ask to run `scripts/live reset` first.
 - Add changelog notes under `[Unreleased]`. Only a release pull request changes the version. Released sections are final. Merging or rebasing across a release can move your note into one without a conflict, so check where it landed and move it back.
 - Look for issues only when asked. If you notice an unrelated bug while working, search for duplicates and file it instead of fixing it there. Issues and pull requests are public, so leave out personal data. Report security problems to the user privately.
@@ -50,58 +50,19 @@ Choose the bump level from the scope of the unreleased changes, not from the cha
 - **Minor (`0.Y.0`)**: New features, UI/CLI/config additions, or significant behavioral changes.
 - **Patch (`0.Y.Z`)**: Isolated bug fixes, typos, documentation updates, or small polish with no new capabilities.
 
-Whenever you bump the version, update every file that references it:
+## New versions
 
-- `manifest.json` (`version`)
-- `CHANGELOG.md` (dated `## [X.Y.Z] - YYYY-MM-DD` section under `## [Unreleased]`, plus the `[Unreleased]` and `[X.Y.Z]` comparison links at the bottom)
-- Any other file in the repo that references the version number
-
-## Before a release
-
-Fetch, then create `release/vX.Y.Z` from `origin/main`, work through this list there, and report anything skipped before asking for release approval.
+Start one only when the user asks. Fetch, create `release/vX.Y.Z` from `origin/main`, work through this list there, and report anything skipped.
 
 1. Compare the full diff against the latest tag with every entry in the unreleased changelog section. Several agents may have contributed, so add what is missing and correct what later work made stale.
-2. Run every command under [Verification](#verification). Ask the user before checking the release in the live panel with `scripts/live preview`.
+2. Run every command under [Verification](#verification). Ask the user before checking the version in the live panel.
 3. Update README, `skills/omasync/SKILL.md`, in-panel Help, `shell.bash` completions, `examples/`, and `SECURITY.md` for any changed behavior.
 4. Re-render the screenshots in `docs/screenshots/` that no longer match the UI. Use invented data and the Miasma theme, look at each image, and strip its metadata.
 5. Check the whole diff, including new files and images, for personal data, secrets, and leftover debug code.
 6. Get one independent review of the final diff and fix or answer its findings.
-7. Confirm that the version in `manifest.json`, the changelog heading and date, and the comparison links agree.
-8. Open a pull request into `main` titled `Release vMAJOR.MINOR.PATCH: short overview`.
+7. Run `python scripts/bump_version.py minor` or `patch`. It updates `manifest.json`, the dated changelog section, and the comparison links. Update any other file that names the version.
+8. Open a pull request titled `Release vX.Y.Z: short overview`. The user merges it like any other.
 
-## Releases
+GitHub then tests `main` and adds the annotated tag `vX.Y.Z` to that commit. Never create or move a tag by hand. If the run on `main` fails, rerun it. If it needs a fix, leave that version untagged and start the next patch version.
 
-Only merge, tag, or publish a release when explicitly authorized. Confirm the version and that CI passes on the release pull request for Python 3.11 and 3.14 first.
-
-1. Squash merge with the exact message, because GitHub's button appends the pull request number: `gh pr merge NUMBER --squash --match-head-commit SHA --author-email 17246072+braydonw@users.noreply.github.com --subject "Release vMAJOR.MINOR.PATCH: short overview" --body ""`.
-2. Wait for GitHub Actions to pass on `main`. Then create the annotated tag `vMAJOR.MINOR.PATCH`, with the version as its message, on that commit, and push only the tag. Verify that it matches the manifest and that its Actions run passes.
-3. Publish the GitHub Release using the format below. Verify the URL and published version. Never include the personal dotfiles repo in a plugin release.
-4. Fast-forward `~/Projects/omasync` to `origin/main`, then run `scripts/live reset` there.
-
-Format every GitHub Release consistently:
-
-- Title: `vMAJOR.MINOR.PATCH` only, with no subtitle.
-- Publish with `--verify-tag` as a published non-draft, non-prerelease release unless explicitly requested otherwise.
-- Body: include the reviewed `CHANGELOG.md` subsections (`### Added`, `### Changed`, `### Fixed`, etc., without the top `## [X.Y.Z] - YYYY-MM-DD` heading), followed by the `### Install or update` section and footer links:
-
-````markdown
-<Reviewed CHANGELOG.md subsections>
-
-### Install or update
-
-Fresh install:
-
-```sh
-omarchy plugin add https://github.com/braydonw/omasync.git --enable
-```
-
-Update an existing installation:
-
-```sh
-omarchy plugin update braydonw.omasync
-```
-
-[README](https://github.com/braydonw/omasync/blob/vMAJOR.MINOR.PATCH/README.md#install) · [Changelog](https://github.com/braydonw/omasync/blob/vMAJOR.MINOR.PATCH/CHANGELOG.md) · [Full diff](https://github.com/braydonw/omasync/compare/vPREV...vMAJOR.MINOR.PATCH)
-````
-
-Omit the `Full diff` link on the initial release where no previous tag exists.
+There are no GitHub Releases. `CHANGELOG.md` is the only place for release notes. Publish a GitHub Release only when the user asks for one.

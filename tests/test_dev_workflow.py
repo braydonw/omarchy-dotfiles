@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "lib")]
 
+import bump_version
 import check_release
 from common import build_info
 
@@ -38,7 +39,7 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_valid_releases(self):
         self.assertEqual(self.release(), [])
         for version in ("0.16.1", "1.0.0"):
-            self.assertEqual(self.release(f"Release v{version}: x", version), [])
+            self.assertEqual(self.release(f"Release v{version}: x (#14)", version), [])
 
     def test_bad_titles(self):
         for title in (
@@ -47,7 +48,7 @@ class ReleaseCheckTests(unittest.TestCase):
             "Release v0.17.0",
             "Release v0.17.0: ",
             "Release v0.16.1: add things",
-            "Release v0.17.0: add things (#14)",
+            "Release v0.17.0: (#14)",
             "Release v0.17.0: add things (#14) ",
             "Release v0.017.0: add things",
         ):
@@ -108,6 +109,75 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(check_release.main(["--title", "Add things", *same]), 0)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(check_release.main(["--title", "Release v0.0.1: x", *same]), 1)
+
+
+class VersionTests(unittest.TestCase):
+    def test_bump(self):
+        manifest = '{\n  "version": "0.17.0"\n}\n'
+        text = changelog(unreleased="\n### Added\n\n- New.\n")
+        for wanted, version in (("minor", "0.18.0"), ("patch", "0.17.1"), ("1.0.0", "1.0.0")):
+            with self.subTest(wanted=wanted):
+                new, new_manifest, new_text = bump_version.bump(manifest, text, wanted, "2027-03-04")
+                self.assertEqual((new, json.loads(new_manifest)["version"]), (version, version))
+                self.assertIn(
+                    f"## [Unreleased]\n\n## [{version}] - 2027-03-04\n\n### Added\n\n- New.", new_text
+                )
+                self.assertIn(f"/compare/v0.17.0...v{version}\n", new_text)
+        for wanted in ("0.19.0", "0.17.0", "major", "1"):
+            with self.subTest(wanted=wanted), self.assertRaises(ValueError):
+                bump_version.bump(manifest, text, wanted, "2027-03-04")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            bump_version.bump(manifest, changelog(), "minor", "2027-03-04")
+
+    def test_tag_only_a_commit_that_changes_the_version(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo, stubs, calls = root / "repo", root / "stubs", root / "calls"
+        repo.mkdir()
+        stubs.mkdir()
+        # Stands in for GitHub. TAGGED is the commit that already has the tag.
+        (stubs / "gh").write_text(
+            f'#!/bin/bash\necho "$*" >> "{calls}"\n'
+            'case "$2" in\n*/commits/tags/*) [[ -n $TAGGED ]] && echo "$TAGGED" ;;\n*/git/tags) echo abc ;;\nesac\n'
+        )
+        (stubs / "gh").chmod(0o755)
+        env = {
+            "HOME": tmp.name,
+            "PATH": f"{stubs}:{os.environ['PATH']}",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        }
+        env |= {"GITHUB_REPOSITORY": "o/r", "TAGGED": ""}
+
+        def git(*args):
+            who = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+            proc = subprocess.run(
+                ["git", "-C", str(repo), *who, *args],
+                check=True,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            return proc.stdout.strip()
+
+        def tag(code=0, **extra):
+            calls.write_text("")
+            proc = subprocess.run([ROOT / "scripts/tag-version"], check=False, cwd=repo, env=env | extra)
+            self.assertEqual(proc.returncode, code)
+            return calls.read_text()
+
+        git("init", "-q")
+        for version in ("1.0.0", "1.1.0", "1.1.0"):
+            (repo / "manifest.json").write_text(json.dumps({"version": version}))
+            git("add", ".")
+            git("commit", "-q", "--allow-empty", "-m", version)
+        self.assertEqual(tag(), "")
+        git("checkout", "-q", "HEAD^")
+        head, sent = git("rev-parse", "HEAD"), tag()
+        self.assertIn(f"git/tags -f tag=v1.1.0 -f message=v1.1.0 -f object={head}", sent)
+        self.assertIn("git/refs -f ref=refs/tags/v1.1.0 -f sha=abc", sent)
+        self.assertNotIn("git/refs", tag(TAGGED=head))
+        self.assertNotIn("git/refs", tag(code=1, TAGGED="other"))
 
 
 class BuildInfoTests(unittest.TestCase):
