@@ -2,7 +2,7 @@
 
 import unittest
 
-from support.sandbox import DotfilesCase
+from support.sandbox import ASSERT_LINEAR, DotfilesCase
 
 
 class SuggestionModelTests(DotfilesCase):
@@ -877,14 +877,14 @@ with patch.object(s, "models", return_value={s.MODEL: "Free"}), patch.object(Pat
         # Quotes and backslashes in filenames must group cleanly.
         self.write('.config/quote"file.conf', "q2 edited\n")
         self.write(".config/back\\slash.conf", "b2 edited\n")
-        # Very long single line must be excluded fast (< 0.5s, linear-time regex).
+        # Very long single line must be excluded before any regex runs on it.
         self.write(".config/longline.conf", "a" * 16000 + "\n")
         # Binary file alongside clean1/clean2 to trigger safe-index rebuild.
         (self.home / ".config/bin.dat").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00bin")
         self.git("add", "-f", "--", ".config/bin.dat")
 
         self.py("""
-import time, repository, suggestion as s
+import repository, suggestion as s
 from pathlib import Path
 from unittest.mock import patch
 
@@ -900,7 +900,6 @@ def wrapped_read_blobs(oids):
     return res
 
 with patch.object(repo, "read_blobs", side_effect=wrapped_read_blobs):
-    t0 = time.monotonic()
     res = repo.group_candidates(
         [
             "~/example",
@@ -916,7 +915,6 @@ with patch.object(repo, "read_blobs", side_effect=wrapped_read_blobs):
         ],
         is_sensitive_path=lambda p: s._is_sensitive_path(repo, p),
     )
-    elapsed = time.monotonic() - t0
 
 # ~/example sent literal-tilde-v2, never home-example-SECRET-UNSELECTED.
 by_path = {c["path"]: c for c in res["candidates"]}
@@ -935,12 +933,15 @@ assert ns[".config/big-old.txt"] == "binary", ns
 assert ns[".config/glpat-1234567890abcdefghij.conf"] == "sensitive", ns
 assert ns[".config/renamed-settings"] == "sensitive", ns
 assert ns[".config/bin.dat"] == "binary", ns
-# long single-line diff excluded quickly by _diff_issue.
-assert s._diff_issue(by_path[".config/longline.conf"]["diff"]) == "binary"
-assert elapsed < 2.0, elapsed
-t1 = time.monotonic()
-assert s._diff_issue("@@ -1 +1 @@\\n+" + "a" * 16000 + "\\n") == "binary"
-assert time.monotonic() - t1 < 0.2
+# long single-line diff excluded by _diff_issue on length alone, without scanning it.
+with (
+    patch.object(s.secret_scan, "scan_text_bytes", side_effect=AssertionError("scanned a long line")),
+    patch.object(s, "DIFF_SECRET") as diff_secret,
+    patch.object(s, "HIGH_ENTROPY") as high_entropy,
+):
+    assert s._diff_issue(by_path[".config/longline.conf"]["diff"]) == "binary"
+    assert s._diff_issue("@@ -1 +1 @@\\n+" + "a" * 16000 + "\\n") == "binary"
+    assert not diff_secret.mock_calls and not high_entropy.mock_calls
 # ordinary suggest() also rejects credential-shaped filename.
 try:
     s.suggest(repo, [".config/glpat-1234567890abcdefghij.conf"])
@@ -990,8 +991,10 @@ else:
         self.write('.config/df-parent/child"q.conf', "child-content\n")
         self.git("add", "-f", "--", '.config/df-parent/child"q.conf')
 
-        self.py("""
-import time, repository, suggestion as s
+        self.py(
+            ASSERT_LINEAR
+            + """
+import repository, suggestion as s
 
 repo = repository.Repo()
 res = repo.group_candidates(
@@ -1029,20 +1032,21 @@ for blocked_path in (".config/copied-settings.conf", ".config/plain-dup.conf"):
     else:
         raise AssertionError(f"Expected suggest() to reject {blocked_path}")
 
-# Long URL userinfo (>300 chars) and Unicode email domains detected; 60x4085 spaces is linear-time.
+# Long URL userinfo (>300 chars) and Unicode email domains detected; long runs of spaces are linear-time.
 long_url_diff = "@@ -1 +1 @@\\n+https://" + ("u" * 300) + ":pass@example.invalid/repo\\n"
 assert s._diff_issue(long_url_diff) == "sensitive"
 idn_email_diff = "@@ -1 +1 @@\\n+contact = user@münchen.de\\n"
 assert s._diff_issue(idn_email_diff) == "sensitive"
-spaces_diff = "@@ -1 +1 @@\\n" + "\\n".join("+token" + (" " * 4085) for _ in range(60)) + "\\n"
-t0 = time.monotonic()
-assert s._diff_issue(spaces_diff) is None
-assert time.monotonic() - t0 < 2.0
+def spaces_diff(width):
+    return "@@ -1 +1 @@\\n" + "\\n".join("+token" + " " * width for _ in range(20)) + "\\n"
+assert s._diff_issue(spaces_diff(4085)) is None
+assert_linear(s._diff_issue, spaces_diff, 256)
 
 # Default model whose friendly name contains DeepSeek V4.1 Flash still gets Pick files manually.
 hint = s._group_error_hint("Grouping failed with DeepSeek V4.1 Flash 1214 Free.", s.MODEL)
 assert hint.endswith("Pick files manually."), hint
-""")
+"""
+        )
 
 
 if __name__ == "__main__":

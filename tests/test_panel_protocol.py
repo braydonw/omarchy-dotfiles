@@ -349,6 +349,7 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
             stderr=subprocess.PIPE,
             text=True,
         )
+        self.addCleanup(lambda p=pre_proc: (p.poll() is None and p.kill(), p.wait()))
         deadline = time.monotonic() + 10
         while not fetch_marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -385,6 +386,7 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
             stderr=subprocess.PIPE,
             text=True,
         )
+        self.addCleanup(lambda p=proc: (p.poll() is None and p.kill(), p.wait()))
         deadline = time.monotonic() + 10
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -427,6 +429,7 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
             stderr=subprocess.PIPE,
             text=True,
         )
+        self.addCleanup(lambda p=proc2: (p.poll() is None and p.kill(), p.wait()))
         deadline = time.monotonic() + 10
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)

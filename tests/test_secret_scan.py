@@ -2,6 +2,7 @@
 
 import json
 import os
+import statistics
 import subprocess
 import sys
 import time
@@ -90,9 +91,18 @@ class TokenPatternTests(unittest.TestCase):
                 self.assertEqual(secret_scan.scan_raw_tokens(text.encode()), [])
 
     def test_long_text_is_scanned_in_linear_time(self):
-        started = time.perf_counter()
         self.assertEqual(secret_scan.scan_text_bytes(b"a" * 16384), [])
-        self.assertLess(time.perf_counter() - started, 0.5)
+
+        def cost(data: bytes) -> float:
+            started = time.process_time()
+            secret_scan.scan_text_bytes(data)
+            return time.process_time() - started
+
+        small, large = b"a" * 4096, b"a" * 16384
+        pairs = [(cost(small), cost(large)) for _ in range(5)]
+        self.assertTrue(all(before > 0 for before, _ in pairs), "The input is too small to time")
+        ratio = statistics.median(after / before for before, after in pairs)
+        self.assertLess(ratio, 8, f"4x the input took {ratio:.1f}x the CPU time")
 
 
 class AssignmentTests(unittest.TestCase):

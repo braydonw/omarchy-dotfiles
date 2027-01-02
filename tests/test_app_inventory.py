@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import tomllib
 import unittest
+from pathlib import Path
 
 from support.paths import CLI, ROOT
 from support.sandbox import DotfilesCase, SandboxCase
@@ -126,30 +127,436 @@ for action in ("install", "remove", "ignore", "forget"):
             self.assertIn("Use an exact name: rt-one, rt-two", failure)
         self.assertEqual(self.remember("rt-two", "install"), "rt-two")
 
+    def test_a_provider_whose_name_means_another_app_is_saved_literally_or_refused(self):
+        self.fake_pacman(
+            repository={"sample-editor": "emacs", "emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        )
+        failure = self.remember("sample-editor", "install", fail=True)
+        self.assertIn("omasync apps remember sample-editor packages", failure)
+        self.assertEqual(self.remember("sample-editor", "packages"), "emacs")
+        plan = [(x["kind"], x["name"]) for x in self.cli("plan") if x["kind"] == "install"]
+        self.assertEqual(plan, [("install", "emacs")])
+        self.assertEqual(self.remember("sample-editor", "install"), "emacs")
+        self.assertEqual(self.saved("packages"), ["emacs"])
+        self.remember("sample-editor", "forget")
+        self.assertEqual(self.saved("packages"), [])
+        for name in ("omarchy-emacs", "emacs"):
+            self.config.write_text(f'[apps]\ninstall = ["{name}"]\n')
+            self.remember("sample-editor", "forget")
+            self.assertEqual(self.saved("install"), [name])
+        self.fake_pacman(
+            repository={"sample-editor": "emacs", "emacs": "emacs", "omarchy-emacs": "omarchy-emacs"},
+            defaults=["sample-editor"],
+        )
+        for before, after in (('"emacs"', ["emacs"]), ('"emacs", "sample-editor"', ["emacs"])):
+            self.config.write_text(f"[apps]\ninstall = [{before}]\n")
+            self.remember("sample-editor", "forget")
+            self.assertEqual(self.saved("install"), after)
+        local = self.write(".config/omasync/local.toml", '[apps]\npackages = ["emacs"]\n')
+        self.config.write_text("version = 1\n")
+        self.assertIn("packages", self.remember("sample-editor", "install", "shared", fail=True))
+        self.assertEqual(self.remember("sample-editor", "install", "local"), "emacs")
+        self.config.write_text('[apps]\ninstall = ["emacs"]\n')
+        self.remember("sample-editor", "forget", "shared")
+        self.assertEqual(self.saved("install"), ["emacs"])
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local.write_text('[machine]\nprofile = "desk"\n')
+        self.config.write_text("version = 1\n")
+        for action in ("install", "remove", "ignore"):
+            failure = self.remember("sample-editor", action, "local", fail=True)
+            self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
+        self.config.write_text('[apps]\npackages = ["emacs"]\n')
+        for action in ("install", "remove", "ignore"):
+            self.assertEqual(self.remember("sample-editor", action, "local"), "emacs")
+        local.write_text('[apps]\nremove = ["emacs", "sample-editor"]\n')
+        self.remember("sample-editor", "forget", "local")
+        self.assertNotIn("emacs", local.read_text())
+
+    def test_an_installed_package_named_like_another_app_is_not_saved_as_that_app(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        for installed in ({"emacs": "emacs"}, both, {}):
+            self.fake_pacman(installed=installed, repository=both)
+            self.config.write_text("version = 1\n")
+            for scope, suffix in (("shared", ""), ("local", " local")):
+                failure = self.remember("emacs", "install", scope, fail=True)
+                self.assertIn("apps.install reads emacs as omarchy-emacs", failure)
+                self.assertIn(f"omasync apps remember emacs packages{suffix}.", failure)
+            for action in ("remove", "ignore"):
+                failure = self.remember("emacs", action, fail=True)
+                self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
+                self.assertNotIn("apps remember", failure)
+            self.assertEqual(self.remember("emacs", "packages"), "emacs")
+            plan = [x["name"] for x in self.cli("plan") if x["kind"] == "install"]
+            self.assertEqual(plan, [] if installed else ["emacs"])
+            self.assertEqual(self.remember("emacs", "install"), "emacs")
+            self.assertEqual((self.saved("packages"), self.saved("install")), (["emacs"], []))
+        self.fake_pacman(installed={"emacs": "emacs"}, repository=both)
+        self.config.write_text('[apps]\ninstall = ["emacs"]\n')
+        self.remember("emacs", "install", fail=True)
+        self.remember("emacs", "packages")
+        self.assertEqual((self.saved("packages"), self.saved("install")), (["emacs"], []))
+        self.assertEqual([x for x in self.cli("plan") if x["kind"] == "install"], [])
+        self.remember("emacs", "forget")
+        self.assertEqual((self.saved("packages"), self.saved("install")), ([], []))
+
+    def test_a_pin_in_another_file_keeps_its_meaning(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed={"emacs": "emacs"}, repository=both)
+        local = self.write(".config/omasync/local.toml", "")
+        self.config.write_text('[apps]\npackages = ["emacs"]\n')
+        for action in ("remove", "ignore"):
+            self.assertEqual(self.remember("emacs", action, "local"), "emacs")
+            self.assertEqual(tomllib.loads(local.read_text())["apps"][action], ["emacs"])
+        self.assertEqual(self.remember("emacs", "install", "local"), "emacs")
+        self.assertEqual(tomllib.loads(local.read_text())["apps"]["packages"], ["emacs"])
+        self.remember("emacs", "forget", "shared")
+        self.assertEqual([x for x in self.cli("plan") if x["kind"] == "install"], [])
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local.write_text('[machine]\nprofile = "desk"\n')
+        for action in ("install", "remove", "ignore"):
+            failure = self.remember("emacs", action, "local", fail=True)
+            self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
+
+    def test_ignoring_a_failed_install_never_ignores_another_app(self):
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local = self.write(".config/omasync/local.toml", "")
+        for start in (
+            '[machine]\nprofile = "desk"\n',
+            '[apps]\npackages = ["emacs"]\n',
+        ):
+            local.write_text(start)
+            self.py("""
+import apps, configuration as c
+def fail(*args):
+    raise apps.InstallError("omarchy exited with 1")
+apps.apply = fail
+c.operations = lambda *a, **kw: [dict(kind="install", name="emacs", app={})]
+c.refresh_custom_icons = lambda: None
+before, asked = c.LOCAL.read_text(), []
+def recover(key, error):
+    asked.append(error)
+    return "ignore" if len(asked) == 1 else "skip"
+result = c.apply(None, lambda msg: None, lambda items: items, recover)
+assert result["skipped"] == ["emacs"], result
+assert len(asked) == 2 and "aliases omarchy-emacs" in asked[1], asked
+assert c.LOCAL.read_text() == before
+asked.clear()
+def stop(key, error):
+    asked.append(error)
+    return "ignore" if len(asked) == 1 else "stop"
+try:
+    c.apply(None, lambda msg: None, lambda items: items, stop)
+except apps.InstallError as exc:
+    assert "exited with 1" in str(exc)
+else:
+    raise AssertionError("ignored failure without consent")
+""")
+
+    def test_names_known_from_the_aur_or_a_displayed_name(self):
+        self.py("""
+import apps
+emacs = dict(name="omarchy-emacs", display_name="Emacs", search_aliases=["omarchy-emacs", "emacs"],
+    route=["editor", "emacs"], installer_kind="omarchy", installed=False)
+plain = dict(name="emacs", display_name="Emacs (pacman)", search_aliases=["emacs"], route=[],
+    installer_kind="package", installed=True)
+apps.enriched_catalog = lambda: {}
+apps.defaults = lambda: set()
+apps.run = lambda *a, **kw: ""
+apps.pacman_sync_lookup = lambda key: (
+    ("found", f"Name : {key}") if key in ("emacs", "omarchy-emacs") else ("not_found", ""))
+apps.sync_db_findings = lambda: []
+def refused(*args, **kw):
+    try:
+        apps.saved_name(*args, **kw)
+    except ValueError as exc:
+        return str(exc)
+    raise AssertionError(args)
+for scope, command in (("shared", "emacs packages."), ("desk", "emacs packages desk.")):
+    assert command in refused([emacs], "emacs", "install", known={"emacs"}, scope=scope)
+assert apps.saved_name([emacs], "emacs", "packages", known={"emacs"}) == "emacs"
+assert apps.saved_name([emacs], "emacs", "packages") == "omarchy-emacs"
+assert apps.saved_name([plain], "Emacs (pacman)", "forget", saved_in_scope={"emacs"}) == "emacs"
+assert "Nothing is saved for the emacs package" in refused([plain], "Emacs (pacman)", "forget")
+apps.pacman_sync_lookup = lambda key: ("error", "broken")
+apps.sync_db_findings = lambda: ["extra.db is missing"]
+assert "omarchy-update" in refused([plain], "emacs", "install")
+assert "Manage the emacs package directly" in refused([plain], "emacs", "remove")
+assert apps.saved_name([plain], "emacs", "forget", saved_in_scope={"emacs"}) == "emacs"
+assert "Nothing is saved for the emacs package" in refused([plain], "emacs", "forget")
+""")
+
+    def test_an_older_duplicate_entry_does_not_mark_the_other_app(self):
+        self.config.write_text('[apps]\ninstall = ["emacs"]\npackages = ["emacs"]\n')
+        self.py("""
+import configuration as c
+prov = c.config_with_provenance()[1]
+assert "omarchy-emacs" not in prov and prov["emacs"]["literal"], prov
+""")
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both)
+        duplicate = 'install = ["emacs"]\npackages = ["emacs"]\n'
+        local = self.write(".config/omasync/local.toml", "")
+        for shared, here in (("", duplicate), (duplicate, "")):
+            self.config.write_text(f'[apps]\nremove = ["omarchy-emacs"]\n{shared}')
+            local.write_text(f"[apps]\n{here}")
+            plan = [(x["kind"], x["name"]) for x in self.cli("plan")]
+            self.assertEqual(plan, [("remove", "omarchy-emacs")])
+
+    def test_clearing_an_unsaved_package_keeps_the_other_app(self):
+        for name, other, recorded in (("emacs", "omarchy-emacs", "[]"), ("hex", "hex-bin", '["hex"]')):
+            self.fake_pacman(installed={name: name}, repository={other: other})
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text(f'[apps]\ninstall = ["{other}"]\n')
+            failure = self.remember(name, "forget", fail=True)
+            self.assertIn(f"Nothing is saved for the {name} package", failure)
+            self.assertEqual(self.saved("install"), [other])
+            self.remember(other, "forget")
+            self.assertEqual(self.saved("install"), [])
+
+    def test_an_aur_package_named_like_another_app_points_to_the_aur_choice(self):
+        self.fake_pacman(installed={"hex": "hex"}, repository={"hex-bin": "hex-bin"})
+        for recorded in ("[]", '["hex"]'):
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text("version = 1\n")
+            failure = self.remember("hex", "install", fail=True)
+            self.assertIn("apps.install reads hex as hex-bin", failure)
+            self.assertIn("omasync apps remember hex aur", failure)
+            for action in ("remove", "ignore"):
+                self.assertIn("reads hex as hex-bin", self.remember("hex", action, fail=True))
+            self.config.write_text('[apps]\ninstall = ["hex"]\n')
+            self.assertEqual(self.remember("hex", "aur"), "hex")
+            self.assertEqual(self.cli("plan"), [])
+            self.assertEqual(self.remember("hex", "install"), "hex")
+            self.assertEqual((self.saved("aur"), self.saved("install")), (["hex"], []))
+            self.remember("hex", "forget")
+            self.assertEqual(self.saved("aur"), [])
+
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """
 import apps
 apps.enriched_catalog = lambda: {}
-apps.defaults = lambda: {"sketch"}
-apps.run = lambda *a, **kw: ""
+apps.defaults = lambda: {"sketch", "nodejs"}
+apps.run = lambda *a, **kw: "nodejs-lts-jod" if a == ("pacman", "-Qq", "--", "nodejs") else ""
 apps.pacman_sync_lookup = lambda key: ("error", "broken")
 apps.sync_db_findings = lambda: ["extra.db is missing"]
 def row(name, label, **kw):
     return dict(dict(name=name, display_name=label, search_aliases=["quill"], route=[],
         installer_kind="package", installed=False), **kw)
-loose, default, web = row("example", "Example"), row("sketch", "Sketch", default=True), row("launcher:Docs", "Docs", app_type="web")
-rows = [loose, default, web]
-try:
-    apps.find_app(rows, "quill")
-except ValueError as exc:
-    assert "omarchy-update" in str(exc), exc
-else:
-    raise AssertionError("guessed from a loose match")
+loose = row("example", "Example")
+default = row("sketch", "Sketch App", default=True)
+web = row("launcher:Docs", "Docs", app_type="web")
+node = row("nodejs-lts-jod", "Node.js", search_aliases=["nodejs"], default=True, installed=True)
+rows = [loose, default, web, node]
+for bad in ("quill", "docs"):
+    try:
+        apps.find_app(rows, bad)
+    except ValueError as exc:
+        assert "omarchy-update" in str(exc), (bad, exc)
+    else:
+        raise AssertionError(f"guessed from {bad}")
+for args in (("nodejs", "install"), ("sketch", "forget")):
+    try:
+        apps.saved_name(rows, *args)
+    except ValueError as exc:
+        assert "omarchy-update" in str(exc), (args, exc)
+    else:
+        raise AssertionError(f"guessed for {args}")
+assert apps.saved_name(rows, "Sketch App", "forget", saved_in_scope={"sketch"}) == "sketch"
 assert apps.saved_name(rows, "sketch", "remove") == "sketch"
 assert apps.saved_name(rows, "Docs", "install") == "launcher:Docs"
 assert apps.saved_name(rows, "recorded", "remove", known={"recorded"}) == "recorded"
 """
         self.py(code)
+
+    def test_a_resolved_provider_never_fuzzy_matches_an_alias_or_shortcut(self):
+        self.shortcut("Sketch-Bin", "omarchy-launch-webapp https://sketch.example/", "web-browser")
+        self.assertEqual(self.remember("sketch", "install"), "sketch-bin")
+        self.assertEqual(
+            self.cli("--dry-run", "apps", "install", "sketch"), ["omarchy", "pkg", "add", "sketch-bin"]
+        )
+        code = """
+import apps
+apps.enriched_catalog = lambda: {
+    "dingtalk-bin": dict(key="dingtalk-bin", display_name="DingTalk", category_path=["service"],
+        search_aliases=["dingtalk-bin", "dingtalk"], route=["service", "dingtalk"],
+        installer_kind="omarchy", eligible=False, note=""),
+}
+apps.defaults = lambda: set()
+apps.run = lambda *a, **kw: ""
+apps.pacman_sync_lookup = lambda key: ("found", f"Name : {key}") if key in ("code", "dingtalk-bin") else ("not_found", "")
+apps.sync_db_findings = lambda: []
+apps._only_provider = lambda key: {"runtime": "code", "dingtalk": "dingtalk-bin"}.get(key, "")
+alias_row = dict(name="t3code-bin", display_name="T3 Code", search_aliases=["t3code-bin", "code"],
+    route=["ai", "t3", "code"], installer_kind="omarchy", installed=False)
+found = apps.find_app([alias_row], "runtime")
+assert found["name"] == "code", found
+assert apps.saved_name([alias_row], "runtime", "install") == "code"
+gated = apps.find_app([], "dingtalk")
+assert gated["name"] == "dingtalk-bin" and not gated["eligible"], gated
+try:
+    apps.command(gated, "install")
+except ValueError as exc:
+    assert "not available" in str(exc), exc
+else:
+    raise AssertionError("bypassed region/eligibility gate for resolved provider")
+"""
+        self.py(code)
+
+    def test_removing_a_dependency_package_and_pinning_a_repo_package(self):
+        code = """
+import apps
+apps.enriched_catalog = lambda: {}
+apps.defaults = lambda: set()
+installed = {"dep-pkg": "dep-pkg", "awk": "gawk", "glibc": "glibc", "yay": "yay-bin"}
+apps.run = lambda *a, **kw: installed.get(a[-1], "") if a[:2] == ("pacman", "-Qq") else ""
+repo = {"python", "dep-pkg", "gawk", "quill", "omarchy-emacs", "emacs"}
+apps.pacman_sync_lookup = lambda key: ("found", f"Name : {key}") if key in repo else ("not_found", "")
+apps.sync_db_findings = lambda: []
+dep = apps.find_app([], "dep-pkg")
+assert dep["installed"] and dep["package"] and not dep["protected"], dep
+assert apps.command(dep, "remove") == ["sudo", "pacman", "-R", "--", "dep-pkg"]
+virt = apps.find_app([], "awk")
+assert virt["name"] == "gawk" and virt["package"], virt
+assert apps.command(virt, "remove") == ["sudo", "pacman", "-R", "--", "gawk"]
+for protected_name in ("glibc", "yay"):
+    prot = apps.find_app([], protected_name)
+    assert prot["protected"], (protected_name, prot)
+    try:
+        apps.command(prot, "remove")
+    except ValueError as exc:
+        assert "manually" in str(exc), exc
+    else:
+        raise AssertionError(f"allowed removing protected dependency {protected_name}")
+dev = dict(name="dev-python", display_name="Python", search_aliases=["dev-python", "python"],
+    route=["dev-env", "python"], installer_kind="omarchy", installed=False)
+aur_display = dict(name="quill-bin", display_name="Quill", search_aliases=["quill-bin", "quill"],
+    route=[], installer_kind="aur", installed=True)
+omarchy_emacs = dict(name="omarchy-emacs", display_name="Emacs", search_aliases=["omarchy-emacs", "emacs"],
+    route=["editor", "emacs"], installer_kind="omarchy", installed=False)
+assert apps.saved_name([dev], "python", "install") == "dev-python"
+assert apps.saved_name([dev], "python", "packages") == "python"
+assert apps.saved_name([aur_display], "quill", "packages") == "quill"
+assert apps.saved_name([omarchy_emacs], "emacs", "packages") == "omarchy-emacs"
+"""
+        self.py(code)
+        for virt, provider in (("yay", "yay-bin"), ("git", "git-alt")):
+            for is_default in (False, True):
+                for is_explicit in (False, True):
+                    for saved_group in (None, "install", "ignore", "remove", "aur"):
+                        self.config.write_text(
+                            f'version = 1\n[apps]\n{saved_group} = ["{virt}"]\n'
+                            if saved_group
+                            else "version = 1\n"
+                        )
+                        self.fake_pacman(
+                            installed={virt: provider, provider: provider, "ember": "ember"},
+                            defaults=[virt] if is_default else [],
+                            explicit=[provider, "ember"] if is_explicit else ["ember"],
+                        )
+                        for target in (virt, provider):
+                            failure = self.cli("--dry-run", "apps", "remove", target, fail=True)[
+                                "failure"
+                            ]
+                            self.assertIn(
+                                "manually", failure, (virt, is_default, is_explicit, saved_group)
+                            )
+        self.config.write_text("version = 1\n")
+        self.assertEqual(
+            self.cli("--dry-run", "apps", "remove", "ember"), ["sudo", "pacman", "-R", "--", "ember"]
+        )
+
+    def test_a_protected_package_cannot_be_saved_for_removal(self):
+        self.fake_pacman(
+            installed={"git": "git", "yay": "yay-bin", "yay-bin": "yay-bin", "ember": "ember"},
+            repository={"linux": "linux"},
+        )
+        for typed, real in (("git", "git"), ("yay", "yay-bin"), ("yay-bin", "yay-bin"), ("linux",) * 2):
+            failure = self.remember(typed, "remove", fail=True)
+            self.assertEqual(failure, f"{real} is a protected package, so Omasync never removes it.")
+        self.write(".local/state/omasync/aur.json", '["yay-bin", "ember"]')
+        self.assertIn("protected package", self.remember("yay-bin", "remove", fail=True))
+        self.assertEqual(self.remember("ember", "remove"), "ember")
+        for action in ("install", "ignore", "forget"):
+            self.assertEqual(self.remember("git", action), "git")
+        self.assertEqual(self.saved("remove"), ["ember"])
+        self.write(".local/state/omasync/aur.json", "[]")
+        self.config.write_text('version = 1\n[apps]\naur = ["yay-bin"]\n')
+        self.assertIn("protected package", self.remember("yay-bin", "remove", fail=True))
+        manifest = '{"id": "braydonw.omasync", "name": "Omasync", "version": "1.0.0"}'
+        plugin = self.write(".config/omarchy/plugins/braydonw.omasync/manifest.json", manifest).parent
+        self.cmd("git", "init", "-q", str(plugin))
+        self.cmd(
+            *("git", "-C", str(plugin), "remote", "add", "origin"),
+            "https://github.com/braydonw/omasync",
+        )
+        self.config.write_text(
+            'version = 1\n[plugins]\ninstall = ["https://github.com/braydonw/omasync"]\n'
+        )
+        self.assertEqual(self.remember("Omasync", "remove", fail=True), "Unknown preference")
+
+    def test_a_protected_package_named_like_another_app_keeps_both_rules(self):
+        self.fake_pacman(installed={"hex": "hex", "yay": "hex"}, repository={"hex-bin": "hex-bin"})
+        for recorded in ("[]", '["hex"]'):
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text('[apps]\ninstall = ["hex-bin"]\n')
+            self.assertIn("hex is a protected package", self.remember("hex", "remove", fail=True))
+            self.assertIn("omasync apps remember hex aur", self.remember("hex", "install", fail=True))
+            self.assertIn("reads hex as hex-bin", self.remember("hex", "ignore", fail=True))
+            self.assertIn("Nothing is saved for the hex", self.remember("hex", "forget", fail=True))
+            self.assertEqual(self.saved("install"), ["hex-bin"])
+
+    def test_the_plan_explains_a_saved_removal_of_a_protected_package(self):
+        self.fake_pacman(
+            installed={"git": "git", "yay": "yay-bin", "yay-bin": "yay-bin", "ember": "ember"},
+            defaults=["yay"],
+        )
+        local = self.write(".config/omasync/local.toml", '[apps]\nremove = ["yay"]\n')
+        self.config.write_text('version = 1\n[apps]\nremove = ["git", "linux"]\n')
+        plan = self.cli("plan")
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in plan], [("package-protected", r) for r in ("git", "yay")]
+        )
+        self.assertTrue(all(r["advisory"] for r in plan))
+        text = self.cmd(CLI, "plan")
+        self.assertIn("Omasync never removes it", text)
+        self.assertNotIn("omasync apply", text)
+        self.assertEqual(self.cli("--yes", "apply")["applied"], 0)
+        for row, scope in zip(plan, ("shared", "local")):
+            command = f"omasync apps remember {row['name']} forget {scope}"
+            self.assertIn(command, row["value"])
+            self.cli(*command.split()[1:])
+        self.assertEqual(self.cli("plan"), [])
+        self.assertNotIn("yay", local.read_text())
+        desk = self.write(".config/omasync/profiles/desk.toml", '[apps]\nremove = ["git"]\n')
+        (row,) = self.cli("plan", "desk")
+        self.assertIn("omasync apps remember git forget desk", row["value"])
+        self.cli("apps", "remember", "git", "forget", "desk")
+        self.assertNotIn("git", desk.read_text())
+        self.config.write_text('version = 1\n[apps]\nremove = ["ember", "yay-bin"]\n')
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan")],
+            [("package-protected", "yay-bin"), ("remove", "ember")],
+        )
+        self.assertIn("omasync apply", self.cmd(CLI, "plan"))
+
+    def test_launcher_previews_agree_with_real_command(self):
+        omarchy = Path(self.env["OMARCHY_PATH"])
+        (omarchy / "default/regions/us").mkdir(parents=True, exist_ok=True)
+        (omarchy / "default/regions/us/applications").write_text("Maps\nFoo&Bar\n")
+        (omarchy / "applications").mkdir(parents=True, exist_ok=True)
+        for title in ("Maps", "Foo&Bar"):
+            (omarchy / "applications" / f"{title}.desktop").write_text(
+                SHORTCUT.format(title, "omarchy-launch-webapp https://sample.example/", "web-browser")
+            )
+        failure = self.remember("launcher:Maps", "install", "--expect-review", "abc", fail=True)
+        self.assertIn("only to a custom launcher", failure)
+        self.assertEqual(self.remember("launcher:Foo&Bar", "install"), "Foo&Bar")
+        self.shortcut("Notes", "omarchy-launch-webapp https://notes.example/", "web-browser")
+        stale = self.remember("launcher:Notes", "install", "--expect-review", "stale", fail=True)
+        self.assertIn("changed after the review", stale)
+        self.assertEqual(self.remember("launcher:Notes", "install"), "Notes")
+        stale_forget = self.remember("launcher:Notes", "forget", "--expect-review", "stale", fail=True)
+        self.assertIn("changed after the review", stale_forget)
 
     def test_extra_previews_refuse_a_review_token_like_the_real_command(self):
         for dry in ((), ("--dry-run",)):
@@ -205,6 +612,8 @@ else:
         self.py("""
 import app_catalog, apps
 assert app_catalog.classify_package("nvim", provider="neovim")[0] == ["editor"]
+assert app_catalog.classify_package("my-lib", provider="libfoo")[0] == ["system", "libraries"]
+assert app_catalog.classify_package("jack", provider="pipewire-jack")[0] == ["system", "core"]
 assert apps.package_type("neovim", "") == "tui"
 """)
 
@@ -302,13 +711,20 @@ assert "omasync apply" in mod._plan_note([{{"kind": "info", "advisory": True}}, 
         self.assertEqual(self.cli("plan", fail=True)["failure"], rows["quill"]["unresolved"])
 
     def test_a_displayed_shortcut_name_survives_a_failed_repository_check(self):
-        self.shortcut("docs", "omarchy-launch-webapp https://docs.example/", "web-browser")
+        self.shortcut("Docs", "omarchy-launch-webapp https://docs.example/", "web-browser")
         self.damage_databases()
         code = """
 import apps, configuration as c
-print(apps.find_app(apps.inventory(c.config()), "docs")["name"])
+rows = apps.inventory(c.config())
+assert apps.find_app(rows, "Docs")["name"] == "launcher:Docs"
+try:
+    apps.find_app(rows, "docs")
+except ValueError as exc:
+    assert "Could not check enabled repositories for docs" in str(exc), exc
+else:
+    raise AssertionError("lowercase package-shaped name bypassed broken sync DB check")
 """
-        self.assertEqual(self.py(code).strip(), "launcher:docs")
+        self.py(code)
         # A name that nothing lists cannot be checked, so it is refused.
         failure = self.cli("--dry-run", "apps", "install", "nowhere", fail=True)["failure"]
         self.assertIn("Could not check enabled repositories for nowhere.", failure)
@@ -1027,7 +1443,7 @@ def fake_run(*args, **kw):
         return explicit
     if args[:2] == ("pacman", "-T"):
         return apps.subprocess.CompletedProcess(args, 0, b"", b"")
-    if args[:3] == ("pacman", "-Qq", "--"):
+    if args[:3] == ("pacman", "-Qq", "--") and set(args[3:]) & {"nvim", "neovim"}:
         return "neovim"
     return ""
 apps.run = fake_run
@@ -1366,20 +1782,22 @@ print(json.dumps(apps.inventory(configuration.config(), {view!r})))
         row = self.rows()["claude-code"]
         self.assertEqual((row["app_type"], row["installed"]), ("tui", False))
 
+    @unittest.skipUnless(
+        Path("/usr/bin/omarchy-install-ai-cli").is_file(),
+        "Requires /usr/bin/omarchy-install-ai-cli on an Omarchy system",
+    )
     def test_catalog_follows_system_ai_cli_symlink(self):
         self.py("""
 import apps, json
-from pathlib import Path
 from unittest.mock import patch
 
-if Path("/usr/bin/omarchy-install-ai-cli").is_file():
-    fake_om = apps.HOME / "fake-om"
-    (fake_om / "bin").mkdir(parents=True)
-    (fake_om / "bin/omarchy-install-ai-cli").symlink_to("/usr/bin/omarchy-install-ai-cli")
-    fake_cmds = {"commands": [{"group": "install", "hidden": False, "name": "ai cli", "args": ""}]}
-    with patch.object(apps, "OM", fake_om), patch.object(apps, "run", return_value=json.dumps(fake_cmds)):
-        cat = apps.catalog()
-        assert cat, "expected AI CLI entries parsed via /usr/bin symlink"
+fake_om = apps.HOME / "fake-om"
+(fake_om / "bin").mkdir(parents=True)
+(fake_om / "bin/omarchy-install-ai-cli").symlink_to("/usr/bin/omarchy-install-ai-cli")
+fake_cmds = {"commands": [{"group": "install", "hidden": False, "name": "ai cli", "args": ""}]}
+with patch.object(apps, "OM", fake_om), patch.object(apps, "run", return_value=json.dumps(fake_cmds)):
+    cat = apps.catalog()
+    assert cat, "expected AI CLI entries parsed via /usr/bin symlink"
 """)
 
     def test_development_environments_are_found_by_their_tools(self):

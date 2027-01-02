@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,9 +21,11 @@ TESTS_DIR = ROOT / "tests"
 GUI_EXTRA_FILES = frozenset({"test_panel_protocol.py"})
 DEFAULT_CHUNK_SIZE = 8
 MIN_CHUNK_BYTES = 16_000
+DEFAULT_UNIT_TIMEOUT = 300
 
 _RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 _STATUS_RE = re.compile(r"^(OK|FAILED)(?: \(([^)]+)\))?$", re.MULTILINE)
+_SKIP_LINE_RE = re.compile(r"^(test_\S+ \([^)]+\)) \.\.\. skipped (['\"].*['\"])$", re.MULTILINE)
 
 _DISCOVER_IDS_CODE = """
 import json, sys, unittest
@@ -60,6 +62,7 @@ class FileResult:
     errors: int
     skipped: int
     output: str
+    skip_notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -154,9 +157,13 @@ def _parse_unittest_summary(output: str, returncode: int) -> tuple[int, int, int
                     errors = count
                 elif k.strip() == "skipped":
                     skipped = count
-    if returncode != 0 and failures == 0 and errors == 0:
+    if (returncode != 0 or tests == 0) and failures == 0 and errors == 0:
         errors = 1
     return tests, failures, errors, skipped
+
+
+def _parse_skip_notes(output: str) -> list[str]:
+    return [f"{m.group(1)}: {m.group(2)}" for m in _SKIP_LINE_RE.finditer(output)]
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -177,7 +184,9 @@ def _discover_test_ids(files: list[Path]) -> dict[str, list[str]]:
         env=env,
         stdin=subprocess.DEVNULL,
         text=True,
+        errors="replace",
         capture_output=True,
+        timeout=60,
         check=False,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -226,15 +235,13 @@ def run_one_file(
     verbose: bool = False,
     test_ids: list[str] | None = None,
     label: str | None = None,
+    timeout: int = DEFAULT_UNIT_TIMEOUT,
 ) -> FileResult:
     env = _subprocess_env()
     if test_ids:
         existing_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{TESTS_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(TESTS_DIR)
-        cmd = [sys.executable, "-B", "-m", "unittest"]
-        if verbose:
-            cmd.append("-v")
-        cmd.extend(test_ids)
+        cmd = [sys.executable, "-B", "-m", "unittest", "-v", *test_ids]
     else:
         cmd = [
             sys.executable,
@@ -246,31 +253,60 @@ def run_one_file(
             str(TESTS_DIR),
             "-p",
             path.name,
+            "-v",
         ]
-        if verbose:
-            cmd.append("-v")
     started = time.monotonic()
-    proc = subprocess.run(
-        cmd,
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - started
+        out_part = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        err_part = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+        msg = f"Timed out after {timeout}s\n{out_part}{err_part}".rstrip()
+        return FileResult(
+            name=label or path.name,
+            returncode=1,
+            duration=elapsed,
+            tests=0,
+            failures=0,
+            errors=1,
+            skipped=0,
+            output=msg,
+        )
     elapsed = time.monotonic() - started
     output = proc.stdout + proc.stderr
     tests, failures, errors, skipped = _parse_unittest_summary(output, proc.returncode)
+    returncode = proc.returncode if tests > 0 else (proc.returncode or 1)
+    if tests == 0 and proc.returncode == 0:
+        output = f"No tests ran in {label or path.name}.\n{output}".rstrip()
     return FileResult(
         name=label or path.name,
-        returncode=proc.returncode,
+        returncode=returncode,
         duration=elapsed,
         tests=tests,
         failures=failures,
         errors=errors,
         skipped=skipped,
         output=output,
+        skip_notes=_parse_skip_notes(output) if skipped else [],
     )
 
 
@@ -299,6 +335,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CHUNK_SIZE,
         help="Split large non-GUI test files into chunks of N tests when jobs > 1 (0 disables)",
     )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_UNIT_TIMEOUT,
+        help=f"Per-unit timeout in seconds (default: {DEFAULT_UNIT_TIMEOUT})",
+    )
     parser.add_argument("--shard", help="Run shard K/N (1-indexed balanced bin packing)")
     parser.add_argument(
         "--timing", action="store_true", help="Print per-file timings sorted slowest-first"
@@ -317,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--jobs must be at least 1")
     if args.chunk_size < 0:
         raise SystemExit("--chunk-size must be non-negative")
+    if args.timeout < 1:
+        raise SystemExit("--timeout must be at least 1")
 
     files = discover_files(
         pattern=args.pattern,
@@ -324,13 +368,15 @@ def main(argv: list[str] | None = None) -> int:
         gui_only=args.gui_only,
         targets=args.targets or None,
     )
+    if not files:
+        print("No test files matched selection.", file=sys.stderr)
+        return 1
     if args.shard:
         idx, total = parse_shard(args.shard)
         files = shard_files(files, idx, total)
-
-    if not files:
-        print("No test files selected.")
-        return 0
+        if not files:
+            print("No test files selected.")
+            return 0
 
     units = build_work_units(files, jobs=args.jobs, chunk_size=args.chunk_size)
     jobs = min(args.jobs, len(units))
@@ -341,7 +387,13 @@ def main(argv: list[str] | None = None) -> int:
     def worker(unit: WorkUnit) -> tuple[str, FileResult] | None:
         if args.failfast and stop_event.is_set():
             return None
-        res = run_one_file(unit.path, verbose=args.verbose, test_ids=unit.test_ids, label=unit.label)
+        res = run_one_file(
+            unit.path,
+            verbose=args.verbose,
+            test_ids=unit.test_ids,
+            label=unit.label,
+            timeout=args.timeout,
+        )
         if res.returncode != 0 and args.failfast:
             stop_event.set()
         return unit.path.name, res
@@ -374,6 +426,16 @@ def main(argv: list[str] | None = None) -> int:
         for res in sorted(failed, key=lambda r: r.name):
             print(f"\n--- {res.name} (exit {res.returncode}, {res.duration:.2f}s) ---", file=sys.stderr)
             print(res.output.rstrip(), file=sys.stderr)
+
+    if total_skipped:
+        print("\n=== SKIPPED ===")
+        for fname, res in sorted(results, key=lambda item: item[1].name):
+            if res.skipped:
+                if res.skip_notes:
+                    for note in res.skip_notes:
+                        print(f"  {fname}: {note}")
+                else:
+                    print(f"  {fname}: {res.skipped} skipped")
 
     if args.timing:
         by_file: dict[str, tuple[float, int]] = {}

@@ -102,8 +102,8 @@ Item {
         compare(row.syncState, sync)
         const glyph = find(o => o.text === "\u{F0718}", row)
         verify(!!glyph, "commit glyph missing for " + sync)
-        const short = commit.id.slice(0, 10)
-        compare(glyph.tip, sync === "synced" ? short : states[sync][1] + " · " + short)
+        const shortId = commit.id.slice(0, 10)
+        compare(glyph.tip, sync === "synced" ? shortId : states[sync][1] + " · " + shortId)
         const color = sync === "unpushed" ? board.warning : sync === "synced" ? board.accent : board.ink
         verify(Qt.colorEqual(glyph.color, color), sync + " glyph color " + glyph.color)
         fuzzyCompare(glyph.opacity, sync === "local" || sync === "detached" ? 0.55 : 1, 0.001)

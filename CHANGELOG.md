@@ -4,6 +4,75 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-02
+
+### Added
+
+- For development, `scripts/run_tests.py` runs tests in parallel subprocesses with automatic method chunking for large files, deterministic `--shard K/N` bin packing, `--unit-only` / `--gui-only` filters, per-unit timeouts, skip reason reporting, and `--timing` summaries.
+- Expanded CLI, library, Bash completion, and offscreen QML GUI test coverage across all tabs, views, shortcuts, confirmations, banners, tooltips, `i18n/en.json` keys, Qt 6.4 syntax compatibility, JS helpers, and Omarchy stub contracts (`907` Python tests and `353` QML test functions).
+- Added a `Tests` section to `AGENTS.md` requiring matching CLI and GUI test additions, updates, or removals alongside behavior changes.
+
+### Changed
+
+- Reorganized the test suite from 20 legacy phase-named files into 41 feature-oriented `tests/test_*.py` modules, 11 standalone `tests/qml/tst_*.qml` suites loaded with the real `i18n/en.json` and strict QML warning failures, and shared fixtures and fast POSIX shell stubs in `tests/support/`.
+- Sharded GitHub Actions unit tests across 3 parallel jobs per Python version and split GUI tests into a dedicated Ubuntu 24.04 (Qt 6.4) job with `OMASYNC_REQUIRE_QML=1`.
+
+## [0.19.6] - 2027-01-02
+
+### Fixed
+
+- Checkpoints, previews, and grouped suggestions no longer miss a file edited in the same second as a Git index update when its size stays the same, and updating another file no longer hides such an edit.
+
+## [0.19.5] - 2027-01-02
+
+### Changed
+
+- Confirming a reviewed `pull`, `push`, or `sync` with `--expect-review` now fetches from `origin` again, as `checkpoint-push` already did. If a new commit arrived after the preview, `pull` refuses and asks for a new preview instead of applying the older commit.
+- Previews of `pull`, `push`, `sync`, and `checkpoint-push` now work while another Omasync operation is running, like other previews.
+
+### Fixed
+
+- `--dry-run` for `pull`, `push`, `sync`, and `checkpoint-push` no longer saves the results of its fetch. It used to update remote-tracking refs, set the branch's upstream, and write `network.json` and `status.json`. Use **Fetch** or `omasync fetch` to update the saved remote state.
+- `--dry-run` for `checkpoint`, `commit`, `checkpoint-files`, `checkpoint-push`, and `sync` no longer leaves the contents of edited files in the repository's object store.
+
+## [0.19.4] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME install` no longer saves a package whose name Omasync reads as another app, such as `emacs` for `omarchy-emacs`, which made the plan install the other app. It now refuses and points to `packages`, or to `aur` for an AUR package, in the scope you chose. **Keep installed** in the panel shows the same message. `remove` and `ignore` also refuse such a name on this machine when only the active profile lists it under `packages` or `aur`.
+- Saving such a package under `packages` or `aur` replaces the wrong `install` entry from an older version, and saving it under `install` in a profile or on this machine keeps its meaning after the shared entry is cleared.
+- Ignoring such a package after its installer fails no longer stops `apply` or ignores the other app. Omasync says why it cannot be ignored and asks again.
+- `omasync apps remember NAME forget` accepts the displayed name of such a package. When nothing is saved for it in that scope, Omasync says so instead of clearing the other app's choice.
+- A settings file that lists such a package under both `install` and `packages` or `aur` no longer overrides the choice for the other app.
+
+## [0.19.3] - 2027-01-02
+
+### Fixed
+
+- For development, the tests for slow secret-scan patterns no longer fail on a busy machine. They compare CPU time as the input grows, or check that the scan is skipped, instead of using wall-clock limits.
+
+## [0.19.2] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME remove` refuses protected packages, such as `git`, and installed packages that provide one, such as `yay-bin`. Before, it reported success but the package was never removed. `omasync plan` and `omasync apply` now list a removal that is already saved for one, and how to clear it.
+
+## [0.19.1] - 2027-01-02
+
+### Changed
+
+- `AGENTS.md` now asks agents to credit every model that worked on a pull request as a co-author of its squash commit on `main`.
+
+### Fixed
+
+- App resolution no longer lets a resolved package provider fuzzy-match an unrelated alias or shortcut, preserves catalog eligibility checks and removal protection for packages that provide protected names, allows removing installed dependency packages, and lets `apps remember NAME packages` fall back to an exact repository package when the resolved app is not in a repository.
+- `apps remember NAME install` no longer saves a package provider under a name that `apps.install` reads as another app, such as `emacs` for `omarchy-emacs`. It points to `apps remember NAME packages` instead, `remove` and `ignore` refuse such names unless a shared pin keeps them exact, and `forget` no longer clears the other app.
+- With a broken pacman sync database, lowercase package names that match a shortcut display name, defaults provided locally by another release, and `forget` for unsaved defaults are refused instead of guessed, while clearing a saved entry by its displayed name still works.
+- Package category fallback in `classify_package` now uses the resolved provider name for system package families and heuristic categories.
+- `apps remember launcher:... --dry-run` now validates stock launcher names and `--expect-review` tokens identically to the real command for both stock and custom launchers.
+- `scripts/live` now snapshots the live target once in `toggle`, rolls back or keeps the reset target safely if updating secondary links fails, cleans up temporary symlinks on failed link replacement, and changes to `/` before background resets so deleting an active preview worktree does not leave it with a removed working directory. Its failure notification now says the preview did not end cleanly, because the plugin may already be back on the main checkout.
+- `scripts/tag-version` now checks existing tags via `commits/refs/tags/$tag` instead of `commits/tags/$tag`, so rerunning the `main` tagging job succeeds cleanly.
+
 ## [0.19.0] - 2027-01-02
 
 ### Added
@@ -370,7 +439,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.20.0
+[0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
+[0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
+[0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
+[0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
+[0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2
+[0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0

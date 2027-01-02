@@ -200,8 +200,10 @@ class BasicCommandTests(CommandMixin, DotfilesCase):
         for name in ("bad/name", "../escape", ".hidden", " spaced", "é", "x" * 81, "sample.desktop/"):
             with self.subTest(name=name):
                 args = ("apps", "remember", "launcher:" + name, "install")
-                self.assertEqual(self.failure(*args, "--dry-run"), "Invalid launcher name.")
-                self.failure(*args)
+                preview_err = self.failure(*args, "--dry-run")
+                real_err = self.failure(*args)
+                self.assertEqual(preview_err, real_err)
+                self.assertTrue(preview_err)
                 self.assertFalse((self.home / ".config/omasync/config.toml").exists())
 
     def test_models_lists_free_models_and_settings_saves_one(self):

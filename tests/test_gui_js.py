@@ -2,6 +2,7 @@
 
 import functools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -162,8 +163,21 @@ def make_entries() -> list[dict]:
     ]
 
 
-@unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helpers")
-class AppGroupsTests(unittest.TestCase):
+def _require_node(case: unittest.TestCase) -> None:
+    if shutil.which("node"):
+        return
+    if os.environ.get("OMASYNC_REQUIRE_QML") == "1":
+        case.fail("OMASYNC_REQUIRE_QML=1 is set, but Node was not found")
+    case.skipTest("Node is needed to run the QML JavaScript helpers")
+
+
+class NodeJsCase(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        _require_node(self)
+
+
+class AppGroupsTests(NodeJsCase):
     def test_top_level_ordering_hides_empty_and_aggregates_counts(self):
         rows = run_js(
             "return buildRows(input.entries, [], '', t);",
@@ -895,8 +909,7 @@ class AppGroupsTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helpers")
-class ActionsTests(unittest.TestCase):
+class ActionsTests(NodeJsCase):
     def icons(self, rtl=False) -> dict:
         return run_js(f"return icons({json.dumps(rtl)});", source=ACTIONS_JS)
 
@@ -945,8 +958,7 @@ class ActionsTests(unittest.TestCase):
                 self.assertTrue(labels.get(RELABELED_ACTIONS.get(name, name)))
 
 
-@unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helpers")
-class SafeTextTests(unittest.TestCase):
+class SafeTextTests(NodeJsCase):
     def tips(self, *values) -> list[str]:
         return run_js("return input.values.map(tipText);", {"values": list(values)}, SAFE_JS)
 
@@ -994,8 +1006,7 @@ class SafeTextTests(unittest.TestCase):
         self.assertEqual(markup, "‹" * 360)
 
 
-@unittest.skipUnless(shutil.which("node"), "Node is needed to run the QML JavaScript helpers")
-class HelperFileTests(unittest.TestCase):
+class HelperFileTests(NodeJsCase):
     def test_helpers_are_shared_libraries_without_qml_globals(self):
         """A .pragma library file has no access to the component that imports it."""
         for path in shipped_js_files():

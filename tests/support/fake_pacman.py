@@ -34,16 +34,23 @@ def _printf_lines(values: list[str], fmt: str = "%s\\n") -> str:
     return f"printf '{fmt}' {quoted}"
 
 
-def _build_pacman_script(installed: dict[str, str], repository: dict[str, str | list[str]]) -> str:
+def _build_pacman_script(
+    installed: dict[str, str],
+    repository: dict[str, str | list[str]],
+    explicit: list[str] | tuple[str, ...] | None = None,
+) -> str:
     packages = sorted(set(installed.values()))
+    explicit_pkgs = packages if explicit is None else sorted(set(explicit))
+    installed_lines = _printf_lines(packages, "%s 1.0\\n")
+    explicit_lines = _printf_lines(explicit_pkgs)
+    slq_pkgs = [k for k, v in repository.items() if k == v]
+    slq_lines = _printf_lines(slq_pkgs)
 
     qq_cases = "\n".join(
-        f"      {shlex.quote(k)}) printf '%s\\n' {shlex.quote(v)}; exit 0 ;;"
-        for k, v in installed.items()
+        f"        {shlex.quote(k)}) printf '%s\\n' {shlex.quote(v)} ;;" for k, v in installed.items()
     )
     installed_pattern = "|".join(shlex.quote(k) for k in installed)
 
-    slq_pkgs = [k for k, v in repository.items() if k == v]
     si_cases = "\n".join(
         f"      {shlex.quote(k)}) printf 'Name : %s\\n' {shlex.quote(k)}; exit 0 ;;" for k in slq_pkgs
     )
@@ -85,17 +92,23 @@ for _a in "$@"; do
 done
 case "$flag" in
   -Qq)
-    case "$key" in
+    shift
+    [ "${{1:-}}" = "--" ] && shift
+    missing=0
+    for _x in "$@"; do
+      case "$_x" in
 {qq_cases}
-      *) exit 1 ;;
-    esac
+        *) missing=1 ;;
+      esac
+    done
+    exit "$missing"
     ;;
   -Q)
-    {_printf_lines(packages, "%s 1.0\\n")}
+    {installed_lines}
     exit 0
     ;;
   -Qqe|-Qqn)
-    {_printf_lines(packages)}
+    {explicit_lines}
     exit 0
     ;;
   -T)
@@ -103,7 +116,7 @@ case "$flag" in
 {t_loop}    exit 127
     ;;
   -Slq)
-    {_printf_lines(slq_pkgs)}
+    {slq_lines}
     exit 0
     ;;
   -Si)
@@ -160,12 +173,12 @@ esac
 """
 
 
-def fake_pacman(case, installed=None, repository=None, defaults=()):
+def fake_pacman(case, installed=None, repository=None, defaults=(), explicit=None):
     """Put a fast /bin/sh pacman, pacman-conf, and omarchy on PATH with a healthy cached sync DB."""
     tools = case.base / "fake-pacman"
     tools.mkdir(exist_ok=True)
     pacman = tools / "pacman"
-    pacman.write_text(_build_pacman_script(installed or {}, repository or {}))
+    pacman.write_text(_build_pacman_script(installed or {}, repository or {}, explicit=explicit))
     pacman.chmod(0o755)
 
     database = tools / "sample.db"

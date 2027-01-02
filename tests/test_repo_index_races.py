@@ -1,5 +1,8 @@
 """Races between reviewed Omasync operations and other processes that edit files, refs, or the index."""
 
+import os
+import subprocess
+import time
 import unittest
 
 from support.sandbox import DotfilesCase
@@ -698,6 +701,159 @@ except ValueError as e:
 else:
     raise AssertionError("expected restore to abort when HEAD advances before worktree mutation")
 assert (repository.HOME / ".config/foo").read_text() == "v2\\n"
+""")
+
+
+class RacyGitAndUnsafeIndexTests(DotfilesCase):
+    """Racy same-second edits and symlink/FIFO index safety."""
+
+    def _setup_same_second_edit(self, rel_path, committed_text, edited_text):
+        """Commit a file, rewrite it with the same size in the same second, then cross to the next second."""
+        self.assertEqual(len(committed_text.encode()), len(edited_text.encode()))
+        target = self.home / rel_path
+        target.parent.mkdir(exist_ok=True, parents=True)
+        index_path = self.repo / "index"
+        for _ in range(10):
+            while (time.time() % 1.0) > 0.65:
+                time.sleep(0.02)
+            target.write_text(committed_text)
+            committed_st = os.lstat(target)
+            self.git("add", "--", rel_path)
+            self.git("commit", "--allow-empty", "-m", f"Set {rel_path}")
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(edited_text)
+            idx_st = os.lstat(index_path)
+            edited_st = os.lstat(target)
+            if int(committed_st.st_mtime) == int(idx_st.st_mtime) == int(edited_st.st_mtime):
+                idx_sec = int(idx_st.st_mtime)
+                while int(time.time()) <= idx_sec:
+                    time.sleep(0.02)
+                return idx_st
+        self.fail("Could not land commit and edit in the same second")
+
+    def test_same_second_edit_detected_by_previews_and_checkpoints(self):
+        idx_st = self._setup_same_second_edit(".config/foo", "remote\n", "edited\n")
+        plain_copy = self.base / "plain-index"
+        plain_copy.write_bytes((self.repo / "index").read_bytes())
+        plain_env = {**self.env, "GIT_INDEX_FILE": str(plain_copy), "GIT_OPTIONAL_LOCKS": "0"}
+        plain_status = subprocess.run(
+            [
+                "git",
+                "--git-dir",
+                str(self.repo),
+                "--work-tree",
+                str(self.home),
+                "status",
+                "--porcelain=v1",
+                "-uno",
+            ],
+            env=plain_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+        if plain_status:
+            self.skipTest("Git compares subsecond index timestamps on this build")
+
+        self.assertEqual(self.cli("status")["files"], [{"name": ".config/foo", "code": " M"}])
+        cp_preview = self.cli("checkpoint", "--dry-run")
+        self.assertEqual(cp_preview["files"], [".config/foo"])
+        files_preview = self.cli("checkpoint-files", "--dry-run", "--", "", ".config/foo")
+        self.assertEqual(files_preview["files"], [".config/foo"])
+        discard_preview = self.cli("discard", "--dry-run", ".config/foo")
+        self.assertEqual(discard_preview["files"], [".config/foo"])
+        self.py(f"""
+import os, tempfile
+from pathlib import Path
+import repository
+repo = repository.Repo()
+with tempfile.TemporaryDirectory(dir=repo.path) as tmp:
+    copied = Path(tmp) / "index"
+    repo._copy_real_index(copied)
+    assert os.lstat(copied).st_mtime_ns == {idx_st.st_mtime_ns}
+grouped = repo.group_candidates([".config/foo"])
+assert [c["path"] for c in grouped["candidates"]] == [".config/foo"], grouped
+""")
+        self.cli("checkpoint", "Same second edit")
+        self.assertEqual(self.cli("status")["files"], [])
+        committed = self.cmd("git", "--git-dir", self.repo, "show", "HEAD:.config/foo")
+        self.assertEqual(committed, "edited\n")
+
+    def test_atomic_index_update_preserves_same_second_edit_on_other_file(self):
+        self.write(".config/other", "alpha\n")
+        self.cli("add", ".config/other")
+        self.cli("checkpoint", "Track other")
+        self._setup_same_second_edit(".config/foo", "remote\n", "edited\n")
+
+        self.write(".config/other", "beta-updated\n")
+        self.cli("stage", ".config/other")
+        self.assertEqual(
+            self.cli("status")["files"],
+            [{"name": ".config/foo", "code": " M"}, {"name": ".config/other", "code": "M "}],
+        )
+        self.cli("checkpoint-files", "--", "Update other", ".config/other")
+        self.assertEqual(self.cli("status")["files"], [{"name": ".config/foo", "code": " M"}])
+        self.assertEqual(self.cli("checkpoint", "--dry-run")["files"], [".config/foo"])
+        self.cli("checkpoint", "Keep foo edit")
+        self.assertEqual(
+            self.cmd("git", "--git-dir", self.repo, "show", "HEAD:.config/foo"),
+            "edited\n",
+        )
+
+    def test_index_helpers_reject_symlink_and_fifo_index(self):
+        self.py("""
+import os, tempfile
+from pathlib import Path
+import repository
+repo = repository.Repo()
+index_path = repo.path / "index"
+orig_sha = repo.index_sha256()
+real_copy = repo.path / "real-index-backup"
+real_copy.write_bytes(index_path.read_bytes())
+
+def expect_unsafe(fn, label):
+    try:
+        fn()
+    except ValueError as exc:
+        assert "Unsafe Git index" in str(exc), f"{label}: {exc}"
+    else:
+        raise AssertionError(f"expected Unsafe Git index for {label}")
+
+with tempfile.TemporaryDirectory(dir=repo.path) as tmp:
+    tmp_dir = Path(tmp)
+    tmp_index = tmp_dir / "index"
+    bad_link = tmp_dir / "bad-link"
+    bad_link.symlink_to(real_copy)
+    bad_fifo = tmp_dir / "bad-fifo"
+    os.mkfifo(bad_fifo)
+
+    expect_unsafe(
+        lambda: repo.replace_real_index_if_unchanged(bad_link, expected_sha256=orig_sha),
+        "replace symlink source",
+    )
+    expect_unsafe(
+        lambda: repo.replace_real_index_if_unchanged(bad_fifo, expected_sha256=orig_sha),
+        "replace fifo source",
+    )
+
+    for kind, make_bad in (
+        ("symlink", lambda: index_path.symlink_to(real_copy)),
+        ("fifo", lambda: os.mkfifo(index_path)),
+    ):
+        index_path.unlink()
+        make_bad()
+        try:
+            expect_unsafe(lambda: repo._copy_real_index(tmp_index), f"_copy_real_index {kind}")
+            expect_unsafe(repo.index_sha256, f"index_sha256 {kind}")
+            expect_unsafe(
+                lambda: repo.replace_real_index_if_unchanged(real_copy, expected_sha256=orig_sha),
+                f"replace_real_index_if_unchanged {kind}",
+            )
+        finally:
+            index_path.unlink()
+            real_copy.replace(index_path)
+            real_copy.write_bytes(index_path.read_bytes())
+real_copy.unlink()
 """)
 
 

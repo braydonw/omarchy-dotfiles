@@ -31,6 +31,23 @@ HEADLESS_QT_ENV_DROP = (
     "OMARCHY_LANGUAGE_FILE",
 )
 
+# Prepended to subprocess snippets. A wall-clock limit fails on a busy machine, so compare CPU time as the
+# input grows instead: 4x the input takes about 4x as long when linear and 16x when quadratic. Each ratio
+# comes from back-to-back runs, and the median ignores the few that a change in load lands on.
+ASSERT_LINEAR = """
+import statistics, time
+def assert_linear(work, make_input, size):
+    def cost(data):
+        start = time.process_time()
+        work(data)
+        return time.process_time() - start
+    small, large = make_input(size), make_input(size * 4)
+    pairs = [(cost(small), cost(large)) for _ in range(5)]
+    assert all(before > 0 for before, _ in pairs), "The input is too small to time"
+    ratio = statistics.median(after / before for before, after in pairs)
+    assert ratio < 8, f"4x the input took {ratio:.1f}x the CPU time"
+"""
+
 
 def isolated_env(home, runtime_dir=None, base_env=None, *, git=True, extra=None):
     """Build a test environment isolated from live display, D-Bus, runtime sockets, and ambient Git vars."""
@@ -223,7 +240,9 @@ class DotfilesCase(SandboxCase):
         self.git("remote", "add", name, str(remote))
         return remote
 
-    def fake_pacman(self, installed=None, repository=None, defaults=()):
+    def fake_pacman(self, installed=None, repository=None, defaults=(), explicit=None):
         from support.fake_pacman import fake_pacman
 
-        fake_pacman(self, installed=installed, repository=repository, defaults=defaults)
+        fake_pacman(
+            self, installed=installed, repository=repository, defaults=defaults, explicit=explicit
+        )

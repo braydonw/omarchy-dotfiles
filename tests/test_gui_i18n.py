@@ -521,6 +521,10 @@ class SyntaxTests(unittest.TestCase):
         ("at()", r"\.at\("),
         ("Array.flat", r"\.flat\("),
         ("object spread", r"(?:[({,:=]|return)\s*\{\s*\.\.\."),
+        (
+            "Qt 6.4 reserved identifier",
+            r"\b(?:const|let|var)\s+(?:short|int|byte|char|long|float|double|final|native)\b",
+        ),
     )
 
     def problems(self, source: str) -> list[str]:
@@ -543,7 +547,14 @@ class SyntaxTests(unittest.TestCase):
                 self.assertEqual(self.problems(path.read_text(encoding="utf-8")), [])
 
     def test_the_check_finds_each_problem_and_ignores_text(self):
-        for source in ("a ?? b", 's.replaceAll("a", "b")', "list.at(-1)", "list.flat()", "x = {...a}"):
+        for source in (
+            "a ?? b",
+            's.replaceAll("a", "b")',
+            "list.at(-1)",
+            "list.flat()",
+            "x = {...a}",
+            "const short = 1",
+        ):
             with self.subTest(source=source):
                 self.assertEqual(len(self.problems(source)), 1)
         self.assertEqual(self.problems('t("x").arg(a, b)'), ["arg() with several values"])
