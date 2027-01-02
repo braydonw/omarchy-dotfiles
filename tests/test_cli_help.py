@@ -108,6 +108,8 @@ class HelpTests(unittest.TestCase):
             (("apps", "remember", "Docs", "--help"), "apps"),
             (("timer", "--help"), "timer"),
             (("timer", "enable", "-h"), "timer"),
+            (("help", "timer", "-h"), "timer"),
+            (("--help", "help", "timer"), "timer"),
             (("commit", "-h"), "checkpoint"),
             (("info", "-h"), "settings"),
             (("changed", "-h"), "files"),
@@ -121,7 +123,7 @@ class HelpTests(unittest.TestCase):
             self.assertIn("do not need to run it", self.run_cli(command, "-h"))
 
     def test_unknown_commands_have_no_help(self):
-        for args in (("help", "bogus"), ("bogus", "--help"), ("bogus", "-h")):
+        for args in (("help", "bogus"), ("bogus", "--help"), ("bogus", "-h"), ("help", "bogus", "-h")):
             self.assertIn("Unknown command: bogus", self.run_cli(*args, code=1))
         self.assertIn(
             "Unknown command", json.loads(self.run_cli("--json", "help", "bogus", code=1))["failure"]
@@ -723,6 +725,8 @@ class CompletionTests(unittest.TestCase):
             (("files", "--search", "a", ":", "b", "c"), ["changed"]),
             (("files", "--search", "=", "a", ":", "b", "c"), ["changed"]),
             (("--search", "a", "=", "b", "trac"), ["tracked"]),
+            (("files", "--search", ":", "a", "c"), ["changed"]),
+            (("files", "--search", "=", ":", "a", "c"), ["changed"]),
             (("files", "--search", "a", ":", "c"), []),
             (("files", "--search", "a", ":"), []),
             (("defaults", "bogus", "browser", ""), []),

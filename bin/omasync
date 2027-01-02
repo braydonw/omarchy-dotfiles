@@ -2048,7 +2048,8 @@ def cli():
     else:
         o = parser.parse_intermixed_args()
     if o.help:
-        o.command, o.args = "help", [o.command] if o.command not in (None, "help") else []
+        if o.command != "help":
+            o.command, o.args = "help", [o.command] if o.command else []
     elif o.version and o.command != "version":
         # Version takes no arguments, so this refuses any other command.
         o.command, o.args = "version", [o.command] if o.command else []

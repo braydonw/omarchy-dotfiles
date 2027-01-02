@@ -33,7 +33,11 @@ _omasync_complete() {
                     flag=$word
                     if [[ ${COMP_WORDS[i+1]} == = ]]; then i=$(( i + 1 )); fi
                     i=$(( i + 1 ))
-                    if (( i >= COMP_CWORD )); then value_of=$flag; fi
+                    if (( i >= COMP_CWORD )); then
+                        value_of=$flag
+                    elif [[ ${COMP_WORDS[i]} == : || ${COMP_WORDS[i]} == = ]]; then
+                        joined=1
+                    fi
                     after_value=1
                     ;;
                 -*) ;;
