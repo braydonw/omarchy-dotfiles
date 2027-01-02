@@ -1718,31 +1718,62 @@ class Repo:
             rows.append(row)
         return rows
 
-    def _copy_real_index(self, dest_path):
-        """Copy the live Git index to an isolated temporary file without following symlinks."""
-        index_path = self.path / "index"
+    def _read_index_file(self, index_path, *, missing_ok=False):
+        """Read a Git index file's bytes and stat info without following symlinks."""
+        index_path = Path(index_path)
         try:
-            st = os.lstat(index_path)
-            require(
-                not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode),
-                f"Unsafe Git index: {index_path}",
+            fd = os.open(
+                str(index_path),
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
             )
-            dest_path.write_bytes(index_path.read_bytes())
         except FileNotFoundError:
+            if missing_ok:
+                return None, None
+            raise
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENXIO, errno.EISDIR):
+                raise ValueError(f"Unsafe Git index: {index_path}") from None
+            raise
+        try:
+            st = os.fstat(fd)
+            require(stat.S_ISREG(st.st_mode), f"Unsafe Git index: {index_path}")
+            chunks = []
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks), st
+        finally:
+            os.close(fd)
+
+    def _copy_real_index(self, dest_path):
+        """Copy the live Git index to an isolated temporary file, preserving timestamps."""
+        data, st = self._read_index_file(self.path / "index", missing_ok=True)
+        if data is None:
             self.git("read-tree", "--empty", index=dest_path, no_replace=True)
+            return None
+        dest_fd = os.open(
+            str(dest_path),
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                written += os.write(dest_fd, view[written:])
+            os.utime(dest_fd, ns=(st.st_atime_ns, st.st_mtime_ns))
+        finally:
+            os.close(dest_fd)
+        return st
 
     def index_sha256(self):
         """Return SHA-256 hex digest of the live Git index file, or None if absent."""
-        index_path = self.path / "index"
-        try:
-            st = os.lstat(index_path)
-            require(
-                not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode),
-                f"Unsafe Git index: {index_path}",
-            )
-            return hashlib.sha256(index_path.read_bytes()).hexdigest()
-        except FileNotFoundError:
+        data, _st = self._read_index_file(self.path / "index", missing_ok=True)
+        if data is None:
             return None
+        return hashlib.sha256(data).hexdigest()
 
     def replace_real_index_if_unchanged(self, new_index_path, *, expected_sha256):
         """Atomically replace the live Git index under index.lock only if its SHA-256 still matches."""
@@ -1765,20 +1796,20 @@ class Repo:
             )
         published = False
         try:
-            cur_sha = self.index_sha256()
+            cur_data, cur_st = self._read_index_file(index_path, missing_ok=True)
+            cur_sha = hashlib.sha256(cur_data).hexdigest() if cur_data is not None else None
             require(
                 cur_sha == expected_sha256,
                 "Git index changed concurrently during checkout. Re-run setup.",
             )
-            orig_mode = 0o644
-            if cur_sha is not None:
-                orig_mode = stat.S_IMODE(os.lstat(index_path).st_mode)
-            new_bytes = Path(new_index_path).read_bytes()
+            orig_mode = stat.S_IMODE(cur_st.st_mode) if cur_st is not None else 0o644
+            new_bytes, new_st = self._read_index_file(new_index_path)
             os.fchmod(lock_fd, orig_mode)
             view = memoryview(new_bytes)
             written = 0
             while written < len(view):
                 written += os.write(lock_fd, view[written:])
+            os.utime(lock_fd, ns=(new_st.st_atime_ns, new_st.st_mtime_ns))
             os.fsync(lock_fd)
             os.close(lock_fd)
             lock_fd = None
@@ -3146,17 +3177,8 @@ class Repo:
         try:
             with tempfile.TemporaryDirectory(dir=self.path) as tmp:
                 stage_copy = Path(tmp) / "index"
-                orig_mode = 0o644
-                try:
-                    st = os.lstat(index_path)
-                    require(
-                        not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode),
-                        f"Unsafe Git index: {index_path}",
-                    )
-                    orig_mode = stat.S_IMODE(st.st_mode)
-                    stage_copy.write_bytes(index_path.read_bytes())
-                except FileNotFoundError:
-                    self.git("read-tree", "--empty", index=stage_copy, no_replace=True)
+                orig_st = self._copy_real_index(stage_copy)
+                orig_mode = stat.S_IMODE(orig_st.st_mode) if orig_st is not None else 0o644
 
                 reconcile_paths = list(paths)
                 if expected_real_index is not None or expected_df_conflicts is not None:
@@ -3213,12 +3235,13 @@ class Repo:
                             data=payload,
                             no_replace=True,
                         )
-                    new_bytes = stage_copy.read_bytes()
+                    new_bytes, publish_st = self._read_index_file(stage_copy)
                     os.fchmod(lock_fd, orig_mode)
                     view = memoryview(new_bytes)
                     written = 0
                     while written < len(view):
                         written += os.write(lock_fd, view[written:])
+                    os.utime(lock_fd, ns=(publish_st.st_atime_ns, publish_st.st_mtime_ns))
                     os.fsync(lock_fd)
                     if pre_publish is not None:
                         pre_publish()
