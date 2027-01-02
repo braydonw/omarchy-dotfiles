@@ -157,8 +157,12 @@ for action in ("install", "remove", "ignore", "forget"):
         self.config.write_text('[apps]\ninstall = ["emacs"]\n')
         self.remember("sample-editor", "forget", "shared")
         self.assertEqual(self.saved("install"), ["emacs"])
-        # A shared pin does reach local settings.
-        local.unlink()
+        # A pin in the active profile is gone after a switch to another profile.
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local.write_text('[machine]\nprofile = "desk"\n')
+        self.config.write_text("version = 1\n")
+        self.assertIn("packages", self.remember("sample-editor", "install", "local", fail=True))
+        # A shared pin always reaches local settings.
         self.config.write_text('[apps]\npackages = ["emacs"]\n')
         self.assertEqual(self.remember("sample-editor", "install", "local"), "emacs")
 

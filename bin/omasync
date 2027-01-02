@@ -1626,6 +1626,9 @@ def _remember_name(key, action, scope):
     if action == "forget" and key in saved_in_scope:
         return key
 
+    # Pins in the active profile do not count, because a local choice outlives a profile switch.
+    shared = load(layer("shared")).get("apps", {})
+    pinned = {x for table in (shared, saved) for k in ("aur", "packages") for x in table.get(k, [])}
     conf, prov = cfg.config_with_provenance()
     return apps.saved_name(
         apps.inventory(conf, provenance=prov),
@@ -1633,7 +1636,7 @@ def _remember_name(key, action, scope):
         action,
         known={*saved.get("aur", []), *apps.recorded_aur()},
         saved_in_scope=saved_in_scope,
-        pinned=cfg.pinned_names(scope),
+        pinned=pinned,
     )
 
 
