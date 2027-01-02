@@ -4,6 +4,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.19.6] - 2027-01-02
+
+### Fixed
+
+- Checkpoints, previews, and grouped suggestions no longer miss a file edited in the same second as a Git index update when its size stays the same, and updating another file no longer hides such an edit.
+
 ## [0.19.5] - 2027-01-02
 
 ### Changed
@@ -420,7 +426,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.5...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.6...HEAD
+[0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
