@@ -1312,11 +1312,13 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
             # The listed name is still a correct choice for non-forget actions.
     if action == "forget":
         return key if misread(saved) else saved
-    require(
-        action != "install" or not misread(saved),
-        f"apps.install reads {saved} as {canonical_key(saved)}. To save the {saved} package, "
-        f"use omasync apps remember {key if valid else saved} packages.",
-    )
+    if action != "packages" and misread(saved):
+        hint = (
+            f"To save the {saved} package, use omasync apps remember {key if valid else saved} packages."
+            if action == "install"
+            else f"Manage the {saved} package directly."
+        )
+        raise ValueError(f"apps.{action} reads {saved} as {canonical_key(saved)}. {hint}")
     if action != "packages" and (
         listed or run("pacman", "-Qq", "--", saved, check=False).split() == [saved]
     ):

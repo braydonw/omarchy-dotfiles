@@ -161,10 +161,13 @@ for action in ("install", "remove", "ignore", "forget"):
         self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
         local.write_text('[machine]\nprofile = "desk"\n')
         self.config.write_text("version = 1\n")
-        self.assertIn("packages", self.remember("sample-editor", "install", "local", fail=True))
+        for action in ("install", "remove", "ignore"):
+            failure = self.remember("sample-editor", action, "local", fail=True)
+            self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
         # A shared pin always reaches local settings.
         self.config.write_text('[apps]\npackages = ["emacs"]\n')
-        self.assertEqual(self.remember("sample-editor", "install", "local"), "emacs")
+        for action in ("install", "remove", "ignore"):
+            self.assertEqual(self.remember("sample-editor", action, "local"), "emacs")
 
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """

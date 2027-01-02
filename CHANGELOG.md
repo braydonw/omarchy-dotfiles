@@ -9,7 +9,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - App resolution no longer lets a resolved package provider fuzzy-match an unrelated alias or shortcut, preserves catalog eligibility checks and removal protection for packages that provide protected names, allows removing installed dependency packages, and lets `apps remember NAME packages` fall back to an exact repository package when the resolved app is not in a repository.
-- `apps remember NAME install` no longer saves a package provider under a name that `apps.install` reads as another app, such as `emacs` for `omarchy-emacs`. It points to `apps remember NAME packages` instead, and `forget` no longer clears the other app.
+- `apps remember NAME install` no longer saves a package provider under a name that `apps.install` reads as another app, such as `emacs` for `omarchy-emacs`. It points to `apps remember NAME packages` instead, `remove` and `ignore` refuse such names unless a shared pin keeps them exact, and `forget` no longer clears the other app.
 - With a broken pacman sync database, lowercase package names that match a shortcut display name, defaults provided locally by another release, and `forget` for unsaved defaults are refused instead of guessed, while clearing a saved entry by its displayed name still works.
 - Package category fallback in `classify_package` now uses the resolved provider name for system package families and heuristic categories.
 - `apps remember launcher:... --dry-run` now validates stock launcher names and `--expect-review` tokens identically to the real command for both stock and custom launchers.
