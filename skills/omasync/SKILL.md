@@ -20,7 +20,7 @@ omasync plan --json
 
 - Shared configuration lives in `~/.config/omasync/`. Machine-local settings live in `~/.config/omasync/local.toml`, and local state and backups live in `~/.local/state/omasync/` (backups under `~/.local/state/omasync/backups/`).
 - Configuration merges shared, profile, and local layers in that order. Local settings win. `[plugins]` and `[themes]` sections (`install` and `skip`) accept HTTPS GitHub URLs with optional `@<40-hex-commit>` pins in shared, profile, and local TOML configs; `skip` suppresses an item on that machine.
-- `omasync doctor` checks required commands, configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, pinned plugin and theme drift, and unmanaged Git-installed plugins and themes, and validates configuration without modifying files. Pass `omasync doctor --permissions` to list all tracked owner-only (`0600`) files without truncation.
+- `omasync doctor` checks required commands, configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), upstream and conflict state, the last network error, sensitive tracked paths, broken symlinks, pinned plugin and theme drift, and unmanaged Git-installed plugins and themes, and validates configuration without modifying files. If remote checks or reminders are on, it also reports when the background timer is missing, stopped, or failing. Pass `omasync doctor --permissions` to list all tracked owner-only (`0600`) files without truncation.
 - `omasync plan` reports pinned plugin and theme drift (`ahead`, `diverged`, `unavailable`) plus unmanaged Git-installed plugins and themes as advisory rows alongside pending installs; raw non-GitHub origins are never exposed. A saved `remove` for an installed protected package is an advisory `package-protected` row with the command that clears it, because Omasync never removes those packages. Theme installs clone into `~/.config/omarchy/themes/<slug>` without changing the active theme or running `omarchy-theme-set`; unpinned themes track their default branch with `pull.ff=only`, while pinned themes check out detached commits.
 
 ## Safety rules
@@ -42,11 +42,13 @@ omasync plan --json
 
 ## CLI reference
 
-Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint, including partially staged files), `--groups` (propose reviewed file groups and subjects with `suggest`), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
+`omasync help` lists the commands, `omasync help COMMAND` or `omasync COMMAND --help` explains one, and `omasync version` prints the version and, off `main`, the branch (`--json` returns `version` and `branch`).
+
+Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--search TEXT` (only matching paths in `files`), `--staged` (staged-only checkpoint, including partially staged files), `--groups` (propose reviewed file groups and subjects with `suggest`), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 
-- `omasync files [changed|tracked|ignored|untracked] [folder]` (folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
+- `omasync files [changed|tracked|ignored|untracked] [folder] [--search TEXT]` (every view accepts a folder; `--search` matches any part of the path, ignoring case; folders-first alphabetical order; Tracked, Untracked, and Ignored support folder drill-down in the panel)
 - `omasync diff [FILE]`
 - `omasync history [FILE]` (`--json` includes `sync`: `synced`, `unpushed`, `unpulled` for fetched incoming commits, `local` when no `origin` remote is configured, or `detached` on detached `HEAD`) and `omasync compare HASH [FILE]`
 - `omasync show HASH [FILE]` lists the files a checkpoint changed against its first parent, or prints one file's diff. Protected files have `"protected": true`, and their diffs are refused. Use `compare` to diff a checkpoint against `HEAD`.
@@ -72,6 +74,7 @@ Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1
 - `omasync apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]`
 - `omasync defaults` (each default with `current`, `saved`, `scope`, and a `state` of `saved`, `changed`, `unsaved`, `unset`, `unknown`, or `unsupported`) and `omasync defaults save NAME|all [SCOPE]` (saves to the scope that already sets it, or `shared`; `--dry-run --json` returns the `changes` and a `review_token` for `--expect-review`)
 - `omasync settings`, `omasync settings checks off|30m|1h|4h`, `omasync settings model ID`, and `omasync edit FILE`
+- `omasync timer [status|enable|disable]` (the background timer's state; `disable` stops it and keeps the unit installed so `enable` works again; change it only when asked)
 
 ### Plugins and themes
 

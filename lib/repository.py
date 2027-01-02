@@ -765,6 +765,25 @@ class Repo:
                 folder_meta["owner_only_notice"] = notice
 
     def files(self, view="changed", folder=None, *, query="", offset=0, limit=None, index=None):
+        root = relative(folder) if folder else ""
+        require(not root or not self.is_sensitive(root), "Choose a configuration folder")
+        query = query.casefold()
+
+        def is_folder():
+            return (HOME / root).is_dir() and not (HOME / root).is_symlink()
+
+        def matching(rows):
+            """Keep rows in the folder that match the search, by name or the name before a rename."""
+            found = []
+            for row in rows:
+                paths = [p for p in (row["name"], row.get("original")) if p]
+                if not root or any(p.startswith(root + "/") for p in paths):
+                    found.append((row, paths))
+            # A deleted folder can still have tracked files.
+            require(not root or found or is_folder(), f"Not a folder: {root}")
+            found = [row for row, paths in found if any(query in p.casefold() for p in paths)]
+            return sorted(found, key=lambda r: path_sort_key(r["name"]))
+
         if view == "changed":
             items = iter(
                 zlist(
@@ -785,13 +804,13 @@ class Repo:
                 if "R" in line[:2] or "C" in line[:2]:
                     row["original"] = next(items)
                 rows.append(row)
-            rows.sort(key=lambda r: path_sort_key(r["name"]))
-            return rows
+            return matching(rows)
         if view == "tracked":
-            rows = [{"name": p, "code": "tracked"} for p in zlist(self.git_names("ls-files", "-z"))]
-            rows.sort(key=lambda r: path_sort_key(r["name"]))
-            return rows
+            return matching(
+                [{"name": p, "code": "tracked"} for p in zlist(self.git_names("ls-files", "-z"))]
+            )
         require(view in ("ignored", "untracked"), "Unknown file view")
+        require(not root or is_folder(), f"Not a folder: {root}")
         paths = self._scan_paths(folder)
         if not paths:
             return []
@@ -801,7 +820,6 @@ class Repo:
                 "ls-files", "--others", "--exclude-standard", "-z", *flags, "--", *paths, literal=False
             )
         )
-        query = query.casefold()
         names = [p for p in names if not p.endswith("/") and ".git/" not in p and query in p.casefold()]
         names.sort(key=path_sort_key)
         if limit is not None:

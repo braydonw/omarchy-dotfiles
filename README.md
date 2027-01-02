@@ -125,12 +125,13 @@ Open a checkpoint in **History** to see the files it changed, then open a file t
 
 ## CLI
 
-Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands. Use `--json` for scripts, `--dry-run` for a read-only preview, and `--yes` only after review. Previews of `pull`, `push`, `sync`, and `checkpoint-push` contact `origin` but save nothing, so run `omasync fetch` to update the incoming and outgoing counts. Confirming a preview checks `origin` again and stops if anything you reviewed has changed. Repository file, checkpoint, restore, and sync previews return a `review_token` for `--expect-review`. Previews for saving or clearing a custom launcher return one too. Other app, setup, plugin, and theme previews do not. Explicit overrides (`--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`) are required to bypass credential, binary/oversized, or GitHub repository visibility gates. See [SECURITY.md](SECURITY.md) for Omasync's trust boundaries and threat model.
+Paths are home-relative or absolute under `$HOME`. Filenames are passed as arguments, never interpolated into shell commands. Use `--` before a filename starting with a dash. `omasync help` lists the commands, `omasync help COMMAND` or `omasync COMMAND --help` explains one, and `omasync version` prints the version. Use `--json` for scripts, `--dry-run` for a read-only preview, and `--yes` only after review. Previews of `pull`, `push`, `sync`, and `checkpoint-push` contact `origin` but save nothing, so run `omasync fetch` to update the incoming and outgoing counts. Confirming a preview checks `origin` again and stops if anything you reviewed has changed. Repository file, checkpoint, restore, and sync previews return a `review_token` for `--expect-review`. Previews for saving or clearing a custom launcher return one too. Other app, setup, plugin, and theme previews do not. Explicit overrides (`--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`) are required to bypass credential, binary/oversized, or GitHub repository visibility gates. See [SECURITY.md](SECURITY.md) for Omasync's trust boundaries and threat model.
 
 ```sh
 omasync status
 omasync files tracked
 omasync files untracked .config/nvim
+omasync files changed .config --search theme
 omasync ignored
 omasync add .config/nvim/init.lua
 omasync untrack .config/example/state.json
@@ -201,7 +202,7 @@ omasync doctor
 omasync doctor --permissions
 ```
 
-`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, broken symlinks, pinned plugin and theme drift, and unmanaged Git-installed plugins and themes, and validates the active profile and its task files without changing files or running any tasks. Pass `--permissions` (`omasync doctor --permissions`) to list all tracked owner-only (`0600`) files with no truncation cap.
+`omasync doctor` checks required commands (`git`, `omarchy`, `pacman`, `gum`, and `hyprctl`), configured pacman sync databases (falling back to `core.db` and `extra.db`, advising `omarchy-update` when missing, empty, corrupt, or unreadable), the upstream branch, Git conflicts, the last network error, tracked sensitive paths, broken symlinks, pinned plugin and theme drift, and unmanaged Git-installed plugins and themes, and validates the active profile and its task files without changing files or running any tasks. If remote checks or reminders are on, it also reports when the background timer is missing, stopped, or failing. Pass `--permissions` (`omasync doctor --permissions`) to list all tracked owner-only (`0600`) files with no truncation cap.
 
 To share your bar layout, track `~/.config/omarchy/shell.json` in Files. Changes made in Omarchy appear in **Files → Changed**. Switching profiles leaves the layout alone. Widgets such as the battery indicator can hide when their hardware is absent. Keep Superwhisper preferences local because they include microphone choices and device counts.
 
@@ -353,7 +354,7 @@ Theme installs leave the active theme unchanged. Omasync strips the `omarchy-` p
 
 ## Updates and privacy
 
-The optional user timer checks local changes every two minutes and fetches `origin` when due. Repositories without `origin` get local checks only. Fetching never commits, pulls, pushes, or runs setup tasks.
+The optional user timer checks local changes every two minutes and fetches `origin` when due. Repositories without `origin` get local checks only. Fetching never commits, pulls, pushes, or runs setup tasks. `omasync timer` shows its state, `omasync timer disable` stops it, and `omasync timer enable` starts it again.
 
 **Settings → Check remote for updates** and `omasync settings checks 30m` edit `[sync].check_interval` in shared `~/.config/omasync/config.toml`. Choose `off`, `30m` (default), `1h`, or `4h`. The minimum interval is 15 minutes. If checks or local reminders are enabled and `omasync.timer` or `omasync.service` is inactive, missing, or failed, **Files → Changed** displays a clickable warning banner to enable the timer (`omasync timer enable`), run `omasync setup`, or inspect status in a terminal. Checkpoint and push the file to share the change. After a pull, the next timer tick reads it without Apply or a restart. A profile or local value overrides the shared choice. In `omasync settings --json`, `checks` is the effective interval and `sharedChecks` is the shared choice.
 
@@ -382,7 +383,7 @@ Divergence alone does not establish a merge conflict. Pull checks again before m
 
 `omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and run `omarchy restart shell`.
 
-Before uninstalling, disable `omasync.timer` with `systemctl --user disable --now omasync.timer`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
+Before uninstalling, stop the background timer with `omasync timer disable`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 

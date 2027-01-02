@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import socket
@@ -16,6 +17,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import apps
+import cli_help
 import configuration as cfg
 import extras
 import launchers
@@ -47,30 +49,6 @@ from common import (
 )
 from repository import CommitIntegrityError, Repo, owner_only_warning, relative
 
-HELP = """Omasync · all paths are relative to $HOME, from any directory
-  status | files [changed|tracked|ignored|untracked] [folder]
-  diff [file] | add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard FILE ...
-  checkpoint [message] [--staged] | history [file] | compare HASH [file]
-  show HASH [file] (files a checkpoint changed, or one file's diff)
-  checkpoint-files -- MESSAGE FILE ... | suggest [--groups] -- FILE ... (online)
-  checkpoint-push -- MESSAGE FILE ... | models | settings model ID
-  restore HASH [file ...] | fetch | pull | push | sync [message]
-  setup | doctor [--permissions] | validate | plan [profile] | apply
-  profile [list|use NAME]
-  apps [defaults|catalog|user|all|unmanaged]
-  list apps [defaults|catalog|user|all] | list extras [launchers|plugins|themes|all]
-  apps install|remove NAME | apps remember NAME install|remove|ignore|skip|forget [SCOPE]
-  apps remember launcher:NAME install [SCOPE] [--icon existing|theme|default] [--icon-name NAME]
-  apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]
-  themes [list|all|unmanaged] | themes adopt [SCOPE]
-  themes keep|skip|forget TARGET [SCOPE] | themes install|remove TARGET
-  plugins [list|all|unmanaged] | plugins adopt [SCOPE]
-  plugins keep|skip|forget TARGET [SCOPE] | plugins install|remove TARGET
-  defaults [save browser|terminal|editor|dictation|agent|all [SCOPE]]
-  settings [checks off|30m|1h|4h] | timer [status|enable] | audit [save] | edit FILE
-Options: --json, --panel, --dry-run, --yes (review before using), --staged, --groups,
-  --expect-review TOKEN, --allow-secrets, --allow-binary,
-  --allow-public, --allow-unknown-visibility, --permissions, --trust-plugins"""
 READ = {
     "status",
     "files",
@@ -91,7 +69,9 @@ READ = {
     "edit",
     "paste",
     "help",
+    "version",
 }
+UNCHANGED = "No files, packages, or remotes changed."
 FILE_ACTIONS = {"add", "stage", "unstage", "untrack", "untrack-ignore", "ignore", "unignore", "discard"}
 PREVIEWABLE_MUTATIONS = {
     "restore",
@@ -102,11 +82,23 @@ PREVIEWABLE_MUTATIONS = {
     "commit",
     "checkpoint-files",
     "checkpoint-push",
-    "discard",
-    "untrack",
-    "untrack-ignore",
-    "ignore",
-    "unignore",
+    *FILE_ACTIONS,
+}
+# The fewest and most arguments, and the usage to show for any other number.
+ARGUMENTS = {
+    **dict.fromkeys(("status", "models", "fetch", "pull", "push", "setup", "info", "tick"), (0, 0, "")),
+    **dict.fromkeys(("version", "validate", "paste"), (0, 0, "")),
+    **dict.fromkeys(("changed", "tracked", "untracked", "ignored"), (0, 1, "[FOLDER]")),
+    "doctor": (0, 0, "[--permissions]"),
+    "files": (0, 2, "[changed|tracked|ignored|untracked] [FOLDER]"),
+    "diff": (0, 1, "[FILE]"),
+    "history": (0, 1, "[FILE]"),
+    "compare": (1, 2, "HASH [FILE]"),
+    "show": (1, 2, "HASH [FILE]"),
+    "restore": (1, None, "HASH [FILE ...]"),
+    "edit": (1, 1, "FILE"),
+    "plan": (0, 1, "[PROFILE]"),
+    "apply": (0, 1, "[PROFILE]"),
 }
 TRUNCATE_PANEL_OPS = {
     "diff",
@@ -265,6 +257,107 @@ def timer_status(*, monotonic_now=None):
         return {"state": "active", "next_in_seconds": None}
     now = time.monotonic() if monotonic_now is None else monotonic_now
     return {"state": "active", "next_in_seconds": max(0, round(elapse - now))}
+
+
+def wants_timer(conf):
+    """Return whether remote checks or any reminder in CONF need the background timer."""
+    notif = conf.get("notifications", {})
+    return bool(
+        cfg.check_interval(conf) != "off"
+        or notif.get("default_changes", True)
+        or any(cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after"))
+    )
+
+
+def timer_finding(timer):
+    """Describe a timer problem for doctor. An unavailable systemd session is not one."""
+    why = "but remote checks or reminders are turned on."
+    if timer["state"] == "inactive":
+        if timer.get("active_state") == "not-found":
+            return f"omasync.timer is not installed, {why} Run omasync setup."
+        return f"omasync.timer is not running, {why} Run omasync timer enable."
+    if timer["state"] == "error":
+        result = timer.get("result") or "failed"
+        if timer.get("reason") == "service_failed":
+            return (
+                f"The last background check failed ({result}). "
+                "Run systemctl --user status omasync.service for details."
+            )
+        return (
+            f"omasync.timer failed ({result}). "
+            "Run systemctl --user status omasync.timer for details, then omasync timer enable."
+        )
+    return ""
+
+
+def enable_timer():
+    require(shutil.which("systemctl"), "systemd user session is unavailable.")
+    with non_cancellable("timer"):
+        _systemctl("enable", "--now", "omasync.timer", failure="Failed to enable omasync.timer.")
+    return timer_status()
+
+
+def disable_timer():
+    """Stop the timer but keep its unit installed, so that it can be enabled again."""
+    require(shutil.which("systemctl"), "systemd user session is unavailable.")
+    before = timer_status()
+    if before.get("active_state") == "not-found":
+        return before
+    unit = HOME / ".config/systemd/user/omasync.timer"
+    with non_cancellable("timer"):
+        target = os.readlink(unit) if unit.is_symlink() else None
+
+        def restore_link():
+            # Setup links the unit, and systemctl disable removes such links along with its own.
+            if target is not None and not os.path.lexists(unit):
+                unit.symlink_to(target)
+                _systemctl("daemon-reload", failure="Failed to reload systemd user units.")
+
+        # Stop it first. Losing its link while it runs, as with disable --now, marks it as failed.
+        _systemctl("stop", "omasync.timer", failure="Failed to stop omasync.timer.")
+        try:
+            _systemctl("disable", "omasync.timer", failure="Failed to disable omasync.timer.")
+        except BaseException:
+            with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+                restore_link()
+            raise
+        restore_link()
+        after = timer_status()
+        if after.get("active_state") == "failed":
+            # An earlier failure no longer matters once the timer is off.
+            _systemctl("reset-failed", "omasync.timer", failure="Failed to reset omasync.timer.")
+            after = timer_status()
+    return after
+
+
+def _systemctl(*args, failure):
+    res = run(
+        "systemctl",
+        "--user",
+        *args,
+        check=False,
+        timeout=10,
+        max_stdout=4096,
+        max_stderr=4096,
+        return_result=True,
+    )
+    require(
+        res.returncode == 0,
+        clean(res.stderr.decode("utf-8", errors="replace").strip() or failure),
+    )
+
+
+def preview_timer(action):
+    timer = timer_status()
+    if timer["state"] == "unavailable":
+        note = "systemd user session is unavailable."
+    elif timer.get("active_state") == "not-found":
+        note = "omasync.timer is not installed. Run omasync setup."
+    elif action == "enable":
+        note = "This would start omasync.timer now and at every login."
+    else:
+        note = "This would stop omasync.timer and keep it installed."
+    return {"action": f"timer-{action}", "timer": timer, "note": f"{note} {UNCHANGED}"}
 
 
 def _panel_dumps(obj):
@@ -713,6 +806,7 @@ def _preview_extra_install(kind, spec_str, conf, snap):
 
 def checkup(repo, *, show_permissions=False):
     findings = []
+    configured = False
     for binary in ("git", "omarchy", "pacman", "gum", "hyprctl"):
         if not shutil.which(binary):
             findings.append("Missing: " + binary)
@@ -721,6 +815,7 @@ def checkup(repo, *, show_permissions=False):
         findings.append("Run omasync setup.")
     else:
         status = repo.status()
+        configured = bool(status.get("configured"))
         if not status["upstream"]:
             findings.append("No upstream tracking branch.")
         if status["conflict"]:
@@ -749,20 +844,54 @@ def checkup(repo, *, show_permissions=False):
         *cfg.unmanaged_themes(conf, snapshot=snap),
     ):
         findings.append(item["value"])
+    if configured and wants_timer(conf):
+        problem = timer_finding(timer_status())
+        if problem:
+            findings.append(problem)
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
+
+
+def check_guards(o):
+    """Refuse options that limit or guard a command when it would ignore them."""
+    op, action = o.command, o.args[0] if o.args else ""
+    target = f"{op} {action}" if op in ("apps", "defaults") and action else op
+    for name, allowed in (
+        ("staged", op in ("checkpoint", "commit")),
+        ("permissions", op == "doctor"),
+        ("search", cli_help.ALIASES.get(op, op) == "files"),
+        ("icon", op == "apps" and action in ("remember", "create")),
+        ("icon_name", op == "apps" and action in ("remember", "create")),
+        (
+            "expect_review",
+            op in PREVIEWABLE_MUTATIONS or (op, action) in (("apps", "remember"), ("defaults", "save")),
+        ),
+    ):
+        given = getattr(o, name, None) not in (None, False)
+        flag = "--" + name.replace("_", "-")
+        require(allowed or not given, clean(f"{flag} does not work with omasync {target}."))
 
 
 def main(o):
     op = o.command
     args = o.args
     arg = args[0] if args else ""
+    if op == "help":
+        return cli_help.help_text(arg)
+    require(cli_help.known(op), f"Unknown command: {op}. Use omasync help.")
+    fewest, most, usage = ARGUMENTS.get(op, (0, None, ""))
+    require(
+        fewest <= len(args) and (most is None or len(args) <= most),
+        f"Use omasync {op} {usage}".rstrip(),
+    )
+    check_guards(o)
+    if op == "version":
+        return build_info()
+
     groups = bool(getattr(o, "groups", False))
     if groups and op != "suggest":
         raise ValueError("--groups is only valid with suggest.")
     trust_plugins = bool(o.yes and getattr(o, "trust_plugins", False))
 
-    if op == "help":
-        return HELP
     if op == "paste":
         return read_clipboard(primary=o.primary, max_bytes=o.max_bytes, max_chars=o.max_chars)
 
@@ -840,7 +969,6 @@ def main(o):
         return "plugin" if target.startswith("plugin:") else "theme"
 
     def apps_extra_action(kind, action, values, *, include_url=False):
-        require(len(values) == 2, f"Use omasync apps {action} TARGET")
         target = values[1]
         conf = cfg.config()
         snap = extras.snapshot()
@@ -866,6 +994,21 @@ def main(o):
             return cfg.remove_plugin(target, confirm, cfg=conf, snapshot=snap)
         return cfg.remove_theme(target, confirm, cfg=conf, snapshot=snap)
 
+    def unchanged():
+        """Preview a command that has no detailed preview."""
+        return {
+            "preview": [op, "--groups", *args] if groups else [op, *args],
+            "status": repo.status(),
+            "note": UNCHANGED,
+        }
+
+    if op == "profile":
+        require(
+            len(args) == 2 if arg == "use" else len(args) <= 1 and arg in ("", "list"),
+            "Use profile list or profile use NAME",
+        )
+    if op == "apps" and arg in ("install", "remove"):
+        require(len(args) == 2, f"Use omasync apps {arg} NAME")
     if op == "plan" or (o.dry_run and (op == "apply" or op == "profile" and arg == "use")):
         return cfg.plan(args[1] if op == "profile" else arg or None)
     if op in ("themes", "plugins"):
@@ -1120,21 +1263,16 @@ def main(o):
             "preview": [op, *args],
             "status": repo.status(),
             "remove_preinstalls": setup.remove_preinstalls_preview(),
-            "note": "No files, packages, or remotes changed.",
+            "note": UNCHANGED,
         }
     if o.dry_run and op == "defaults" and args:
         require(arg == "save" and len(args) in (2, 3), "Use defaults save NAME|all [SCOPE]")
         return cfg.save_defaults(*args[1:], dry_run=True)
-    if o.dry_run and op not in READ and op not in PREVIEWABLE_MUTATIONS:
-        preview_args = [op, "--groups", *args] if op == "suggest" and groups else [op, *args]
-        return {
-            "preview": preview_args,
-            "status": repo.status(),
-            "note": "No files, packages, or remotes changed.",
-        }
     if op == "setup":
         return setup.wizard(confirm, choose, recover, trust_plugins=trust_plugins)
     if op == "tick":
+        if o.dry_run:
+            return unchanged()
         return notifications.tick(repo)
     if op == "doctor":
         return checkup(repo, show_permissions=getattr(o, "permissions", False))
@@ -1161,6 +1299,12 @@ def main(o):
 
         return models()
     if op == "timer":
+        require(
+            len(args) <= 1 and arg in ("", "status", "enable", "disable"),
+            "Use timer status, timer enable, or timer disable",
+        )
+        if o.dry_run and arg in ("enable", "disable"):
+            return preview_timer(arg)
         if arg in ("", "status"):
             if (
                 getattr(o, "terminal", False)
@@ -1185,29 +1329,7 @@ def main(o):
                 )
                 return None
             return timer_status()
-        require(arg == "enable", "Use timer status or timer enable")
-        require(shutil.which("systemctl"), "systemd user session is unavailable.")
-        with non_cancellable("timer"):
-            res = run(
-                "systemctl",
-                "--user",
-                "enable",
-                "--now",
-                "omasync.timer",
-                check=False,
-                timeout=10,
-                max_stdout=4096,
-                max_stderr=4096,
-                return_result=True,
-            )
-            require(
-                res.returncode == 0,
-                clean(
-                    res.stderr.decode("utf-8", errors="replace").strip()
-                    or "Failed to enable omasync.timer."
-                ),
-            )
-        return timer_status()
+        return enable_timer() if arg == "enable" else disable_timer()
     if op == "defaults":
         if not args:
             return {"defaults": cfg.default_rows()}
@@ -1215,14 +1337,21 @@ def main(o):
         with non_cancellable("settings"):
             return cfg.save_defaults(*args[1:], expect_review=getattr(o, "expect_review", None))
     if op == "settings":
-        if arg == "model" and len(args) == 2:
+        require(
+            arg in ("checks", "model") and len(args) == 2,
+            "Use settings checks off|30m|1h|4h or settings model ID",
+        )
+        if arg == "model":
+            if o.dry_run:
+                return unchanged()
             from suggestion import set_model
 
             with non_cancellable("settings"):
                 return set_model(args[1])
-        require(arg == "checks" and len(args) == 2, "Use settings checks off|30m|1h|4h")
         seconds = cfg.seconds(args[1])
         require(not seconds or seconds >= 900, "Minimum interval: 15m.")
+        if o.dry_run:
+            return unchanged()
         with non_cancellable("settings"):
             update(SHARED, "sync", {"check_interval": args[1]})
         effective = cfg.check_interval(cfg.config())
@@ -1230,6 +1359,8 @@ def main(o):
     if op == "edit":
         target = layer(arg) if arg in cfg.profiles() + ["local"] else HOME / relative(arg)
         require(target.is_file(), "Choose an existing file.")
+        if o.dry_run:
+            return {"action": "edit", "file": str(target), "note": UNCHANGED}
         subprocess.Popen(
             ["omarchy", "launch", "editor", str(target)],
             stdin=subprocess.DEVNULL,
@@ -1241,12 +1372,14 @@ def main(o):
     if op == "profile":
         if arg == "use":
             return cfg.apply(args[1], confirm, choose, recover, trust_plugins=trust_plugins)
-        require(arg in ("", "list"), "Use profile list or profile use NAME")
         return {"active": profile(), "profiles": cfg.profiles()}
     if op == "apply":
         return cfg.apply(arg or None, confirm, choose, recover, trust_plugins=trust_plugins)
     if op == "audit":
+        require(len(args) <= 1 and arg in ("", "save"), "Use audit or audit save")
         if arg == "save":
+            if o.dry_run:
+                return unchanged()
             confirm("Replace saved Omarchy baseline?")
         return cfg.audit(arg == "save")
     if op == "apps":
@@ -1258,6 +1391,20 @@ def main(o):
                     icon_mode is None and icon_name is None,
                     "Pass the icon as the create ICON argument.",
                 )
+                if o.dry_run:
+                    require(
+                        len(args) == 1 or (4 <= len(args) <= 7 and args[1] in launchers.FIELDS),
+                        "Use omasync apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]",
+                    )
+                    if len(args) > 1:
+                        kind, title, target = args[1:4]
+                        scope, style = (args[5:] + ["", ""])[:2]
+                        require(not scope or scope in cfg.profiles() + ["local"], "Unknown scope")
+                        entry = {"name": title, launchers.FIELDS[kind]: target}
+                        launchers.validate(
+                            kind, {**entry, "style": style or "tile"} if kind == "tui" else entry
+                        )
+                    return unchanged()
                 result = launchers.create(
                     args[1:],
                     cfg.profiles() + ["local"],
@@ -1313,7 +1460,10 @@ def main(o):
             return apps.apply(
                 apps.find_app(apps.inventory(conf, provenance=prov), args[1]), arg, confirm
             )
-        require(arg in ("", "all", "user", "catalog", "defaults", "unmanaged"), "Unknown apps view")
+        require(
+            len(args) <= 1 and arg in ("", "all", "user", "catalog", "defaults", "unmanaged"),
+            "Unknown apps view",
+        )
         conf, prov = cfg.config_with_provenance()
         return apps.inventory(conf, arg or "all", provenance=prov)
     if op == "list":
@@ -1333,13 +1483,7 @@ def main(o):
         status["omasync"] = build_info()
         if status["ready"] and status["configured"]:
             conf = cfg.config()
-            notif = conf.get("notifications", {})
-            wants_timer = (
-                cfg.check_interval(conf) != "off"
-                or notif.get("default_changes")
-                or any(cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after"))
-            )
-            if wants_timer:
+            if wants_timer(conf):
                 status["timer"] = timer_status()
         return status
     require(repo.exists(), "Run omasync setup first.")
@@ -1355,13 +1499,12 @@ def main(o):
     if op in ("files", "tracked", "changed", "untracked", "ignored"):
         view = (arg or "tracked") if op == "files" else op
         rest = args[1:] if op == "files" else args
-        return repo.files(view, rest[0] if rest else None)
+        return repo.files(view, rest[0] if rest else None, query=getattr(o, "search", None) or "")
     if op == "history":
         return repo.history(arg)
     if op == "compare":
         return repo.diff(args[1] if len(args) > 1 else None, arg)
     if op == "show":
-        require(len(args) in (1, 2), "Expected a checkpoint hash and an optional file.")
         return repo.show(arg, args[1] if len(args) > 1 else None)
     if op == "diff":
         return repo.diff(arg)
@@ -1395,7 +1538,7 @@ def main(o):
             allow_binary=o.allow_binary,
         )
     if op in FILE_ACTIONS:
-        if o.dry_run and op in PREVIEWABLE_MUTATIONS:
+        if o.dry_run:
             return repo.preview_file_action(op, args)
         expected = o.expect_review
         if op == "discard":
@@ -1489,6 +1632,14 @@ def main(o):
             allow_unknown_visibility=o.allow_unknown_visibility,
         )
     if op == "suggest":
+        fewest = 2 if groups else 1
+        require(
+            len(set(args)) >= fewest,
+            "Select at least two files to group." if groups else "Select a file",
+        )
+    if op in ("suggest", "fetch") and o.dry_run:
+        return unchanged()
+    if op == "suggest":
         if groups:
             from suggestion import suggest_groups
 
@@ -1517,7 +1668,7 @@ def main(o):
             allow_public=o.allow_public,
             allow_unknown_visibility=o.allow_unknown_visibility,
         )
-    raise ValueError("Unknown command. Use omasync help.")
+    raise ValueError(f"Unknown command: {op}. Use omasync help.")
 
 
 def _show_preview(value):
@@ -1603,6 +1754,13 @@ def _show_preview(value):
         lines.append(f"Preview {action}: {value.get('name', '')}")
         if value.get("scope"):
             lines.append("  Scope: " + str(value["scope"]))
+    elif action in ("timer-enable", "timer-disable"):
+        lines.append(f"Preview {action.replace('-', ' ')}")
+        lines.append(_show_timer(value["timer"]))
+        lines.append(value["note"])
+    elif action == "edit":
+        lines.append(f"Preview edit: {value['file']}")
+        lines.append(value["note"])
     else:
         lines.append(f"Preview {action}:")
         lines.extend("  " + f for f in value.get("files", []))
@@ -1635,6 +1793,41 @@ def _remember_name(key, action, scope):
         pinned=cfg.lasting_pins(scope),
         scope=scope,
     )
+
+
+def _show_timer(timer):
+    state = timer["state"]
+    result = timer.get("result") or "failed"
+    if state == "unavailable":
+        text = "unknown. The systemd user session is unavailable."
+    elif timer.get("active_state") == "not-found":
+        text = "not installed. Run omasync setup to install it."
+    elif state == "inactive":
+        text = "not running. Run omasync timer enable to start it."
+    elif timer.get("reason") == "service_failed":
+        text = (
+            f"running, but the last check failed ({result}). "
+            "Run systemctl --user status omasync.service for details."
+        )
+    elif state == "error":
+        text = f"failed ({result}). Run systemctl --user status omasync.timer for details."
+    elif timer.get("next_in_seconds") is None:
+        text = "running."
+    else:
+        minutes, seconds = divmod(timer["next_in_seconds"], 60)
+        text = f"running. Next check in {f'{minutes}m ' if minutes else ''}{seconds}s."
+    return "Background timer: " + text
+
+
+def _timer_note():
+    """Say what stops when the timer is off but the settings still need it."""
+    try:
+        needed = wants_timer(cfg.config())
+    except (ValueError, OSError, TypeError, AttributeError):
+        return ""  # The timer is already off, and doctor reports invalid settings.
+    if not needed:
+        return ""
+    return "Remote checks or reminders are still turned on, but they need the timer to run."
 
 
 def _plan_note(value, args):
@@ -1717,6 +1910,11 @@ def show(value, *, preview=False):
         return clean("\n".join(map(line, value)) or "No entries.")
     if preview and isinstance(value, dict) and "action" in value:
         return _show_preview(value)
+    if isinstance(value, dict) and set(value) == {"version", "branch"}:
+        branch = value["branch"] if value["branch"] != "main" else ""
+        return clean(f"omasync {value['version'] or 'unknown'}" + (f" ({branch})" if branch else ""))
+    if isinstance(value, dict) and value.get("state") in ("active", "inactive", "error", "unavailable"):
+        return clean(_show_timer(value))
     if isinstance(value, dict) and "message" in value and "removable" in value:
         return clean(str(value["message"]))
     if isinstance(value, dict) and value.get("action") == "adopt" and not preview:
@@ -1808,33 +2006,39 @@ def show(value, *, preview=False):
 
 
 def cli():
+    # Abbreviations such as --pan would get past the check for --panel below.
     parser = argparse.ArgumentParser(
-        description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False
+        prog="omasync",
+        usage="omasync COMMAND [ARGUMENTS] [OPTIONS] (see omasync help)",
+        add_help=False,
+        allow_abbrev=False,
     )
     parser.add_argument("-h", "--help", action="store_true")
+    parser.add_argument("-V", "--version", action="store_true")
     for flag in (
         "json",
-        "panel",
         "yes",
         "staged",
         "groups",
         "dry-run",
-        "terminal",
         "allow-secrets",
         "allow-binary",
         "allow-public",
         "allow-unknown-visibility",
-        "primary",
         "permissions",
         "trust-plugins",
     ):
         parser.add_argument("--" + flag, action="store_true")
+    parser.add_argument("--search", default=None)
     parser.add_argument("--expect-review", default=None)
-    parser.add_argument("--max-bytes", type=int, default=2048)
-    parser.add_argument("--max-chars", type=int, default=200)
     parser.add_argument("--icon", default=None)
     parser.add_argument("--icon-name", default=None)
-    parser.add_argument("command", nargs="?", default="help")
+    # Only the panel and its terminal windows use these.
+    for flag in ("panel", "terminal", "primary"):
+        parser.add_argument("--" + flag, action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--max-bytes", type=int, default=2048, help=argparse.SUPPRESS)
+    parser.add_argument("--max-chars", type=int, default=200, help=argparse.SUPPRESS)
+    parser.add_argument("command", nargs="?")
     parser.add_argument("args", nargs="*")
     want_panel = "--panel" in sys.argv[1:]
     if want_panel:
@@ -1851,11 +2055,13 @@ def cli():
     else:
         o = parser.parse_intermixed_args()
     if o.help:
-        if o.panel:
-            print(encode_panel_envelope(HELP, "help"))
-        else:
-            parser.print_help()
-        return 0
+        if o.command != "help":
+            o.command, o.args = "help", [o.command] if o.command else []
+    elif o.version and o.command != "version":
+        # Version takes no arguments, so this refuses any other command.
+        o.command, o.args = "version", [o.command] if o.command else []
+    elif o.command is None:
+        o.command = "help"
     set_panel_events(o.panel)
     if o.panel:
         install_sigterm_handler()
@@ -1892,7 +2098,8 @@ def cli():
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
             )
             or o.command == "list"
-            or (o.command == "defaults" and not o.args)
+            or (o.command in ("defaults", "settings", "audit") and not o.args)
+            or (o.command == "profile" and o.args in ([], ["list"]))
             or (
                 o.command in ("themes", "plugins")
                 and (not o.args or o.args[0] in ("list", "all", "unmanaged"))
@@ -1941,7 +2148,11 @@ def cli():
                     value = value[:128000]
                 print(json.dumps(value, ensure_ascii=(o.command == "paste")))
             else:
-                note = _plan_note(value, o.args) if o.command == "plan" else ""
+                note = ""
+                if o.command == "plan":
+                    note = _plan_note(value, o.args)
+                elif o.command == "timer" and o.args == ["disable"] and not o.dry_run:
+                    note = _timer_note()
                 if value or not note:
                     print(show(value, preview=o.dry_run))
                 if note:

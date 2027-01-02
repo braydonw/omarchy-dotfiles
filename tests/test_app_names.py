@@ -702,7 +702,7 @@ assert "omasync apply" in mod._plan_note([{{"kind": "info", "advisory": True}}, 
     def test_completion_offers_timer_and_its_actions(self):
         for words, expected in (
             ("omasync tim", ["timer"]),
-            ("omasync timer ", ["status", "enable"]),
+            ("omasync timer ", ["status", "enable", "disable"]),
             ("omasync defaults save ", ["agent", "browser", "dictation", "editor", "terminal", "all"]),
         ):
             parts = words.split(" ")
