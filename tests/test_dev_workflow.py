@@ -81,6 +81,8 @@ class ReleaseCheckTests(unittest.TestCase):
             self.assertEqual(check(title, "0.16.0", "0.16.0", "", ""), [])
         self.assertEqual(len(check("Add things", "0.17.0", "0.16.0", "", "")), 1)
         self.assertTrue(check("Release v0.16.0: x", "0.16.0", "0.16.0", "", ""))
+        self.assertIn("1.2.3", check("Release v0.17.0-rc1: x", "0.17.0-rc1", "0.16.0", "", "")[0])
+        self.assertTrue(check("Add things", "", "0.16.0", "", ""))
 
     def test_released_notes_are_final(self):
         released = changelog()
@@ -88,10 +90,14 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(check(changelog(unreleased="\n### Added\n\n- New.\n"), released), [])
         self.assertTrue(check("# Changelog\n\n## [Unreleased]\n", released))
         redated = released.replace("2027-02-03", "2027-02-04", 1)
-        self.assertEqual(len(check(redated, released)), 2)
+        self.assertEqual(len(check(redated, released)), 1)
         added = released.replace("## [0.17.0]", "## [0.18.0] - 2027-03-04\n\n- New.\n\n## [0.17.0]")
         self.assertEqual(len(check(added, released)), 1)
         self.assertEqual(check(added, released, "0.18.0"), [])
+        copy = "## [0.16.0] - 2027-02-03\n\n- Other.\n\n"
+        doubled = released.replace("## [0.16.0]", copy + "## [0.16.0]", 1)
+        for text in (doubled, released + "\n## [0.18.0] - 2027-03-04\n\n- New.\n"):
+            self.assertEqual(len(check(text, released)), 1)
         moved = released.replace("- Thing.\n", "- Thing.\n- New.\n", 1)
         self.assertEqual(len(check(moved, released)), 1)
         self.assertIn("[0.17.0]", check(moved, released)[0])
@@ -133,10 +139,11 @@ class BuildInfoTests(unittest.TestCase):
 
     def test_missing_or_broken_files(self):
         self.assertEqual(build_info(self.root), {"version": "1.2.3", "branch": ""})
-        for text in ("{", "[]", "{}"):
+        for text in ("{", "[]", "{}", '{"version": null}'):
             (self.root / "manifest.json").write_text(text)
             self.assertEqual(build_info(self.root), {"version": "", "branch": ""})
-        for content in (b"gitdir: /missing", b"\xff"):
+        (self.root / "HEAD").write_text("ref: refs/heads/wrong\n")
+        for content in (b"", b"gitdir: /missing", b"\xff"):
             (self.root / ".git").write_bytes(content)
             self.assertEqual(build_info(self.root)["branch"], "")
 
@@ -308,8 +315,8 @@ class LiveScriptTests(unittest.TestCase):
 
     def start_toggle(self, checkout, **env):
         proc = subprocess.Popen(
-            # A background test run ignores Ctrl+C, and Bash cannot trap an ignored signal.
-            ["env", "--default-signal=INT", str(checkout / "scripts/live"), "toggle"],
+            # The test run may ignore these, and Bash cannot trap an ignored signal.
+            ["env", "--default-signal=HUP,INT,TERM", str(checkout / "scripts/live"), "toggle"],
             env=self.env | env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -334,7 +341,7 @@ class LiveScriptTests(unittest.TestCase):
         self.assertTrue(check())
 
     def assertReset(self):
-        self.wait_for(lambda: "Preview ended" in self.calls.read_text())
+        self.wait_for(lambda: "Omasync preview ended" in self.calls.read_text())
         self.assertLive(self.main)
 
     def test_toggle_holds_until_enter_or_a_closed_terminal(self):
@@ -360,7 +367,7 @@ class LiveScriptTests(unittest.TestCase):
         self.live(self.tree, "toggle")
         self.assertEqual(proc.wait(10), 0)
         self.assertLive(self.main)
-        self.assertEqual(self.calls.read_text().count("Preview ended"), 1)
+        self.assertEqual(self.calls.read_text().count("Omasync preview ended"), 1)
 
     def test_another_preview_takes_over_without_a_reset(self):
         other = self.other_tree()
@@ -368,7 +375,7 @@ class LiveScriptTests(unittest.TestCase):
         second = self.toggle(other)
         self.assertEqual(first.wait(10), 0)
         self.assertLive(other)
-        self.assertNotIn("Preview ended", self.calls.read_text())
+        self.assertNotIn("Omasync preview ended", self.calls.read_text())
         self.assertIsNone(second.poll())
         self.live(self.main, "toggle")
         self.assertEqual(second.wait(10), 0)
@@ -396,15 +403,53 @@ class LiveScriptTests(unittest.TestCase):
                 if successor == self.tree:
                     self.live(self.main, "reset")
                 second = self.toggle(successor)
-                before = self.calls.read_text().count("Preview ended")
+                before = self.calls.read_text().count("Omasync preview ended")
                 release()
                 time.sleep(1.5)
                 self.assertLive(successor)
                 self.assertIsNone(second.poll())
-                self.assertEqual(self.calls.read_text().count("Preview ended"), before)
+                self.assertEqual(self.calls.read_text().count("Omasync preview ended"), before)
                 self.enter(second)
                 self.wait_for(lambda: self.plugin.resolve() == self.main)
                 self.assertLive(self.main)
+
+    def test_a_late_second_toggle_leaves_the_next_preview_alone(self):
+        first = self.toggle(self.tree)
+        waiting, release = self.gate("plugin")
+        late = self.start_toggle(self.tree)
+        waiting()
+        second = self.toggle(self.other_tree())
+        release()
+        self.assertEqual(late.wait(10), 0)
+        self.assertIn("nothing changed", late.stdout.read())
+        self.assertEqual(first.wait(10), 0)
+        self.assertEqual(self.plugin.resolve().name, "tree-other")
+        self.assertIsNone(second.poll())
+        self.enter(second)
+        self.assertReset()
+
+    def test_stopping_a_second_toggle_still_ends_the_preview(self):
+        first = self.toggle(self.tree)
+        waiting, release = self.gate("restart")
+        second = self.start_toggle(self.tree)
+        waiting()
+        os.killpg(second.pid, signal.SIGTERM)
+        release()
+        self.assertEqual(first.wait(10), 0)
+        self.assertReset()
+
+    @unittest.skipIf(os.getuid() == 0, "root can write anywhere")
+    def test_an_unwritable_state_directory_changes_nothing(self):
+        first = self.toggle(self.tree)
+        other, state = self.other_tree(), self.home / ".local/state/omasync"
+        state.chmod(0o500)
+        self.addCleanup(state.chmod, 0o700)
+        self.assertIn("nothing changed", self.live(other, "toggle", code=1))
+        self.assertLive(self.tree)
+        self.assertIsNone(first.poll())
+        state.chmod(0o700)
+        self.enter(first)
+        self.assertReset()
 
     def test_ending_waits_for_omasync(self):
         proc = self.toggle(self.tree)
@@ -419,7 +464,7 @@ class LiveScriptTests(unittest.TestCase):
         proc = self.toggle(self.tree)
         (self.root / "fail-restart").write_text("")
         self.enter(proc)
-        self.wait_for(lambda: "Preview is still live" in self.calls.read_text())
+        self.wait_for(lambda: "Omasync preview is still live" in self.calls.read_text())
         (self.root / "fail-restart").unlink()
         self.live(self.main, "reset")
         self.assertLive(self.main)
@@ -466,8 +511,8 @@ class LiveScriptTests(unittest.TestCase):
         self.assertEqual(
             sent,
             [
-                "notification send Previewing branch feature/x",
-                "notification send Preview ended Running main",
+                "notification send Omasync preview started feature/x",
+                "notification send Omasync preview ended Running main",
             ],
         )
 

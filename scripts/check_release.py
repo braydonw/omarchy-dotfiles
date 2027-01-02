@@ -33,34 +33,33 @@ def check_title(title, version):
 
 
 def sections(text):
-    """Map each changelog heading to its text, without the links at the bottom."""
-    body = re.split(r"^\[Unreleased\]: ", text, maxsplit=1, flags=re.MULTILINE)[0]
-    found = {}
+    """List each changelog heading with its text, without the links at the bottom."""
+    body = re.sub(r"^\[[^\]]+\]: \S+$", "", text, flags=re.MULTILINE)
+    found = []
     for part in re.split(r"^## ", body, flags=re.MULTILINE)[1:]:
         heading, _, rest = part.partition("\n")
-        found[heading.strip()] = rest.strip()
+        found.append((heading.strip(), rest.strip()))
     return found
 
 
 def check_released(text, base_text, version=""):
     """Released sections are final. VERSION is the one a release pull request adds."""
-    now, released = sections(text), sections(base_text)
-    errors = [
-        f"The changelog section {heading} is already released and must not change. Put new entries under [Unreleased]."
-        for heading, body in released.items()
-        if heading != "[Unreleased]" and now.get(heading) != body
-    ]
-    for heading in now.keys() - released.keys() - {"[Unreleased]"}:
-        if not version or not heading.startswith(f"[{version}] - "):
-            errors.append(f"The changelog section {heading} does not belong in this pull request.")
-    return errors
+    now, released = (
+        [pair for pair in sections(source) if pair[0] != "[Unreleased]"] for source in (text, base_text)
+    )
+    if version and now and now[0][0].startswith(f"[{version}] - "):
+        now = now[1:]
+    if now == released:
+        return []
+    changed = sorted({heading for heading, _ in set(now) ^ set(released)}) or ["their order or number"]
+    return [f"Released changelog sections must match main. Changed: {', '.join(changed)}"]
 
 
 def check_changelog(text, version, previous):
     errors = []
-    found = sections(text)
-    headings = [*found, "", "", ""]
-    if headings[0] != "[Unreleased]" or found["[Unreleased]"]:
+    found = [*sections(text), ("", ""), ("", ""), ("", "")]
+    headings = [heading for heading, _ in found]
+    if found[0] != ("[Unreleased]", ""):
         errors.append("CHANGELOG.md needs an empty [Unreleased] section at the top.")
     try:
         name, _, day = headings[1].partition(" - ")
@@ -71,7 +70,7 @@ def check_changelog(text, version, previous):
         errors.append(
             f"The newest changelog section must be '[{version}] - YYYY-MM-DD'. Found: {headings[1]!r}"
         )
-    elif not re.search(r"^- \S", found[headings[1]], re.MULTILINE):
+    elif not re.search(r"^- \S", found[1][1], re.MULTILINE):
         errors.append(f"The changelog section for {version} is empty.")
     if not headings[2].startswith(f"[{previous}] - "):
         errors.append(
@@ -85,6 +84,8 @@ def check_changelog(text, version, previous):
 
 def check_change(title, version, base_version, changelog, base_changelog):
     """Return problems with a pull request into main, or with the commit it became."""
+    if not re.fullmatch(rf"{NUMBER}\.{NUMBER}\.{NUMBER}", version):
+        return [f"The version in manifest.json must look like 1.2.3. Found: {version!r}"]
     added = version if version != base_version else ""
     errors = check_released(changelog, base_changelog, added)
     if not added and not re.match(r"Release v\d", title):

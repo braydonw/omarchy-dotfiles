@@ -147,7 +147,11 @@ Panel {
             if (!best || (peer.summaryEpoch || 0) >= (best.summaryEpoch || 0)) best = peer
           }
         }
-        if (best) applySummary(best.summary, best.summaryEpoch || 0)
+        if (best) {
+          // The latest summary can be an error, which has no build.
+          if (best.build) build = best.build
+          applySummary(best.summary, best.summaryEpoch || 0)
+        }
       }
     }
   })

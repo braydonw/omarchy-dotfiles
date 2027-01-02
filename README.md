@@ -2,13 +2,17 @@
   <img src="docs/brand/omasync-wordmark.png" width="420" alt="Omasync">
 </p>
 
-[![Latest tag](https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&label=version&style=flat-square&color=607d45)](CHANGELOG.md)
-[![Omarchy 4.6](https://img.shields.io/badge/Omarchy-4.6-475569?style=flat-square)](https://omarchy.org/)
-[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/braydonw/omasync/actions/workflows/tests.yml)
-[![License](https://img.shields.io/github/license/braydonw/omasync?style=flat-square&color=64748b)](LICENSE)
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&amp;label=version&amp;style=flat-square&amp;labelColor=222222&amp;color=d7c483" alt="Latest tag"></a>
+  <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Omarchy-4.6-8f8d52?style=flat-square&amp;labelColor=222222" alt="Omarchy 4.6"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-78824b?style=flat-square&amp;labelColor=222222&amp;logo=python&amp;logoColor=white" alt="Python 3.11 or newer"></a>
+  <a href="https://github.com/braydonw/omasync/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&amp;label=tests&amp;style=flat-square&amp;labelColor=222222&amp;color=565e36" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/braydonw/omasync?style=flat-square&amp;labelColor=222222&amp;color=3c4125" alt="License"></a>
+</p>
 
-Review changes, save Git checkpoints, and manage apps, launchers, plugins, and themes from the Omarchy bar. Share settings across machines while keeping hardware choices local.
+<p align="center">
+  Review changes, save Git checkpoints, and manage apps, launchers, plugins, and themes from the Omarchy bar. Share settings across machines while keeping hardware choices local.
+</p>
 
 <p align="center">
   <img src="docs/screenshots/files.png" width="556" alt="Files showing eight changes on the desktop profile and one outgoing checkpoint">

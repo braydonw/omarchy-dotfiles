@@ -15,13 +15,15 @@ set -euo pipefail
 # Dotfiles work can export GIT_DIR, which would point Git at another repository.
 unset "${!GIT_@}"
 
-tmp=      # a link or file that is not in place yet
-session=  # the toggle that owns the next switch
-expected= # switch only if this toggle still owns the preview
+tmp= owner_tmp= # not in place yet
+session=        # the toggle that will own the next switch
+guard=false     # switch only if nothing changed since `expected` and `from` were read
+expected= from=
 lock_wait=0
 
 remove_tmp() {
   [[ -z $tmp ]] || rm -f "$tmp"
+  [[ -z $owner_tmp ]] || rm -f "$owner_tmp"
 }
 trap remove_tmp EXIT
 
@@ -85,12 +87,17 @@ owns() {
   [[ $(cat "$OWNER" 2>/dev/null) == "$1" ]]
 }
 
+# Written before the switch, so a full or read-only disk stops it in time.
+prepare_owner() {
+  [[ -n $session ]] || return 0
+  owner_tmp="$OWNER.$$"
+  printf '%s\n' "$session" >"$owner_tmp" || fail "cannot write $OWNER, so nothing changed"
+}
+
 # The old owner keeps waiting until this changes, so call it only after a switch.
 save_owner() {
   if [[ -n $session ]]; then
-    tmp="$OWNER.$$"
-    printf '%s\n' "$session" >"$tmp"
-    mv -T "$tmp" "$OWNER"
+    mv -T "$owner_tmp" "$OWNER"
   else
     rm -f "$OWNER"
   fi
@@ -106,23 +113,29 @@ switch_to() {
   [[ $(jq -r '.id' "$target/manifest.json" 2>/dev/null) == "$ID" ]] || fail "not an Omasync checkout: $target"
   omarchy plugin validate "$target" || fail "the plugin in $target is not valid, so nothing changed"
   take_lock
-  [[ -z $expected ]] || owns "$expected" || exit 0
+  if [[ $guard == true ]] && ! { owns "$expected" && { [[ -z $from ]] || is_live "$from"; }; }; then
+    echo "Another preview has started, so nothing changed."
+    exit 0
+  fi
   check_link "$CLI" bin/omasync "$target"
   check_link "$SKILL" skills/omasync "$target"
 
+  prepare_owner
   previous=$(readlink "$PLUGIN")
   point "$PLUGIN" "$target"
   follow_plugin "$CLI" bin/omasync
   follow_plugin "$SKILL" skills/omasync
 
-  if ! restart_shell; then
-    [[ $keep_on_failure == true ]] && save_owner && fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
+  if ! { restart_shell && save_owner; }; then
+    if [[ $keep_on_failure == true ]]; then
+      save_owner || true
+      fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
+    fi
     # The shell may have started the preview before reporting the failure.
     point "$PLUGIN" "$previous"
     restart_shell || fail "the plugin is back on $previous, but the shell did not restart. Run: omarchy restart shell"
-    fail "the shell did not restart cleanly, so the plugin is back on $previous"
+    fail "the switch did not finish, so the plugin is back on $previous"
   fi
-  save_owner
 }
 
 status() {
@@ -149,7 +162,7 @@ notify() {
 preview() {
   switch_to "$HERE" false
   status || true
-  notify "Previewing branch" "$(branch_of "$HERE")"
+  notify "Omasync preview started" "$(branch_of "$HERE")"
 }
 
 reset() {
@@ -157,15 +170,24 @@ reset() {
   main=$(main_checkout)
   switch_to "$main" true
   status || true
-  notify "Preview ended" "Running $(branch_of "$main")"
+  notify "Omasync preview ended" "Running $(branch_of "$main")"
+}
+
+# The switch ignores signals, so it never stops halfway.
+uninterrupted() {
+  (
+    trap '' HUP INT TERM
+    trap remove_tmp EXIT
+    "$@"
+  )
 }
 
 # End the preview that a toggle started, unless another one has replaced it.
 # It runs in the background, so it waits for Omasync and reports failures.
 end_preview() {
-  expected="$1" lock_wait=600
+  guard=true expected="$1" lock_wait=600
   owns "$expected" || exit 0
-  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Preview is still live" "Run scripts/live reset"' EXIT
+  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Omasync preview is still live" "Run scripts/live reset"' EXIT
   reset
 }
 
@@ -180,10 +202,14 @@ finish() {
 toggle() {
   local id code stopped=
   normal=$(main_checkout)
+  # Read first, so a preview that starts after this is never reset by mistake.
+  expected=$(cat "$OWNER" 2>/dev/null) || true
   if [[ $HERE == "$normal" ]] && is_live "$normal"; then
     fail "this is the normal checkout, so there is nothing to preview"
   elif [[ $HERE == "$normal" ]] || is_live "$HERE"; then
-    reset
+    guard=true
+    [[ $HERE == "$normal" ]] || from="$HERE"
+    uninterrupted reset
     return
   fi
 
@@ -191,13 +217,9 @@ toggle() {
   # Expanded now, because the trap also runs after this function returns.
   trap "finish $id" EXIT
   trap 'stopped=1' HUP INT TERM
-  # The switch ignores signals, so it never stops halfway. They count afterwards.
-  (
-    trap '' HUP INT TERM
-    trap remove_tmp EXIT
-    session="$id"
-    preview
-  )
+  # A signal during the switch counts when it finishes.
+  session="$id"
+  uninterrupted preview
   trap 'exit 0' HUP INT TERM
   [[ -z $stopped ]] || exit 0
 
@@ -217,8 +239,8 @@ usage="usage: scripts/live toggle|preview|reset|status"
 
 case "$1" in
 toggle) toggle ;;
-preview) preview ;;
-reset) reset ;;
+preview) uninterrupted preview ;;
+reset) uninterrupted reset ;;
 status) status ;;
 end) end_preview "${2:?}" ;; # used by toggle
 *) fail "$usage" ;;

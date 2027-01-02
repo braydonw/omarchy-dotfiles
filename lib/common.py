@@ -192,14 +192,18 @@ def build_info(root=ROOT):
     info = {"version": "", "branch": ""}
     try:
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-        info["version"] = str(manifest["version"])
+        if isinstance(manifest["version"], str):
+            info["version"] = manifest["version"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:
         git_dir = root / ".git"
         # In a linked worktree, .git is a file that names the real directory.
         if git_dir.is_file():
-            git_dir = root / git_dir.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+            prefix, _, target = git_dir.read_text(encoding="utf-8").strip().partition("gitdir: ")
+            if prefix or not target:
+                return info
+            git_dir = root / target
         head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return info
