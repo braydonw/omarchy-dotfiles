@@ -220,7 +220,7 @@ incoming changes that would overwrite local edits stop it.
   push            Push outgoing checkpoints
 
 Options
-{_DRY_RUN}
+  --dry-run                      Check origin, then preview without pulling or pushing
 {_YES}
 {_REVIEW}
 {_PUSH}""",
@@ -261,8 +261,8 @@ List what apply would change on this machine, for the active profile or another 
 It never changes anything or runs setup tasks.""",
     "apply": f"""Usage: omasync apply [PROFILE]
 
-Choose from the pending changes in omasync plan and make them. Use omasync profile use
-NAME to also switch this machine to a profile. Run it in a terminal.
+Choose from the pending changes in omasync plan and make them. With PROFILE, this also
+switches this machine to that profile, like omasync profile use. Run it in a terminal.
 
 Options
   --dry-run                      Show the plan

@@ -675,7 +675,10 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
             self.assertEqual(cli_mod.timer_status(), {"state": "unavailable"})
 
         # info never calls timer_status(); status checks timer only when checks or reminders are enabled.
-        self.write(".config/omasync/config.toml", 'version = 1\n[sync]\ncheck_interval = "off"\n')
+        self.write(
+            ".config/omasync/config.toml",
+            'version = 1\n[sync]\ncheck_interval = "off"\n[notifications]\ndefault_changes = false\n',
+        )
         self.write(".config/omasync/local.toml", "version = 1\n")
         timer_gate_out = self.py(
             textwrap.dedent(
@@ -722,10 +725,8 @@ assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
                 assert st_on["data"]["timer"] == {{"state": "inactive", "active_state": "inactive"}}, st_on
                 assert calls == ["called"], calls
 
-                # Reminders about changed default apps need the timer too.
-                (Path(cli_mod.cfg.SHARED)).write_text(
-                    'version = 1\\n[sync]\\ncheck_interval = "off"\\n[notifications]\\ndefault_changes = true\\n'
-                )
+                # Reminders about changed default apps need the timer too, and are on by default.
+                (Path(cli_mod.cfg.SHARED)).write_text('version = 1\\n[sync]\\ncheck_interval = "off"\\n')
                 buf4 = io.StringIO()
                 with contextlib.redirect_stdout(buf4):
                     assert cli_mod.cli() == 0

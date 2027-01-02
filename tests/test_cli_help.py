@@ -25,6 +25,7 @@ ACTIVE = (
     "Id=omasync.timer\nLoadState=loaded\nActiveState=active\nResult=success\n\n"
     "Id=omasync.service\nLoadState=loaded\nActiveState=inactive\nResult=success\n"
 )
+OFF = '[sync]\ncheck_interval = "off"\n[notifications]\ndefault_changes = false\n'
 # Like systemctl, this removes a linked unit when disabling it.
 SYSTEMCTL = """#!/bin/sh
 echo "$*" >> "$HOME/systemctl.log"
@@ -33,7 +34,8 @@ case "$2" in
 show) cat "$HOME/timer.show" ;;
 disable)
   if [ -e "$HOME/fail" ]; then cat "$HOME/fail" >&2; exit 1; fi
-  rm -f "$unit"
+  if [ -L "$unit" ]; then rm "$unit"; fi
+  if [ -e "$HOME/fail-late" ]; then echo "Connection lost" >&2; exit 1; fi
   sed -i 's/ActiveState=active/ActiveState=inactive/' "$HOME/timer.show" ;;
 enable) [ -L "$unit" ] || { echo "Unit omasync.timer does not exist" >&2; exit 1; } ;;
 esac
@@ -230,9 +232,11 @@ class CommandTests(unittest.TestCase):
     def test_timer_disable_leaves_a_unit_file_alone(self):
         unit = self.systemctl()
         unit.unlink()
+        unit.write_text("[Timer]\n")
         self.cli("timer", "disable")
         self.assertEqual(self.calls(), ["--user disable --now omasync.timer"])
         self.assertFalse(unit.is_symlink())
+        self.assertEqual(unit.read_text(), "[Timer]\n")
 
     def test_timer_disable_failures(self):
         unit = self.systemctl()
@@ -243,6 +247,13 @@ class CommandTests(unittest.TestCase):
             self.cli("timer", "disable", fail=True)["failure"], "Failed to disable omasync.timer."
         )
         self.assertTrue(unit.is_symlink())
+        self.calls()
+        fail.unlink()
+        self.write("fail-late", "")
+        target = os.readlink(unit)
+        self.assertEqual(self.cli("timer", "disable", fail=True)["failure"], "Connection lost")
+        self.assertEqual(os.readlink(unit), target)
+        self.assertEqual(self.calls(), ["--user disable --now omasync.timer", "--user daemon-reload"])
 
     def test_timer_disable_when_it_is_not_installed(self):
         self.systemctl("Id=omasync.timer\nLoadState=not-found\nActiveState=inactive\n")
@@ -312,7 +323,7 @@ class CommandTests(unittest.TestCase):
     def test_timer_disable_mentions_checks_that_still_need_it(self):
         self.systemctl()
         self.assertIn("still turned on", self.plain("timer", "disable"))
-        self.config.write_text('[sync]\ncheck_interval = "off"\n')
+        self.config.write_text(OFF)
         self.assertNotIn("still turned on", self.plain("timer", "disable"))
         self.config.write_text("[sync]\ncheck_interval = nonsense\n")
         self.assertIn("not running", self.plain("timer", "disable"))
@@ -320,11 +331,13 @@ class CommandTests(unittest.TestCase):
     def test_wants_timer(self):
         wants = panel_tests.load_cli_module().wants_timer
         off = {"sync": {"check_interval": "off"}}
+        quiet = {"default_changes": False}
         self.assertIs(wants({}), True)
-        self.assertIs(wants(off), False)
-        self.assertIs(wants({**off, "notifications": {"default_changes": True}}), True)
-        self.assertIs(wants({**off, "notifications": {"uncommitted_after": "1d"}}), True)
-        self.assertIs(wants({**off, "notifications": {"unpushed_after": "off"}}), False)
+        # The timer sends reminders about default apps unless they are turned off.
+        self.assertIs(wants(off), True)
+        self.assertIs(wants({**off, "notifications": quiet}), False)
+        self.assertIs(wants({**off, "notifications": {**quiet, "uncommitted_after": "1d"}}), True)
+        self.assertIs(wants({**off, "notifications": {**quiet, "unpushed_after": "off"}}), False)
 
     def test_doctor_reports_timer_problems_only_when_it_is_needed(self):
         self.write(".config/omasync/local.toml", "version = 1\n")
@@ -349,7 +362,7 @@ class CommandTests(unittest.TestCase):
         ):
             self.write("timer.show", show)
             self.assertIn(expected, timer_findings())
-        self.config.write_text('[sync]\ncheck_interval = "off"\n')
+        self.config.write_text(OFF)
         self.assertEqual(timer_findings(), "")
         self.config.write_text("version = 1\n")
         self.write("timer.show", "")  # No usable answer from systemd.
@@ -386,7 +399,14 @@ class CommandTests(unittest.TestCase):
 
     def test_reading_settings_takes_no_lock(self):
         mod = panel_tests.load_cli_module()
-        for args in (["settings"], ["info"], ["timer", "disable", "--dry-run"]):
+        for args in (
+            ["settings"],
+            ["info"],
+            ["profile"],
+            ["profile", "list"],
+            ["audit"],
+            ["timer", "disable", "--dry-run"],
+        ):
             with (
                 patch.object(mod, "main", return_value={}),
                 patch.object(mod, "lock", side_effect=AssertionError("locked")),
@@ -411,6 +431,12 @@ class CommandTests(unittest.TestCase):
             ("defaults", "bogus"),
             ("plugins", "bogus"),
             ("add",),
+            ("add", "../foo"),
+            ("apps", "create", "web", "Docs", "http://docs.example/"),
+            ("apps", "create", "web", "Docs", "https://docs.example/", "", "bogus"),
+            ("apps", "create", "tui", "Docs", "docs", "", "", "round"),
+            ("suggest",),
+            ("suggest", "--groups", ".config/foo"),
         ):
             self.assertTrue(self.cli("--dry-run", *args, fail=True)["failure"], args)
             self.assertTrue(self.cli(*args, fail=True)["failure"], args)
@@ -442,7 +468,6 @@ class CommandTests(unittest.TestCase):
 
     def test_dry_run_changes_nothing(self):
         for args in (
-            ("add", ".config/foo"),
             ("fetch",),
             ("audit", "save"),
             ("settings", "checks", "1h"),
@@ -454,8 +479,17 @@ class CommandTests(unittest.TestCase):
         ):
             preview = self.cli("--dry-run", *args)
             self.assertEqual((preview["preview"], preview["note"]), (list(args), UNCHANGED))
-        grouped = self.cli("--dry-run", "suggest", "--groups", ".config/foo")
-        self.assertEqual(grouped["preview"], ["suggest", "--groups", ".config/foo"])
+        grouped = self.cli("--dry-run", "suggest", "--groups", ".config/foo", ".config/bar")
+        self.assertEqual(grouped["preview"], ["suggest", "--groups", ".config/foo", ".config/bar"])
+        self.write(".config/foo", "two\n")
+        for action in ("add", "stage", "unstage"):
+            preview = self.cli("--dry-run", action, ".config/foo")
+            self.assertEqual((preview["action"], preview["files"]), (action, [".config/foo"]))
+            self.assertIn(f"Preview {action}", self.plain("--dry-run", action, ".config/foo"))
+        self.assertEqual(self.cli("status")["files"][0]["code"], " M")
+        self.cli("add", ".config/foo", "--expect-review", "wrong", fail=True)
+        token = self.cli("--dry-run", "add", ".config/foo")["review_token"]
+        self.cli("add", ".config/foo", "--expect-review", token)
         self.assertEqual(self.config.read_text(), "version = 1\n")
         self.assertFalse((self.home / ".config/omasync/omarchy-baseline.json").exists())
         self.assertFalse((self.home / ".local/share/applications").exists())
@@ -477,9 +511,36 @@ class CommandTests(unittest.TestCase):
             (("doctor", "extra"), "Use omasync doctor [--permissions]"),
             (("audit", "save", "extra"), "Use audit or audit save"),
             (("audit", "extra"), "Use audit or audit save"),
+            (("status", "extra"), "Use omasync status"),
+            (("setup", "extra"), "Use omasync setup"),
+            (("push", "extra"), "Use omasync push"),
+            (("apply", "shared", "extra"), "Use omasync apply [PROFILE]"),
+            (("plan", "shared", "extra"), "Use omasync plan [PROFILE]"),
+            (("compare",), "Use omasync compare HASH [FILE]"),
+            (("restore",), "Use omasync restore HASH [FILE ...]"),
+            (("history", "a", "b"), "Use omasync history [FILE]"),
+            (("version", "extra"), "Use omasync version"),
         ):
             for dry in ((), ("--dry-run",)):
                 self.assertEqual(self.cli(*dry, *args, fail=True)["failure"], expected, args)
+
+    def test_options_that_guard_a_change_are_never_ignored(self):
+        self.write(".config/foo", "two\n")
+        config = self.config.read_text()
+        for args in (
+            ("--staged", "checkpoint-files", "--", "Test", ".config/foo"),
+            ("--staged", "sync"),
+            ("--permissions", "status"),
+            ("--icon", "theme", "apps", "install", "quill"),
+            ("--icon-name", "docs", "plan"),
+            ("--expect-review", "wrong", "settings", "checks", "off"),
+            ("--expect-review", "wrong", "apply"),
+            ("--expect-review", "wrong", "apps", "install", "quill"),
+            ("--expect-review", "", "timer", "enable"),
+        ):
+            self.assertTrue(self.cli(*args, fail=True)["failure"], args)
+        self.assertEqual(self.config.read_text(), config)
+        self.assertEqual(len(self.cli("history")), 1)
 
 
 class CompletionTests(unittest.TestCase):
@@ -511,7 +572,7 @@ class CompletionTests(unittest.TestCase):
         return p.stdout.split()
 
     def test_choices_for_each_position(self):
-        remember = ["install", "remove", "ignore", "packages", "aur", "skip", "forget"]
+        remember = ["install", "remove", "ignore", "packages", "aur", "forget"]
         scopes = ["shared", "local", "desk", "travel"]
         extras = ["list", "all", "unmanaged", "adopt", "keep", "skip", "forget", "install", "remove"]
         for words, expected in (
@@ -535,6 +596,11 @@ class CompletionTests(unittest.TestCase):
             (("apps", "remember", "quill", ""), remember),
             (("apps", "remember", "quill", "install", ""), scopes),
             (("apps", "remember", "launcher", ":", "Docs", "f"), ["forget"]),
+            (
+                ("apps", "remember", "launcher", ":", "Docs", ""),
+                ["install", "remove", "ignore", "forget"],
+            ),
+            (("apps", "remember", "theme", ":", "harbor", ""), ["install", "skip", "forget"]),
             (("apps", "remember", "launcher", ":", "D"), []),
             (("apps", "remember", "plugin", ":", "https", ":", "//x/y", "skip", "l"), ["local"]),
             (("apps", "install", ""), []),

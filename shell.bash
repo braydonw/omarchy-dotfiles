@@ -96,7 +96,15 @@ _omasync_complete() {
             ;;
         apps:1) choices='defaults catalog user all unmanaged create remember install remove' ;;
         apps:2) [[ $sub == create ]] && choices='web tui' ;;
-        apps:3) [[ $sub == remember ]] && choices='install remove ignore packages aur skip forget' ;;
+        apps:3)
+            if [[ $sub == remember ]]; then
+                case "${words[2]}" in
+                    launcher:*) choices='install remove ignore forget' ;;
+                    plugin:*|theme:*) choices='install skip forget' ;;
+                    *) choices='install remove ignore packages aur forget' ;;
+                esac
+            fi
+            ;;
         apps:4) [[ $sub == remember ]] && choices="shared local $(_omasync_profiles)" ;;
         apps:6) [[ $sub == create ]] && choices="shared local $(_omasync_profiles)" ;;
         apps:7) [[ $sub == create && ${words[2]} == tui ]] && choices='tile float' ;;

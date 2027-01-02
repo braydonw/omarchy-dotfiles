@@ -23,7 +23,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `omasync edit FILE --dry-run` no longer opens the editor.
 - `--dry-run` rejects unknown commands and invalid arguments, and commands that only read show their usual output.
-- Missing or extra arguments show how to use the command instead of `list index out of range` or being ignored.
+- Missing or extra arguments show how to use the command instead of `list index out of range` or being ignored. Before, `omasync apply PROFILE EXTRA` still switched profiles.
+- `--staged`, `--expect-review`, `--permissions`, and `--icon` are refused by commands that would ignore them. Before, `omasync checkpoint-files --staged` committed unstaged changes.
+- `--dry-run` previews for `add`, `stage`, and `unstage` check the files and return a review token.
+- The timer warning in Files and `omasync status` also appears when only reminders about default apps need the timer. These are on unless `default_changes = false`.
+- `omasync profile` and `omasync audit` work while another operation is running.
 - Bash completion no longer suggests command names where a file name belongs.
 
 ## [0.19.0] - 2027-01-02

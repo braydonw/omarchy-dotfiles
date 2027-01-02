@@ -82,11 +82,24 @@ PREVIEWABLE_MUTATIONS = {
     "commit",
     "checkpoint-files",
     "checkpoint-push",
-    "discard",
-    "untrack",
-    "untrack-ignore",
-    "ignore",
-    "unignore",
+    *FILE_ACTIONS,
+}
+REVIEWED = {*PREVIEWABLE_MUTATIONS, "defaults"}  # Their previews return a review token.
+# The fewest and most arguments, and the usage to show for any other number.
+ARGUMENTS = {
+    **dict.fromkeys(("status", "models", "fetch", "pull", "push", "setup", "info", "tick"), (0, 0, "")),
+    **dict.fromkeys(("version", "validate", "paste"), (0, 0, "")),
+    **dict.fromkeys(("changed", "tracked", "untracked", "ignored"), (0, 1, "[FOLDER]")),
+    "doctor": (0, 0, "[--permissions]"),
+    "files": (0, 2, "[changed|tracked|ignored|untracked] [FOLDER]"),
+    "diff": (0, 1, "[FILE]"),
+    "history": (0, 1, "[FILE]"),
+    "compare": (1, 2, "HASH [FILE]"),
+    "show": (1, 2, "HASH [FILE]"),
+    "restore": (1, None, "HASH [FILE ...]"),
+    "edit": (1, 1, "FILE"),
+    "plan": (0, 1, "[PROFILE]"),
+    "apply": (0, 1, "[PROFILE]"),
 }
 TRUNCATE_PANEL_OPS = {
     "diff",
@@ -252,7 +265,7 @@ def wants_timer(conf):
     notif = conf.get("notifications", {})
     return bool(
         cfg.check_interval(conf) != "off"
-        or notif.get("default_changes")
+        or notif.get("default_changes", True)
         or any(cfg.seconds(notif.get(k, "off")) for k in ("uncommitted_after", "unpushed_after"))
     )
 
@@ -294,15 +307,20 @@ def disable_timer():
     unit = HOME / ".config/systemd/user/omasync.timer"
     with non_cancellable("timer"):
         target = os.readlink(unit) if unit.is_symlink() else None
+
+        def restore_link():
+            # Setup links the unit, and systemctl disable removes such links along with its own.
+            if target is not None and not os.path.lexists(unit):
+                unit.symlink_to(target)
+                _systemctl("daemon-reload", failure="Failed to reload systemd user units.")
+
         try:
             _systemctl("disable", "--now", "omasync.timer", failure="Failed to disable omasync.timer.")
-        finally:
-            # Setup links the unit, and systemctl disable removes such links along with its own.
-            removed = target is not None and not os.path.lexists(unit)
-            if removed:
-                unit.symlink_to(target)
-        if removed:
-            _systemctl("daemon-reload", failure="Failed to reload systemd user units.")
+        except BaseException:
+            with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+                restore_link()
+            raise
+        restore_link()
     return timer_status()
 
 
@@ -827,16 +845,37 @@ def checkup(repo, *, show_permissions=False):
     return {"findings": findings, "profile": profile(), "repo": str(repo.path)}
 
 
+def check_guards(o):
+    """Refuse options that limit or guard a change when the command would ignore them."""
+    op, action = o.command, o.args[0] if o.args else ""
+    target = f"{op} {action}" if op == "apps" and action else op
+    for name, allowed in (
+        ("staged", op in ("checkpoint", "commit")),
+        ("permissions", op == "doctor"),
+        ("icon", op == "apps" and action in ("remember", "create")),
+        ("icon_name", op == "apps" and action in ("remember", "create")),
+        ("expect_review", op in REVIEWED or (op == "apps" and action == "remember")),
+    ):
+        given = getattr(o, name, None) not in (None, False)
+        flag = "--" + name.replace("_", "-")
+        require(allowed or not given, clean(f"{flag} does not work with omasync {target}."))
+
+
 def main(o):
     op = o.command
     args = o.args
     arg = args[0] if args else ""
     if op == "help":
         return cli_help.help_text(arg)
-    if op == "version":
-        require(not args, "Use omasync version")
-        return build_info()
     require(cli_help.known(op), f"Unknown command: {op}. Use omasync help.")
+    fewest, most, usage = ARGUMENTS.get(op, (0, None, ""))
+    require(
+        fewest <= len(args) and (most is None or len(args) <= most),
+        f"Use omasync {op} {usage}".rstrip(),
+    )
+    check_guards(o)
+    if op == "version":
+        return build_info()
 
     groups = bool(getattr(o, "groups", False))
     if groups and op != "suggest":
@@ -953,11 +992,6 @@ def main(o):
             "note": UNCHANGED,
         }
 
-    if op in ("validate", "doctor"):
-        require(
-            not args,
-            "Use omasync validate" if op == "validate" else "Use omasync doctor [--permissions]",
-        )
     if op == "profile":
         require(
             len(args) == 2 if arg == "use" else len(args) <= 1 and arg in ("", "list"),
@@ -1318,7 +1352,6 @@ def main(o):
         effective = cfg.check_interval(cfg.config())
         return {"checks": effective, "sharedChecks": args[1]}
     if op == "edit":
-        require(len(args) == 1, "Use omasync edit FILE")
         target = layer(arg) if arg in cfg.profiles() + ["local"] else HOME / relative(arg)
         require(target.is_file(), "Choose an existing file.")
         if o.dry_run:
@@ -1358,6 +1391,14 @@ def main(o):
                         len(args) == 1 or (4 <= len(args) <= 7 and args[1] in launchers.FIELDS),
                         "Use omasync apps create [web|tui NAME TARGET [ICON [SCOPE [STYLE]]]]",
                     )
+                    if len(args) > 1:
+                        kind, title, target = args[1:4]
+                        scope, style = (args[5:] + ["", ""])[:2]
+                        require(not scope or scope in cfg.profiles() + ["local"], "Unknown scope")
+                        entry = {"name": title, launchers.FIELDS[kind]: target}
+                        launchers.validate(
+                            kind, {**entry, "style": style or "tile"} if kind == "tui" else entry
+                        )
                     return unchanged()
                 result = launchers.create(
                     args[1:],
@@ -1414,7 +1455,10 @@ def main(o):
             return apps.apply(
                 apps.find_app(apps.inventory(conf, provenance=prov), args[1]), arg, confirm
             )
-        require(arg in ("", "all", "user", "catalog", "defaults", "unmanaged"), "Unknown apps view")
+        require(
+            len(args) <= 1 and arg in ("", "all", "user", "catalog", "defaults", "unmanaged"),
+            "Unknown apps view",
+        )
         conf, prov = cfg.config_with_provenance()
         return apps.inventory(conf, arg or "all", provenance=prov)
     if op == "list":
@@ -1456,7 +1500,6 @@ def main(o):
     if op == "compare":
         return repo.diff(args[1] if len(args) > 1 else None, arg)
     if op == "show":
-        require(len(args) in (1, 2), "Expected a checkpoint hash and an optional file.")
         return repo.show(arg, args[1] if len(args) > 1 else None)
     if op == "diff":
         return repo.diff(arg)
@@ -1490,11 +1533,8 @@ def main(o):
             allow_binary=o.allow_binary,
         )
     if op in FILE_ACTIONS:
-        if o.dry_run and op in PREVIEWABLE_MUTATIONS:
-            return repo.preview_file_action(op, args)
         if o.dry_run:
-            require(args, "Select a file")
-            return unchanged()
+            return repo.preview_file_action(op, args)
         expected = o.expect_review
         if op == "discard":
             preview = repo.preview_file_action(op, args)
@@ -1585,6 +1625,12 @@ def main(o):
             allow_binary=o.allow_binary,
             allow_public=o.allow_public,
             allow_unknown_visibility=o.allow_unknown_visibility,
+        )
+    if op == "suggest":
+        fewest = 2 if groups else 1
+        require(
+            len(set(args)) >= fewest,
+            "Select at least two files to group." if groups else "Select a file",
         )
     if op in ("suggest", "fetch") and o.dry_run:
         return unchanged()
@@ -2040,7 +2086,8 @@ def cli():
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
             )
             or o.command == "list"
-            or (o.command in ("defaults", "settings") and not o.args)
+            or (o.command in ("defaults", "settings", "audit") and not o.args)
+            or (o.command == "profile" and o.args in ([], ["list"]))
             or (
                 o.command in ("themes", "plugins")
                 and (
