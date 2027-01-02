@@ -21,6 +21,7 @@ import test_omasync
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
 QMLTESTRUNNER = Path("/usr/lib/qt6/bin/qmltestrunner")
+headless_qt_env = test_omasync.headless_qt_env
 
 
 def load_cli_module():
@@ -1222,7 +1223,7 @@ finally:
                 str(qml_dir),
             ],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -1267,19 +1268,23 @@ finally:
             "    t: function(k) { return 'TR:' + k },\n"
             "    tn: function(k, n) { return 'TR:' + k + ':' + n + ':%1' }\n"
             "  })\n"
-            "  property var fakePanel: ({\n"
-            "    host: fakeHost,\n"
-            "    strings: fakeStrings,\n"
-            "    busy: false,\n"
-            "    helpOpen: false,\n"
-            "    actionFocus: -1,\n"
-            "    accent: '#4488ff',\n"
-            "    selectedFill: '#33445566',\n"
-            "    ink: '#ffffff',\n"
-            "    t: function(k) { return 'TR:' + k },\n"
-            "    forceActiveFocus: function() {},\n"
-            "    action: function(a) {}\n"
-            "  })\n"
+            "  QtObject {\n"
+            "    id: fakePanel\n"
+            "    property var host: fakeHost\n"
+            "    property var strings: fakeStrings\n"
+            "    property bool busy: false\n"
+            "    property bool composing: true\n"
+            "    property bool helpOpen: false\n"
+            "    property int actionFocus: -1\n"
+            "    property color accent: '#4488ff'\n"
+            "    property color selectedFill: '#33445566'\n"
+            "    property color ink: '#ffffff'\n"
+            "    function t(k) { return 'TR:' + k }\n"
+            "    function count(k, n) { return 'COUNT:' + k + ':' + n }\n"
+            "    function displayName(r) { return r ? String(r.name || '') : '' }\n"
+            "    function forceActiveFocus() {}\n"
+            "    function action(a) {}\n"
+            "  }\n"
             "  CheckpointView {\n"
             "    id: review\n"
             "    panel: fakePanel\n"
@@ -1456,14 +1461,20 @@ finally:
             "      compare(MockBus.signalsSent[0].sig, 15)\n"
             "      pLatePid.finish(1)\n"
             "    }\n"
-            "    function test_checkpoint_view_uses_panel_suggest_and_cancels_on_hide() {\n"
+            "    function test_checkpoint_view_uses_panel_suggest_survives_hide_and_cancels_on_leave_compose() {\n"
             "      MockBus.reset()\n"
+            "      fakePanel.composing = true\n"
+            "      review.visible = true\n"
             "      review.begin([{ name: '.config/a', code: ' M' }], [], [{ name: '.config/a', code: ' M' }])\n"
             "      review.generate()\n"
             "      compare(MockBus.procs.length, 1)\n"
             "      verify(MockBus.procs[0].command.indexOf('--panel') >= 0)\n"
             "      verify(MockBus.procs[0].command.indexOf('suggest') >= 0)\n"
+            "      // Hiding the view (closing the panel popup) keeps generation running.\n"
             "      review.visible = false\n"
+            "      compare(MockBus.signalsSent.length, 0)\n"
+            "      // Leaving checkpoint review cancels in-flight generation.\n"
+            "      fakePanel.composing = false\n"
             "      compare(MockBus.signalsSent.length, 1)\n"
             "      MockBus.procs[0].finish(1)\n"
             "      compare(review.error, '')\n"
@@ -1474,7 +1485,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_bounded.qml"), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -2039,7 +2050,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_dashboard.qml"), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -2077,19 +2088,32 @@ finally:
                 "  }\n"
                 "}\n"
             )
+            runtime_dir = tmp_dir / "runtime"
+            runtime_dir.mkdir(mode=0o700)
             proc = subprocess.Popen(
                 ["quickshell", "-n", "-p", str(qml)],
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                env=headless_qt_env(tmp_dir, runtime_dir=runtime_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                start_new_session=True,
             )
-            time.sleep(0.4)
-            tmp_file = tmp_dir / "status.json.tmp"
-            tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
-            os.replace(tmp_file, target)
-            out, _ = proc.communicate(timeout=8)
+            try:
+                time.sleep(0.4)
+                tmp_file = tmp_dir / "status.json.tmp"
+                tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
+                os.replace(tmp_file, target)
+                out, _ = proc.communicate(timeout=8)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if proc.stdout is not None and not proc.stdout.closed:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
             self.assertEqual(proc.returncode, 0, out)
             self.assertIn("QS_FILEVIEW_ATOMIC_OK", out)
 
@@ -2097,7 +2121,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / filename), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -3188,14 +3212,553 @@ Item {
             "other",
         ):
             self.assertIn("category." + category, en)
-        for tip in ("keep", "exclude", "skip"):
+        for tip in (
+            "keep",
+            "exclude",
+            "skip",
+            "groupChanges",
+            "exitGrouping",
+            "groupNeedTwo",
+            "skipGroup",
+            "notSent.binary",
+            "notSent.sensitive",
+            "notSent.partial",
+            "groupRow",
+            "groupRowSubject",
+            "groupRowUngrouped",
+        ):
             self.assertIn("tip." + tip, en)
+        for key in (
+            "groupChanges",
+            "exitGrouping",
+            "cancelGeneration",
+            "grouping",
+            "groupStep",
+            "groupStepUngrouped",
+            "groupRowUngrouped",
+            "skipGroup",
+            "groupNeedTwo",
+            "groupNotSent",
+            "notSentBadge",
+            "notSent.binary",
+            "notSent.sensitive",
+            "notSent.partial",
+            "groupStaleEdit",
+            "groupPreviewStale",
+            "reviewExitGrouping",
+            "help.groupChanges",
+            "help.skipGroup",
+            "key.group",
+            "shortcut.group",
+        ):
+            self.assertIn(key, en)
         self.assertIn("filterHintExtras", en)
         self.assertIn("key.filtersExtras", en)
         dashboard_qml = (ROOT / "Dashboard.qml").read_text()
         self.assertIn('page.t("tip.scopePath").arg(page.scopeFile(modelData))', dashboard_qml)
         settings_qml = (ROOT / "views/SettingsView.qml").read_text()
         self.assertIn("row.panel.scopePath(row.entry.name)", settings_qml)
+
+    @unittest.skipUnless(QMLTESTRUNNER.is_file(), "qmltestrunner is needed for QML tests")
+    def test_checkpoint_grouping_stepping_skip_stale_and_modal_recovery(self):
+        qml_dir = self.base / "qml_group_test"
+        qml_dir.mkdir()
+        _write_qml_stubs(qml_dir)
+        (qml_dir / "tst_group.qml").write_text(
+            "import QtQuick\n"
+            "import QtTest\n"
+            "import Quickshell.Io\n"
+            "import '.'\n"
+            "Item {\n"
+            "  width: 526; height: 484\n"
+            "  QtObject {\n"
+            "    id: fakeHost\n"
+            "    property string executable: '/fake/omasync'\n"
+            "    property var summary: ({\n"
+            "      ready: true,\n"
+            "      configured: true,\n"
+            "      branch: 'main',\n"
+            "      upstream: 'origin/main',\n"
+            "      ahead: 0,\n"
+            "      behind: 0,\n"
+            "      profile: 'desktop',\n"
+            "      files: [\n"
+            "        { name: '.config/hypr/bindings.lua', code: ' M' },\n"
+            "        { name: '.config/nvim/init.lua', code: ' M' },\n"
+            "        { name: '.config/waybar/style.css', code: ' M' },\n"
+            "        { name: '.config/app/icon.bin', code: 'A ' }\n"
+            "      ]\n"
+            "    })\n"
+            "    property var build: ({ version: '0.19.0', branch: 'feat/grouped-checkpoints' })\n"
+            "    property bool fetching: false\n"
+            "    property var glyphs: ({ clean: 'C', dirty: 'D' })\n"
+            "    signal summaryAboutToChange()\n"
+            "    function refresh() {}\n"
+            "    function close() {}\n"
+            "  }\n"
+            "  property var fakeStrings: ({\n"
+            "    t: function(k) {\n"
+            "      if (k === 'groupStep') return 'Group %1 of %2'\n"
+            "      if (k === 'groupStepUngrouped') return 'Group %1 of %2 · Ungrouped'\n"
+            "      if (k === 'groupRowUngrouped') return '%1 · Ungrouped'\n"
+            "      if (k === 'notSentBadge') return 'Not sent · %1'\n"
+            "      if (k === 'notSent.binary') return 'binary'\n"
+            "      if (k === 'notSent.sensitive') return 'sensitive'\n"
+            "      if (k === 'notSent.partial') return 'partial'\n"
+            "      if (k === 'ownerOnly') return '0600'\n"
+            "      if (k === 'tip.groupRowSubject') return 'Group %1: %2'\n"
+            "      if (k === 'tip.groupRow') return 'Group %1'\n"
+            "      if (k === 'tip.groupRowUngrouped') return 'Group %1 (ungrouped)'\n"
+            "      if (k === 'ofSelected') return '%1 of %2 selected'\n"
+            "      return 'TR:' + k\n"
+            "    },\n"
+            "    tn: function(k, n) { return 'TN:' + k + ':' + n + ':%1' }\n"
+            "  })\n"
+            "  Dashboard {\n"
+            "    id: dash\n"
+            "    anchors.fill: parent\n"
+            "    host: fakeHost\n"
+            "    strings: fakeStrings\n"
+            "  }\n"
+            "  function findByProp(root, fn) {\n"
+            "    if (!root) return null\n"
+            "    if (fn(root)) return root\n"
+            "    const kids = root.children || []\n"
+            "    for (let i = 0; i < kids.length; i++) {\n"
+            "      const hit = findByProp(kids[i], fn)\n"
+            "      if (hit) return hit\n"
+            "    }\n"
+            "    return null\n"
+            "  }\n"
+            "  TestCase {\n"
+            "    name: 'GroupedCheckpointTests'\n"
+            "    when: windowShown\n"
+            "    function test_group_step_skip_stale_and_warning_modal() {\n"
+            "      MockBus.reset()\n"
+            "      dash.action('commit')\n"
+            "      compare(dash.composing, true)\n"
+            "      const review = findByProp(dash, function(o) { return typeof o.group === 'function' && typeof o.skipGroup === 'function' })\n"
+            "      verify(!!review, 'CheckpointView not found')\n"
+            "      // Only 1 staged file is auto-selected initially, so canGroup is false until >= 2 files are selected.\n"
+            "      compare(review.picked.length, 1)\n"
+            "      compare(review.canGroup, false)\n"
+            "      review.toggleAll()\n"
+            "      compare(review.picked.length, 4)\n"
+            "      compare(review.canGroup, true)\n"
+            "      compare(dash.actions, ['cancel', 'confirm', 'publish'])\n"
+            "\n"
+            "      // Trigger grouping.\n"
+            "      review.group()\n"
+            "      compare(MockBus.procs.length, 1)\n"
+            "      const gp = MockBus.procs[0]\n"
+            "      verify(gp.command.indexOf('suggest') >= 0)\n"
+            "      verify(gp.command.indexOf('--groups') >= 0)\n"
+            "      const plan = {\n"
+            "        groups: [\n"
+            "          { subject: 'Update waybar margin', files: ['.config/waybar/style.css'] },\n"
+            "          { subject: 'Update Hyprland bindings', files: ['.config/hypr/bindings.lua'] },\n"
+            "          { subject: 'Update Neovim config', files: ['.config/nvim/init.lua'] }\n"
+            "        ],\n"
+            "        not_sent: [{ path: '.config/app/icon.bin', reason: 'binary' }],\n"
+            "        digests: {\n"
+            "          '.config/waybar/style.css': '100644:aaa',\n"
+            "          '.config/hypr/bindings.lua': '100644:bbb',\n"
+            "          '.config/nvim/init.lua': '100644:ccc'\n"
+            "        },\n"
+            "        model: 'opencode/deepseek-v4.1-flash-free'\n"
+            "      }\n"
+            "      gp.emitStdout(JSON.stringify({ v: 1, ok: true, data: plan, truncated: false }))\n"
+            "      gp.finish(0)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepNumber, 1)\n"
+            "      compare(review.groupStepTotal, 3)\n"
+            "      compare(review.picked, ['.config/waybar/style.css'])\n"
+            "      compare(review.subject, 'Update waybar margin')\n"
+            "      compare(review.displayChanges[0].name, '.config/waybar/style.css')\n"
+            "      // Excluded (not_sent) files sort directly below the current group, followed by upcoming groups in order.\n"
+            "      compare(review.displayChanges[1].name, '.config/app/icon.bin')\n"
+            "      compare(review.displayChanges[2].name, '.config/hypr/bindings.lua')\n"
+            "      compare(review.displayChanges[3].name, '.config/nvim/init.lua')\n"
+            "      // Per-row circled group badges and inline not_sent badges.\n"
+            "      compare(review.rowBadge(review.displayChanges[0]), '\\u2460')\n"
+            "      compare(review.rowBadge(review.displayChanges[1]), 'Not sent · binary')\n"
+            "      compare(review.rowBadge(review.displayChanges[2]), '\\u2461')\n"
+            "      compare(review.rowBadge(review.displayChanges[3]), '\\u2462')\n"
+            "      compare(review.rowBadgeTip(review.displayChanges[2]), 'Group 2: Update Hyprland bindings')\n"
+            "      verify(review.notice.indexOf('groupNotSent') >= 0)\n"
+            "      compare(dash.actions, ['cancel', 'skipGroup', 'confirm'])\n"
+            "      compare(dash.actionLabel('cancel'), 'TR:exitGrouping')\n"
+            "      // M2: Regrouping mid-plan is disabled while groupingActive (header button exits grouping instead).\n"
+            "      compare(review.canGroup, false)\n"
+            "\n"
+            "      // H2: Pressing Enter in the message field lands on confirm, NOT skipGroup.\n"
+            "      const msgField = findByProp(review, function(o) { return typeof o.hint === 'string' && typeof o.pasteError === 'string' })\n"
+            "      verify(!!msgField, 'Message field not found')\n"
+            "      msgField.forceActiveFocus()\n"
+            "      keyClick(Qt.Key_Return)\n"
+            "      compare(dash.focusedAction, 'confirm')\n"
+            "\n"
+            "      // L3: Ctrl+Shift+Enter before the last group does NOT commit locally or push.\n"
+            "      const procsBeforeCtrlShift = MockBus.procs.length\n"
+            "      keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier)\n"
+            "      compare(MockBus.procs.length, procsBeforeCtrlShift)\n"
+            "\n"
+            "      // Skip group 1 -> moves to group 2 without committing.\n"
+            "      dash.action('skipGroup')\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "      compare(review.picked, ['.config/hypr/bindings.lua'])\n"
+            "      compare(review.subject, 'Update Hyprland bindings')\n"
+            "      compare(dash.actions, ['cancel', 'skipGroup', 'confirm'])\n"
+            "\n"
+            "      // Stale edit on group 2 pauses autoConfirm and warns once.\n"
+            "      dash.action('confirm')\n"
+            "      const prevStale = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      prevStale.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          action: 'checkpoint-files', branch: 'main',\n"
+            "          files: ['.config/hypr/bindings.lua'],\n"
+            "          file_oids: { '.config/hypr/bindings.lua': '100644:bbb-changed' },\n"
+            "          review_token: 'tok1', warnings: [], notes: []\n"
+            "        }\n"
+            "      }))\n"
+            "      prevStale.finish(0)\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.notice, 'TR:groupStaleEdit')\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "\n"
+            "      // Second confirm hits a warning modal -> Cancel restores review queue intact.\n"
+            "      dash.action('confirm')\n"
+            "      const prevWarn = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      prevWarn.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          action: 'checkpoint-files', branch: 'main',\n"
+            "          files: ['.config/hypr/bindings.lua'],\n"
+            "          file_oids: { '.config/hypr/bindings.lua': '100644:bbb-changed' },\n"
+            "          review_token: 'tok2', warnings: ['Owner-only file warning'], notes: []\n"
+            "        }\n"
+            "      }))\n"
+            "      prevWarn.finish(0)\n"
+            "      compare(dash.composing, false)\n"
+            "      verify(!!dash.pending)\n"
+            "      dash.back()\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "      compare(review.picked, ['.config/hypr/bindings.lua'])\n"
+            "\n"
+            "      // Clean confirm auto-commits group 2 and advances to group 3 (final group shows publish).\n"
+            "      const countBefore = MockBus.procs.length\n"
+            "      dash.action('confirm')\n"
+            "      const prevOk = MockBus.procs[countBefore]\n"
+            "      prevOk.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          action: 'checkpoint-files', branch: 'main',\n"
+            "          files: ['.config/hypr/bindings.lua'],\n"
+            "          file_oids: { '.config/hypr/bindings.lua': '100644:bbb-changed' },\n"
+            "          review_token: 'tok3', warnings: [], notes: []\n"
+            "        }\n"
+            "      }))\n"
+            "      prevOk.finish(0)\n"
+            "      tryVerify(function() { return MockBus.procs.length === countBefore + 2 }, 500)\n"
+            "      const commitProc = MockBus.procs[countBefore + 1]\n"
+            "      verify(commitProc.command.indexOf('checkpoint-files') >= 0)\n"
+            "      commitProc.emitStdout(JSON.stringify({ v: 1, ok: true, truncated: false, data: { id: 'abc1234', name: 'Update Hyprland bindings' } }))\n"
+            "      commitProc.finish(0)\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepNumber, 3)\n"
+            "      compare(review.picked, ['.config/nvim/init.lua'])\n"
+            "      compare(review.subject, 'Update Neovim config')\n"
+            "      compare(dash.actions, ['cancel', 'confirm', 'publish'])\n"
+            "\n"
+            "      // First Escape exits grouping (staying in Create checkpoint and restoring remaining pre-grouping selection).\n"
+            "      dash.back()\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, false)\n"
+            "      compare(review.subject, '')\n"
+            "      compare(review.picked, ['.config/nvim/init.lua', '.config/waybar/style.css', '.config/app/icon.bin'])\n"
+            "      // Second Escape exits Create checkpoint back to Changed.\n"
+            "      dash.back()\n"
+            "      compare(dash.composing, false)\n"
+            "    }\n"
+            "    function test_shift_g_with_one_staged_file_shows_notice_and_cancel_restores_review() {\n"
+            "      MockBus.reset()\n"
+            "      dash.forceActiveFocus()\n"
+            "      // M3: Shift+G from Changed tab with only 1 staged file auto-selected shows groupNeedTwo notice.\n"
+            "      keyClick(Qt.Key_G, Qt.ShiftModifier)\n"
+            "      compare(dash.composing, true)\n"
+            "      const review = findByProp(dash, function(o) { return typeof o.group === 'function' })\n"
+            "      verify(!!review)\n"
+            "      compare(review.picked.length, 1)\n"
+            "      compare(MockBus.procs.length, 0)\n"
+            "      compare(review.notice, 'TR:groupNeedTwo')\n"
+            "\n"
+            "      // M5: Cancelling an in-flight commit launched from warning confirmation restores composing=true.\n"
+            "      dash.action('confirm')\n"
+            "      const prevWarn = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      prevWarn.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          action: 'checkpoint-files', branch: 'main',\n"
+            "          files: ['.config/app/icon.bin'],\n"
+            "          file_oids: { '.config/app/icon.bin': '100644:ddd' },\n"
+            "          review_token: 'tok-cancel', warnings: ['Owner-only warning'], notes: []\n"
+            "        }\n"
+            "      }))\n"
+            "      prevWarn.finish(0)\n"
+            "      compare(dash.composing, false)\n"
+            "      dash.confirmLocked = false\n"
+            "      dash.action('confirm')\n"
+            "      const commitProc = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      commitProc.emitStdout(JSON.stringify({ v: 1, ok: false, cancelled: true, what: 'Canceled.', todo: '', details: '', failure: 'Canceled.' }))\n"
+            "      commitProc.finish(1)\n"
+            "      compare(dash.composing, true)\n"
+            "      dash.back()\n"
+            "      compare(dash.composing, false)\n"
+            "    }\n"
+            "    function test_grouping_failure_keeps_checklist_and_shows_error() {\n"
+            "      MockBus.reset()\n"
+            "      dash.action('commit')\n"
+            "      const review = findByProp(dash, function(o) { return typeof o.group === 'function' })\n"
+            "      verify(!!review)\n"
+            "      review.toggleAll()\n"
+            "      review.group()\n"
+            "      const gp = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      gp.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: false,\n"
+            "        what: 'Grouping timed out with Nemotron 3.5 Lightning Free. Try DeepSeek V4.1 Flash in Settings, or pick files manually.',\n"
+            "        todo: '', details: '',\n"
+            "        failure: 'Grouping timed out with Nemotron 3.5 Lightning Free. Try DeepSeek V4.1 Flash in Settings, or pick files manually.'\n"
+            "      }))\n"
+            "      gp.finish(1)\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, false)\n"
+            "      compare(review.picked.length, 4)\n"
+            "      verify(review.error.indexOf('DeepSeek V4.1 Flash') >= 0)\n"
+            "      // Closing and reopening within the 5-minute idle window preserves the error.\n"
+            "      dash.visible = false\n"
+            "      dash.visible = true\n"
+            "      dash.reopenPanel()\n"
+            "      compare(dash.composing, true)\n"
+            "      verify(review.error.indexOf('DeepSeek V4.1 Flash') >= 0)\n"
+            "      dash.back()\n"
+            "      compare(dash.composing, false)\n"
+            "    }\n"
+            "    function test_background_generation_survives_panel_close() {\n"
+            "      MockBus.reset()\n"
+            "      dash.action('commit')\n"
+            "      const review = findByProp(dash, function(o) { return typeof o.group === 'function' })\n"
+            "      verify(!!review)\n"
+            "      review.toggleAll()\n"
+            "      review.group()\n"
+            "      compare(review.generating, true)\n"
+            "      const gp = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      // Closing the panel hides Dashboard but must NOT cancel generation.\n"
+            "      dash.visible = false\n"
+            "      compare(gp.running, true)\n"
+            "      compare(review.generating, true)\n"
+            "      // Generation completes while panel is closed.\n"
+            "      gp.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          groups: [\n"
+            "            { subject: 'Update Hyprland bindings', files: ['.config/hypr/bindings.lua'] },\n"
+            "            { subject: 'Update Neovim config', files: ['.config/nvim/init.lua'] }\n"
+            "          ],\n"
+            "          not_sent: [],\n"
+            "          digests: { '.config/hypr/bindings.lua': '100644:aaa', '.config/nvim/init.lua': '100644:bbb' },\n"
+            "          model: 'opencode/deepseek-v4.1-flash-free'\n"
+            "        }\n"
+            "      }))\n"
+            "      gp.finish(0)\n"
+            "      compare(review.generating, false)\n"
+            "      // Reopening the panel shows the completed group plan immediately.\n"
+            "      dash.visible = true\n"
+            "      dash.reopenPanel()\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.subject, 'Update Hyprland bindings')\n"
+            "      // Starting message generation and pressing Escape cancels generation without leaving Create checkpoint.\n"
+            "      review.generate()\n"
+            "      compare(review.generating, true)\n"
+            "      compare(dash.actionLabel('cancel'), 'TR:cancelGeneration')\n"
+            "      dash.back()\n"
+            "      compare(review.generating, false)\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      // Resetting the panel after 5 minutes clears composing and cancels any in-flight generation.\n"
+            "      review.generate()\n"
+            "      compare(review.generating, true)\n"
+            "      dash.resetPanel()\n"
+            "      compare(dash.composing, false)\n"
+            "      compare(review.generating, false)\n"
+            "    }\n"
+            "    function test_status_error_double_advance_reopen_modal_stale_preview_and_skipped_groups() {\n"
+            "      MockBus.reset()\n"
+            "      const baseFiles = [\n"
+            "        { name: '.config/hypr/bindings.lua', code: ' M' },\n"
+            "        { name: '.config/nvim/init.lua', code: ' M' },\n"
+            "        { name: '.config/waybar/style.css', code: ' M' },\n"
+            "        { name: '.config/app/icon.bin', code: 'A ' }\n"
+            "      ]\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, profile: 'desktop', files: baseFiles }\n"
+            "      dash.action('commit')\n"
+            "      const review = findByProp(dash, function(o) { return typeof o.group === 'function' })\n"
+            "      verify(!!review)\n"
+            "      // L3: groupNeedTwo clears once >= 2 files are selected.\n"
+            "      review.notice = 'TR:groupNeedTwo'\n"
+            "      review.toggleAll()\n"
+            "      compare(review.notice, '')\n"
+            "      review.group()\n"
+            "      const gp = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      gp.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          groups: [\n"
+            "            { subject: 'Update waybar margin', files: ['.config/waybar/style.css'] },\n"
+            "            { subject: 'Update Hyprland bindings', files: ['.config/hypr/bindings.lua'] },\n"
+            "            { subject: 'Update Neovim config', files: ['.config/nvim/init.lua'] }\n"
+            "          ],\n"
+            "          not_sent: [{ path: '.config/app/icon.bin', reason: 'binary' }],\n"
+            "          digests: { '.config/waybar/style.css': '100644:aaa', '.config/hypr/bindings.lua': '100644:bbb', '.config/nvim/init.lua': '100644:ccc' },\n"
+            "          model: 'opencode/deepseek-v4.1-flash-free'\n"
+            "        }\n"
+            "      }))\n"
+            "      gp.finish(0)\n"
+            "      compare(review.groupStepNumber, 1)\n"
+            "      compare(review.groupStepTotal, 3)\n"
+            "\n"
+            "      // H2/M5: Transient statusError summary with files:[] MUST NOT wipe selection or plan.\n"
+            "      fakeHost.summary = { files: [], error: 'Transient error', statusError: true }\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepTotal, 3)\n"
+            "      compare(review.picked, ['.config/waybar/style.css'])\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, profile: 'desktop', files: baseFiles }\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.picked, ['.config/waybar/style.css'])\n"
+            "\n"
+            "      // M6 / Opus L1: Editing message while preview is in flight invalidates stale preview with a notice.\n"
+            "      const beforeEditPreview = MockBus.procs.length\n"
+            "      dash.action('confirm')\n"
+            "      const pInFlight = MockBus.procs[beforeEditPreview]\n"
+            "      review.edits += 1\n"
+            "      pInFlight.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: { action: 'checkpoint-files', branch: 'main', files: ['.config/waybar/style.css'], file_oids: { '.config/waybar/style.css': '100644:aaa-changed' }, review_token: 'tok-stale', warnings: [], notes: [] }\n"
+            "      }))\n"
+            "      pInFlight.finish(0)\n"
+            "      wait(30)\n"
+            "      compare(MockBus.procs.length, beforeEditPreview + 1)\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(review.notice, 'TR:groupPreviewStale')\n"
+            "\n"
+            "      // Astra #3: Late G response after group 1 vanishes must NOT overwrite group 2's subject or erase group 2's digest.\n"
+            "      review.generate()\n"
+            "      const pLateG = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      const afterG1Vanish = baseFiles.filter(f => f.name !== '.config/waybar/style.css')\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, profile: 'desktop', files: afterG1Vanish }\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "      compare(review.subject, 'Update Hyprland bindings')\n"
+            "      pLateG.emitStdout(JSON.stringify({ v: 1, ok: true, truncated: false, data: 'Stale waybar subject' }))\n"
+            "      pLateG.finish(0)\n"
+            "      compare(review.subject, 'Update Hyprland bindings')\n"
+            "      compare(review.hasStaleDigests({ '.config/hypr/bindings.lua': '100644:bbb-changed' }), true)\n"
+            "      // Restore full 3-group plan for remaining assertions.\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, profile: 'desktop', files: baseFiles }\n"
+            "      dash.action('commit')\n"
+            "      review.toggleAll()\n"
+            "      review.group()\n"
+            "      const gp2 = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      gp2.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: {\n"
+            "          groups: [\n"
+            "            { subject: 'Update waybar margin', files: ['.config/waybar/style.css'] },\n"
+            "            { subject: 'Update Hyprland bindings', files: ['.config/hypr/bindings.lua'] },\n"
+            "            { subject: 'Update Neovim config', files: ['.config/nvim/init.lua'] }\n"
+            "          ],\n"
+            "          not_sent: [{ path: '.config/app/icon.bin', reason: 'binary' }],\n"
+            "          digests: { '.config/waybar/style.css': '100644:aaa', '.config/hypr/bindings.lua': '100644:bbb', '.config/nvim/init.lua': '100644:ccc' },\n"
+            "          model: 'opencode/deepseek-v4.1-flash-free'\n"
+            "        }\n"
+            "      }))\n"
+            "      gp2.finish(0)\n"
+            "\n"
+            "      // M1/M4: Status refresh removing group 1 BEFORE commit process exits must NOT double-advance past group 2.\n"
+            "      const beforeCommit = MockBus.procs.length\n"
+            "      dash.action('confirm')\n"
+            "      const pPrev1 = MockBus.procs[beforeCommit]\n"
+            "      pPrev1.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: { action: 'checkpoint-files', branch: 'main', files: ['.config/waybar/style.css'], file_oids: { '.config/waybar/style.css': '100644:aaa' }, review_token: 'tok-g1', warnings: [], notes: [] }\n"
+            "      }))\n"
+            "      pPrev1.finish(0)\n"
+            "      tryVerify(function() { return MockBus.procs.length === beforeCommit + 2 }, 500)\n"
+            "      const pMut1 = MockBus.procs[beforeCommit + 1]\n"
+            "      // Early status arrives while mutationWorker is still running.\n"
+            "      const afterG1Files = baseFiles.filter(f => f.name !== '.config/waybar/style.css')\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 1, behind: 0, profile: 'desktop', files: afterG1Files }\n"
+            "      pMut1.emitStdout(JSON.stringify({ v: 1, ok: true, truncated: false, data: { id: '1111111', name: 'Update waybar margin' } }))\n"
+            "      pMut1.finish(0)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "      compare(review.picked, ['.config/hypr/bindings.lua'])\n"
+            "\n"
+            "      // L2 + Astra R3 M2: Pressing G inside group 2 clears group 2's digest without clearing future group 3's digest even if temporarily ticked.\n"
+            "      review.toggle({ name: '.config/nvim/init.lua' })\n"
+            "      review.generate()\n"
+            "      const pGen = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      pGen.emitStdout(JSON.stringify({ v: 1, ok: true, truncated: false, data: 'Fresh Hyprland subject' }))\n"
+            "      pGen.finish(0)\n"
+            "      review.toggle({ name: '.config/nvim/init.lua' })\n"
+            "      compare(review.hasStaleDigests({ '.config/hypr/bindings.lua': '100644:bbb-new' }), false)\n"
+            "      compare(review.hasStaleDigests({ '.config/nvim/init.lua': '100644:ccc-changed' }, ['.config/nvim/init.lua'], true, 'Update Neovim config'), true)\n"
+            "\n"
+            "      // M3/L2: Reopening panel while warning modal (returnToReview) is shown restores composing + group plan.\n"
+            "      dash.action('confirm')\n"
+            "      const pWarn = MockBus.procs[MockBus.procs.length - 1]\n"
+            "      pWarn.emitStdout(JSON.stringify({\n"
+            "        v: 1, ok: true, truncated: false,\n"
+            "        data: { action: 'checkpoint-files', branch: 'main', files: ['.config/hypr/bindings.lua'], file_oids: { '.config/hypr/bindings.lua': '100644:bbb-new' }, review_token: 'tok-w', warnings: ['Owner-only warning'], notes: [] }\n"
+            "      }))\n"
+            "      pWarn.finish(0)\n"
+            "      compare(dash.composing, false)\n"
+            "      verify(!!dash.pending)\n"
+            "      dash.reopenPanel()\n"
+            "      compare(dash.composing, true)\n"
+            "      compare(dash.pending, null)\n"
+            "      compare(review.groupingActive, true)\n"
+            "      compare(review.groupStepNumber, 2)\n"
+            "\n"
+            "      // M7/L1: Skipping group 2 preserves its badge; external removal of group 3 updates total and never resurrects skipped group 2.\n"
+            "      dash.action('skipGroup')\n"
+            "      compare(review.groupStepNumber, 3)\n"
+            "      compare(review.rowBadge({ name: '.config/hypr/bindings.lua' }), '\\u2461')\n"
+            "      const onlySkippedAndNotSent = afterG1Files.filter(f => f.name !== '.config/nvim/init.lua')\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 1, behind: 0, profile: 'desktop', files: onlySkippedAndNotSent }\n"
+            "      compare(review.groupingActive, false)\n"
+            "      compare(dash.composing, true)\n"
+            "      dash.resetPanel()\n"
+            "      fakeHost.summary = { ready: true, configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, profile: 'desktop', files: baseFiles }\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        p = subprocess.run(
+            [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_group.qml"), "-import", str(qml_dir)],
+            cwd=qml_dir,
+            env=headless_qt_env(self.home),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("0 failed, 0 skipped", p.stdout + p.stderr)
 
 
 if __name__ == "__main__":

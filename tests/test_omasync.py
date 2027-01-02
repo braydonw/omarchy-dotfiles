@@ -14,6 +14,72 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
+DISPLAY_ENV_DROP = (
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "DISPLAY",
+    "XAUTHORITY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SESSION_BUS_PID",
+    "XDG_RUNTIME_DIR",
+)
+HEADLESS_QT_ENV_DROP = (
+    *DISPLAY_ENV_DROP,
+    "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE",
+    "QT_IM_MODULE",
+    "OMARCHY_LANGUAGE_FILE",
+)
+
+
+def isolated_env(home, runtime_dir=None, base_env=None, *, git=True, extra=None):
+    """Build a test environment isolated from live display, D-Bus, runtime sockets, and ambient Git vars."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in DISPLAY_ENV_DROP and not k.startswith("GIT_")}
+    home_path = Path(home)
+    runtime_path = Path(runtime_dir) if runtime_dir is not None else home_path / ".runtime"
+    if runtime_path.is_symlink():
+        raise ValueError(f"runtime_dir must not be a symlink: {runtime_path}")
+    runtime_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(runtime_path, 0o700)
+    env["HOME"] = str(home_path)
+    env["XDG_CONFIG_HOME"] = str(home_path / ".config")
+    env["XDG_DATA_HOME"] = str(home_path / ".local/share")
+    env["XDG_STATE_HOME"] = str(home_path / ".local/state")
+    env["XDG_CACHE_HOME"] = str(home_path / ".cache")
+    env["XDG_RUNTIME_DIR"] = str(runtime_path)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if git:
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_AUTHOR_NAME"] = "Test"
+        env["GIT_AUTHOR_EMAIL"] = "test@example.invalid"
+        env["GIT_COMMITTER_NAME"] = "Test"
+        env["GIT_COMMITTER_EMAIL"] = "test@example.invalid"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def headless_qt_env(home=None, runtime_dir=None, base_env=None):
+    """Build an offscreen Qt/Quickshell environment with no live compositor or D-Bus access."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in HEADLESS_QT_ENV_DROP and not k.startswith("GIT_")}
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["QT_QUICK_BACKEND"] = "software"
+    if home is not None:
+        home_path = Path(home)
+        env["HOME"] = str(home_path)
+        env["XDG_CONFIG_HOME"] = str(home_path / ".config")
+        env["XDG_DATA_HOME"] = str(home_path / ".local/share")
+        env["XDG_STATE_HOME"] = str(home_path / ".local/state")
+        env["XDG_CACHE_HOME"] = str(home_path / ".cache")
+    if runtime_dir is not None:
+        env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    else:
+        env.pop("XDG_RUNTIME_DIR", None)
+    return env
 
 
 class Omasync(unittest.TestCase):
@@ -24,18 +90,7 @@ class Omasync(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.repo = self.home / ".dotfiles"
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_AUTHOR_NAME": "Test",
-            "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test",
-            "GIT_COMMITTER_EMAIL": "test@example.invalid",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = isolated_env(self.home, runtime_dir=self.base / "runtime")
         self.cmd("git", "init", "--bare", "-b", "main", self.repo)
         self.cmd("git", "--git-dir", self.repo, "config", "--local", "user.name", "Test")
         self.cmd(
@@ -502,6 +557,836 @@ assert "+token" in long_diff
         ]:
             self.write(".config/foo", secret_line + "\n")
             self.assertIn("sensitive", self.cli("suggest", ".config/foo", fail=True)["failure"])
+
+    def test_staged_checkpoint_accepts_partially_staged_files(self):
+        git = lambda *a: self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, *a)
+        # Set up baseline files for MM, AM, MD, and RM partial staging scenarios.
+        body = "".join(f"line-{i}\n" for i in range(25))
+        self.write(".config/foo", body)
+        self.write(".config/del-later", "old\n")
+        self.write(".config/old-name", "rename-base\n")
+        self.cli("add", ".config/del-later", ".config/old-name")
+        self.cli("checkpoint", "Baseline for partial staging")
+
+        # 1. MM: stage only hunk 1 via git apply --cached while leaving hunk 2 unstaged.
+        self.write(
+            ".config/foo",
+            body.replace("line-1\n", "ONE\n").replace("line-22\n", "TWENTYTWO\n"),
+        )
+        raw_diff = git("diff", "-U0", "--", ".config/foo")
+        header, rest = raw_diff.split("@@ ", 1)
+        first_hunk = ("@@ " + rest).split("\n@@ ", 1)[0]
+        patch_file = self.base / "hunk1.patch"
+        patch_file.write_text(header + first_hunk + "\n")
+        git("apply", "--cached", "--unidiff-zero", str(patch_file))
+
+        # 2. AM: stage a new file, then edit it again in the worktree.
+        self.write(".config/new-am", "staged-v1\n")
+        self.cli("add", ".config/new-am")
+        self.write(".config/new-am", "staged-v1\nunstaged-v2\n")
+
+        # 3. MD: stage an edit, then delete the file from the worktree.
+        self.write(".config/del-later", "staged-before-delete\n")
+        self.cli("stage", ".config/del-later")
+        (self.home / ".config/del-later").unlink()
+
+        # 4. RM: stage a rename, then modify the destination in the worktree.
+        (self.home / ".config/old-name").rename(self.home / ".config/new-name")
+        self.cli("stage", ".config/old-name", ".config/new-name")
+        self.write(".config/new-name", "rename-base\nworktree-extra\n")
+
+        # Whole-file checkpoint and checkpoint-files must still reject partially staged files.
+        self.assertIn("Partially staged", self.cli("checkpoint", "Whole", fail=True)["failure"])
+        self.assertIn(
+            "partially staged",
+            self.cli("checkpoint-files", "--", "Whole", ".config/foo", fail=True)["failure"],
+        )
+
+        # checkpoint --staged previews and commits only the staged index entries.
+        preview = self.cli("checkpoint", "--staged", "--dry-run", "Staged hunks")
+        self.assertEqual(preview["action"], "checkpoint")
+        self.assertEqual(len(preview["review_token"]), 64)
+        self.assertIn(".config/foo", preview["files"])
+        self.assertIn(".config/new-am", preview["files"])
+        self.assertIn(".config/del-later", preview["files"])
+        self.assertIn(".config/new-name", preview["files"])
+
+        commit_res = self.cli(
+            "checkpoint", "--staged", "--expect-review", preview["review_token"], "Staged hunks"
+        )
+        self.assertEqual(commit_res["name"], "Staged hunks")
+        self.assertIn("ONE\n", git("show", "HEAD:.config/foo"))
+        self.assertNotIn("TWENTYTWO\n", git("show", "HEAD:.config/foo"))
+        self.assertEqual(git("show", "HEAD:.config/new-am"), "staged-v1\n")
+        self.assertEqual(git("show", "HEAD:.config/del-later"), "staged-before-delete\n")
+        self.assertEqual(git("show", "HEAD:.config/new-name"), "rename-base\n")
+
+        # Unstaged worktree edits remain intact and ready for normal whole-file checkpoints.
+        status_map = {r["name"]: r["code"] for r in self.cli("status")["files"]}
+        self.assertEqual(
+            status_map,
+            {
+                ".config/del-later": " D",
+                ".config/foo": " M",
+                ".config/new-am": " M",
+                ".config/new-name": " M",
+            },
+        )
+        self.assertIn("TWENTYTWO\n", (self.home / ".config/foo").read_text())
+        self.assertEqual((self.home / ".config/new-am").read_text(), "staged-v1\nunstaged-v2\n")
+
+        # A staged secret is still rejected even if the worktree file was cleaned afterwards.
+        self.write(".config/foo", 'api_key = "example_secret_token_value_123456"\n')
+        git("add", "--", ".config/foo")
+        self.write(".config/foo", "clean worktree\n")
+        self.assertIn(
+            "Possible credential detected",
+            self.cli("checkpoint", "--staged", "Leak", fail=True)["failure"],
+        )
+        git("reset", "-q", "--", ".config/foo")
+        git("checkout", "--", ".config/foo")
+
+        # 5. DA (staged deletion + git add -N intent-to-add) must commit the deletion, never an empty blob.
+        self.write(".config/intent-del", "original content\n")
+        self.cli("add", ".config/intent-del")
+        self.cli("checkpoint", "Add intent-del")
+        git("rm", "--cached", "--", ".config/intent-del")
+        git("add", "-N", "--", ".config/intent-del")
+        self.assertIn("DA .config/intent-del", git("status", "--porcelain", "-uno"))
+        da_prev = self.cli("checkpoint", "--staged", "--dry-run", "Delete intent-del")
+        self.assertEqual(da_prev["file_oids"].get(".config/intent-del"), "deleted")
+        self.cli(
+            "checkpoint",
+            "--staged",
+            "--expect-review",
+            da_prev["review_token"],
+            "Delete intent-del",
+        )
+        # HEAD must not contain .config/intent-del, worktree file must be preserved, AND intent-to-add (` A`) must remain.
+        self.cmd(
+            "git",
+            "--git-dir",
+            self.repo,
+            "--work-tree",
+            self.home,
+            "cat-file",
+            "-e",
+            "HEAD:.config/intent-del",
+            fail=True,
+        )
+        self.assertEqual((self.home / ".config/intent-del").read_text(), "original content\n")
+        self.assertIn(" A .config/intent-del", git("status", "--porcelain", "-uno"))
+        git("reset", "-q", "--", ".config/intent-del")
+
+        # 6. Whole-file checkpoint accepts a staged rename with a recreated intent-to-add source (M3).
+        self.write(".config/mv-src.conf", "src-v1\n")
+        self.cli("add", ".config/mv-src.conf")
+        self.cli("checkpoint", "Add mv-src")
+        git("mv", "--", ".config/mv-src.conf", ".config/mv-dst.conf")
+        self.write(".config/mv-src.conf", "src-recreated\n")
+        git("add", "-N", "--", ".config/mv-src.conf")
+        mv_prev = self.cli("checkpoint", "--dry-run")
+        self.cli("checkpoint", "--expect-review", mv_prev["review_token"], "Rename and recreate source")
+        self.assertEqual(git("show", "HEAD:.config/mv-dst.conf"), "src-v1\n")
+        self.assertEqual(git("show", "HEAD:.config/mv-src.conf"), "src-recreated\n")
+
+        # 7. Ignored DA file (git add -N -f on ignored *.log) commits deletion and preserves ` A` cleanly (Astra #4 / Opus M1).
+        self.write(".gitignore", "*.log\n")
+        self.write(".config/keep.log", "old-log\n")
+        git("add", "-f", "--", ".gitignore", ".config/keep.log")
+        git("commit", "-m", "Add gitignore and keep.log")
+        git("rm", "--cached", "--", ".config/keep.log")
+        git("add", "-N", "-f", "--", ".config/keep.log")
+        ign_da_prev = self.cli("checkpoint", "--staged", "--dry-run", "Drop keep.log")
+        self.cli(
+            "checkpoint",
+            "--staged",
+            "--expect-review",
+            ign_da_prev["review_token"],
+            "Drop keep.log",
+        )
+        self.assertIn(" A .config/keep.log", git("status", "--porcelain", "-uno"))
+        git("reset", "-q", "--", ".config/keep.log")
+        (self.home / ".config/keep.log").unlink()
+
+        # 7b. DD intent-to-add (file deleted from disk after git add -N) still preserves ITA in index (Astra R3 M1).
+        self.write(".config/dd-ita.conf", "dd-v1\n")
+        self.cli("add", ".config/dd-ita.conf")
+        self.cli("checkpoint", "Add dd-ita")
+        git("rm", "--cached", "--", ".config/dd-ita.conf")
+        git("add", "-N", "--", ".config/dd-ita.conf")
+        (self.home / ".config/dd-ita.conf").unlink()
+        self.assertIn("DD .config/dd-ita.conf", git("status", "--porcelain", "-uno"))
+        dd_prev = self.cli("checkpoint", "--staged", "--dry-run", "Delete dd-ita")
+        self.cli("checkpoint", "--staged", "--expect-review", dd_prev["review_token"], "Delete dd-ita")
+        self.assertIn(" D .config/dd-ita.conf", git("status", "--porcelain", "-uno"))
+        git("reset", "-q", "--", ".config/dd-ita.conf")
+
+        # 8. Additional partial-staging XY states: AD, RD, DM, typechange MT, and unresolved conflict rejection (Astra #8).
+        # AD: staged addition then deleted from worktree.
+        self.write(".config/ad-file.conf", "staged-add\n")
+        git("add", "--", ".config/ad-file.conf")
+        (self.home / ".config/ad-file.conf").unlink()
+        ad_prev = self.cli("checkpoint", "--staged", "--dry-run", "Commit AD")
+        self.cli("checkpoint", "--staged", "--expect-review", ad_prev["review_token"], "Commit AD")
+        self.assertEqual(git("show", "HEAD:.config/ad-file.conf"), "staged-add\n")
+        self.assertFalse((self.home / ".config/ad-file.conf").exists())
+        git("checkout", "--", ".config/ad-file.conf")
+
+        # RD: staged rename then destination deleted from worktree.
+        git("mv", "--", ".config/ad-file.conf", ".config/rd-dst.conf")
+        (self.home / ".config/rd-dst.conf").unlink()
+        rd_prev = self.cli("checkpoint", "--staged", "--dry-run", "Commit RD")
+        self.cli("checkpoint", "--staged", "--expect-review", rd_prev["review_token"], "Commit RD")
+        self.assertEqual(git("show", "HEAD:.config/rd-dst.conf"), "staged-add\n")
+        git("checkout", "--", ".config/rd-dst.conf")
+
+        # DM: staged deletion + recreated file on disk (without add -N, git reports D  + untracked; verify deletion commits).
+        git("rm", "--cached", "--", ".config/rd-dst.conf")
+        self.write(".config/rd-dst.conf", "recreated-after-rm\n")
+        dm_prev = self.cli("checkpoint", "--staged", "--dry-run", "Commit DM")
+        self.cli("checkpoint", "--staged", "--expect-review", dm_prev["review_token"], "Commit DM")
+        self.assertEqual((self.home / ".config/rd-dst.conf").read_text(), "recreated-after-rm\n")
+        (self.home / ".config/rd-dst.conf").unlink()
+
+        # MT: staged modification then replaced with symlink in worktree.
+        self.write(".config/mt-file.conf", "v1\n")
+        self.cli("add", ".config/mt-file.conf")
+        self.cli("checkpoint", "Add mt-file")
+        self.write(".config/mt-file.conf", "v2-staged\n")
+        git("add", "--", ".config/mt-file.conf")
+        (self.home / ".config/mt-file.conf").unlink()
+        (self.home / ".config/mt-file.conf").symlink_to("target")
+        mt_prev = self.cli("checkpoint", "--staged", "--dry-run", "Commit MT")
+        self.cli("checkpoint", "--staged", "--expect-review", mt_prev["review_token"], "Commit MT")
+        self.assertEqual(git("show", "HEAD:.config/mt-file.conf"), "v2-staged\n")
+        self.assertTrue((self.home / ".config/mt-file.conf").is_symlink())
+        (self.home / ".config/mt-file.conf").unlink()
+        git("checkout", "--", ".config/mt-file.conf")
+
+        # Unresolved conflict must still be rejected by checkpoint --staged.
+        conflict_src = self.write(".config/conflict-src.tmp", "conflict-line\n")
+        oid = git("hash-object", "-w", str(conflict_src)).strip()
+        conflict_src.unlink()
+        subprocess.run(
+            [
+                "git",
+                "--git-dir",
+                str(self.repo),
+                "--work-tree",
+                str(self.home),
+                "update-index",
+                "--index-info",
+            ],
+            input=f"100644 {oid} 1\t.config/conflict.conf\n100644 {oid} 2\t.config/conflict.conf\n",
+            text=True,
+            check=True,
+            env=self.env,
+        )
+        self.assertIn(
+            "Resolve conflicts", self.cli("checkpoint", "--staged", "Blocked", fail=True)["failure"]
+        )
+        git("reset", "-q")
+
+    def test_suggest_groups_isolation_budget_validation_and_hints(self):
+        git = lambda *a: self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, *a)
+        self.write(".config/hypr/bindings.lua", 'bind("SUPER", "B", "exec", "browser")\n')
+        self.write(".config/waybar/style.css", "window { margin: 8px; }\n")
+        self.write(".config/nvim/init.lua", "vim.opt.number = true\n")
+        self.write(".config/app/notes.conf", "clean = true\n")
+        self.write(".config/app/partial.conf", "base\n")
+        self.cli(
+            "add",
+            ".config/hypr/bindings.lua",
+            ".config/waybar/style.css",
+            ".config/nvim/init.lua",
+            ".config/app/notes.conf",
+            ".config/app/partial.conf",
+        )
+        self.cli("checkpoint", "Baseline for grouped suggestions")
+
+        # Create clean changes + sensitive diff + binary file + private filename + partial staged file.
+        self.write(".config/hypr/bindings.lua", 'bind("SUPER", "F", "exec", "focus-toggle")\n')
+        self.write(".config/waybar/style.css", "window { margin: 4px; }\n")
+        self.write(".config/nvim/init.lua", "vim.opt.number = false\n")
+        self.write(".config/app/notes.conf", 'token = "ghp_1234567890abcdefghij1234567890abcdef"\n')
+        self.write(".config/app/partial.conf", "v1\n")
+        self.cli("stage", ".config/app/partial.conf")
+        self.write(".config/app/partial.conf", "v2\n")
+        (self.home / ".config/app/icon.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00binary")
+        git("add", "-f", "--", ".config/app/icon.bin")
+        self.write(".config/app/.env", "APP_MODE=demo\n")
+        git("add", "-f", "--", ".config/app/.env")
+
+        # Dry-run preview and flag misuse guard.
+        dry = self.cli(
+            "suggest",
+            "--groups",
+            "--dry-run",
+            "--",
+            ".config/hypr/bindings.lua",
+            ".config/nvim/init.lua",
+        )
+        self.assertEqual(
+            dry["preview"],
+            ["suggest", "--groups", ".config/hypr/bindings.lua", ".config/nvim/init.lua"],
+        )
+        self.assertIn("--groups", self.cli("status", "--groups", fail=True)["failure"])
+        self.assertIn("--groups", self.cli("plugins", "list", "--groups", fail=True)["failure"])
+        self.assertIn(
+            "at least two",
+            self.cli("suggest", "--groups", "--", ".config/hypr/bindings.lua", fail=True)["failure"],
+        )
+
+        # Full backend test: bwrap isolation, exclusion of sensitive/binary/partial files, ID mapping,
+        # ungrouped fallback, bad subject blanking, strict error rejection, and non-DeepSeek hints.
+        self.py("""
+import json, subprocess, repository, suggestion as s
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+repo = repository.Repo()
+all_paths = [
+    ".config/hypr/bindings.lua",
+    ".config/waybar/style.css",
+    ".config/nvim/init.lua",
+    ".config/app/notes.conf",
+    ".config/app/partial.conf",
+    ".config/app/icon.bin",
+    ".config/app/.env",
+]
+
+captured = {}
+def fake_run(*cmd, **options):
+    captured["cmd"] = cmd
+    captured["data"] = options["data"].decode()
+    assert "--unshare-all" in cmd and "--share-net" in cmd
+    agent = cmd[cmd.index("--agent") + 1]
+    assert agent in ("group", "subject"), agent
+    assert cmd[-1] == (s.GROUP_PROMPT if agent == "group" else s.PROMPT)
+    assert options.get("replace_env") is True
+    assert set(options["env"]) == {"PATH", "HOME", "LANG"}
+    cfg_path = Path(cmd[cmd.index("/tmp/home/.config/opencode/opencode.json") - 1])
+    cfg_data = json.loads(cfg_path.read_text())
+    assert cfg_data["policies"] == [{"action": "tool.use", "resource": "*", "effect": "deny"}]
+    expected_sys = s.GROUP_SYSTEM if agent == "group" else s.SYSTEM
+    assert cfg_data["agents"][agent] == {"mode": "primary", "steps": 1, "system": expected_sys}
+    # Excluded paths/secrets must never appear in the online payload.
+    for forbidden in ("notes.conf", "ghp_1234567890", "partial.conf", "icon.bin", ".env"):
+        assert forbidden not in captured["data"], f"leaked {forbidden}"
+    if captured.get("timeout"):
+        raise subprocess.TimeoutExpired(cmd, 45)
+    return SimpleNamespace(returncode=captured.get("rc", 0), stdout=captured["stdout"], stderr=b"")
+
+models_map = {
+    s.MODEL: "DeepSeek V4.1 Flash Free",
+    "opencode/nemotron-3.5-lightning-free": "Nemotron 3.5 Lightning Free",
+}
+with patch.object(s, "models", return_value=models_map), patch.object(Path, "is_file", return_value=True):
+    s.run = fake_run
+
+    # 1. Valid grouped response with fenced JSON, one overlong subject (blanked), and one omitted file (Ungrouped).
+    resp = {"groups": [
+        {"subject": "Update Hyprland focus binding", "files": [1]},
+        {"subject": "x" * 90, "files": [2]},
+    ]}
+    captured["stdout"] = json.dumps({"type": "text", "part": {"text": "```json\\n" + json.dumps(resp) + "\\n```"}}).encode()
+    out = s.suggest_groups(repo, all_paths)
+    assert out["model"] == s.MODEL
+    assert len(out["groups"]) == 3
+    assert out["groups"][0] == {"subject": "Update Hyprland focus binding", "files": [".config/hypr/bindings.lua"]}
+    assert out["groups"][1] == {"subject": "", "files": [".config/waybar/style.css"]}
+    assert out["groups"][2] == {"subject": "", "files": [".config/nvim/init.lua"], "ungrouped": True}
+    ns = {item["path"]: item["reason"] for item in out["not_sent"]}
+    assert ns == {
+        ".config/app/notes.conf": "sensitive",
+        ".config/app/partial.conf": "partial",
+        ".config/app/icon.bin": "binary",
+        ".config/app/.env": "sensitive",
+    }
+    assert set(out["digests"]) == {
+        ".config/hypr/bindings.lua",
+        ".config/waybar/style.css",
+        ".config/nvim/init.lua",
+    }
+
+    # 2. Reject invalid JSON, duplicate IDs, unknown IDs, and bool IDs.
+    for bad_text in [
+        "not json",
+        json.dumps({"groups": []}),
+        json.dumps({"groups": [{"subject": "Dup", "files": [1, 1]}]}),
+        json.dumps({"groups": [{"subject": "Bad", "files": [99]}]}),
+        json.dumps({"groups": [{"subject": "Bool", "files": [True]}]}),
+    ]:
+        captured["stdout"] = json.dumps({"type": "text", "part": {"text": bad_text}}).encode()
+        try:
+            s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
+        except ValueError as exc:
+            assert "Pick files manually." in str(exc)
+            assert "DeepSeek" not in str(exc)
+        else:
+            raise AssertionError(f"Expected rejection for {bad_text}")
+
+    # 3. Non-DeepSeek model failure includes the friendly Settings model name and recommends DeepSeek V4.1 Flash.
+    with patch.object(s, "chosen_model", return_value="opencode/nemotron-3.5-lightning-free"):
+        captured["timeout"] = True
+        try:
+            s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
+        except ValueError as exc:
+            assert (
+                str(exc)
+                == "Grouping timed out with Nemotron 3.5 Lightning Free. Try DeepSeek V4.1 Flash in Settings, or pick files manually."
+            ), str(exc)
+        else:
+            raise AssertionError("Expected timeout error")
+        captured["timeout"] = False
+
+        captured["stdout"] = json.dumps({"type": "text", "part": {"text": "{bad"}}).encode()
+        try:
+            s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
+        except ValueError as exc:
+            assert "Try DeepSeek V4.1 Flash in Settings, or pick files manually." in str(exc)
+        else:
+            raise AssertionError("Expected invalid JSON hint")
+
+        captured["stdout"] = json.dumps(
+            {"type": "error", "error": {"status": 429, "retryAfterMs": 120000, "message": "limit"}}
+        ).encode()
+        try:
+            s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/nvim/init.lua"])
+        except ValueError as exc:
+            assert (
+                str(exc)
+                == "OpenCode rate limit with Nemotron 3.5 Lightning Free. Retry in 2 min. Try DeepSeek V4.1 Flash in Settings, or pick files manually."
+            ), str(exc)
+        else:
+            raise AssertionError("Expected rate-limit hint with friendly model name and retry interval")
+
+    # 4. Only 1 eligible file after excluding binary/sensitive uses grouped error/subject rules (blanking bad subjects).
+    captured["stdout"] = json.dumps({"type": "text", "part": {"text": "Update Hyprland focus binding"}}).encode()
+    one = s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/app/icon.bin"])
+    assert one["groups"] == [{"subject": "Update Hyprland focus binding", "files": [".config/hypr/bindings.lua"]}]
+    assert one["not_sent"] == [{"path": ".config/app/icon.bin", "reason": "binary"}]
+
+    captured["stdout"] = json.dumps({"type": "text", "part": {"text": "x" * 90}}).encode()
+    one_blank = s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/app/icon.bin"])
+    assert one_blank["groups"] == [{"subject": "", "files": [".config/hypr/bindings.lua"]}]
+
+    # 5. All files excluded raises clear error without calling OpenCode.
+    try:
+        s.suggest_groups(repo, [".config/app/icon.bin", ".config/app/.env"])
+    except ValueError as exc:
+        assert "No eligible files" in str(exc)
+    else:
+        raise AssertionError("Expected error when no eligible files remain")
+
+    # 6. Water-filling 24 KiB budget keeps small diffs intact and truncates large diffs within cap.
+    small_item = {"path": ".config/small.conf", "status": "M", "diff": "@@ -1 +1 @@\\n+tiny = 1\\n"}
+    huge_lines = "\\n".join(f"+line_{i} = {'x' * 60}" for i in range(500))
+    big_items = [
+        {"path": f".config/big-{n}.conf", "status": "M", "diff": f"@@ -1 +1 @@\\n{huge_lines}\\n"}
+        for n in range(4)
+    ]
+    packed = s._build_group_payload([small_item, *big_items])
+    assert len(packed.encode("utf-8")) <= s.MAX_DIFF_BYTES
+    assert "+tiny = 1" in packed
+    assert "... [truncated]" in packed
+
+    # 7. Over MAX_GROUP_FILES is rejected clearly.
+    too_many = [{"path": f".config/f{i}", "status": "M", "diff": "@@ -1 +1 @@\\n+x\\n"} for i in range(s.MAX_GROUP_FILES + 1)]
+    try:
+        s._build_group_payload(too_many)
+    except ValueError as exc:
+        assert str(s.MAX_GROUP_FILES) in str(exc)
+    else:
+        raise AssertionError("Expected max files error")
+
+    # 8. Deeply nested JSON triggers RecursionError -> caught cleanly with hint (L2).
+    deep_json = "[" * 2000 + "]" * 2000
+    with patch.object(s, "chosen_model", return_value="opencode/nemotron-3.5-lightning-free"):
+        try:
+            s._parse_group_response(deep_json, [".config/a", ".config/b"], "opencode/nemotron-3.5-lightning-free")
+        except ValueError as exc:
+            assert "Try DeepSeek V4.1 Flash in Settings, or pick files manually." in str(exc)
+        else:
+            raise AssertionError("Expected invalid JSON error on deep nesting")
+
+    # 9. Missing model from catalog & single-file fallback failure still recommend DeepSeek (M4).
+    with patch.object(s, "chosen_model", return_value="opencode/removed-free-model"):
+        try:
+            s.generate_groups("payload", [".config/a", ".config/b"])
+        except ValueError as exc:
+            assert "Try DeepSeek V4.1 Flash in Settings, or pick files manually." in str(exc)
+        else:
+            raise AssertionError("Expected missing model hint")
+    with patch.object(s, "chosen_model", return_value="opencode/nemotron-3.5-lightning-free"):
+        captured["timeout"] = True
+        try:
+            s.suggest_groups(repo, [".config/hypr/bindings.lua", ".config/app/icon.bin"])
+        except ValueError as exc:
+            assert (
+                str(exc)
+                == "Grouping timed out with Nemotron 3.5 Lightning Free. Try DeepSeek V4.1 Flash in Settings, or pick files manually."
+            ), str(exc)
+        else:
+            raise AssertionError("Expected single-file fallback grouped timeout hint")
+        captured["timeout"] = False
+
+    # 10. Typechange diff with two diff --git headers resets in_hunk and counts accurately (L4).
+    tc_diff = (
+        "diff --git a/.config/link b/.config/link\\n"
+        "deleted file mode 120000\\n"
+        "--- a/.config/link\\n+++ /dev/null\\n"
+        "@@ -1 +0,0 @@\\n-target\\n"
+        "diff --git a/.config/link b/.config/link\\n"
+        "new file mode 100644\\n"
+        "--- /dev/null\\n+++ b/.config/link\\n"
+        "@@ -0,0 +1,2 @@\\n+line1\\n+line2\\n"
+    )
+    packed_tc = s._build_group_payload([
+        {"path": ".config/link", "status": "T", "diff": tc_diff},
+        {"path": ".config/other", "status": "M", "diff": "@@ -1 +1 @@\\n+ok\\n"},
+    ])
+    assert "[1] .config/link (T, +2/-1)" in packed_tc
+    assert "--- /dev/null" not in packed_tc and "+++ b/.config/link" not in packed_tc
+""")
+
+    def test_suggest_groups_df_conflict_rename_privacy_and_deleted_digest(self):
+        git = lambda *a: self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, *a)
+        # Baseline: a folder with a secret-like file, a file to be replaced by a folder, a private .npmrc, and a file to delete.
+        self.write(".config/df-dir/token", "mfa-recovery zebra-quartz-77\n")
+        self.write(".config/df-file", "original file\n")
+        self.write(".config/stay.conf", "v1\n")
+        self.write(".config/remove-me.conf", "bye\n")
+        self.write(".npmrc", "registry=https://example.invalid\n")
+        git(
+            "add",
+            "-f",
+            "--",
+            ".config/df-dir/token",
+            ".config/df-file",
+            ".config/stay.conf",
+            ".config/remove-me.conf",
+            ".npmrc",
+        )
+        git("commit", "-qm", "Baseline for D/F and rename tests")
+
+        # 1. C1 forward: replace folder df-dir with file df-dir (git add -N); selecting only df-dir and stay must fail closed.
+        (self.home / ".config/df-dir/token").unlink()
+        (self.home / ".config/df-dir").rmdir()
+        self.write(".config/df-dir", "new file\n")
+        git("add", "-N", "--", ".config/df-dir")
+        self.write(".config/stay.conf", "v2-updated\n")
+        self.py("""
+import repository, suggestion as s
+repo = repository.Repo()
+try:
+    repo.group_candidates([".config/df-dir", ".config/stay.conf"])
+except ValueError as exc:
+    assert "conflict" in str(exc).lower() or "changed" in str(exc).lower()
+else:
+    raise AssertionError("Expected D/F conflict to fail closed instead of leaking df-dir/token")
+""")
+        # Restore df-dir cleanly.
+        (self.home / ".config/df-dir").unlink()
+        git("reset", "-q", "--", ".config/df-dir", ".config/df-dir/token")
+        git("checkout", "--", ".config/df-dir/token")
+
+        # 2. C1 reverse: delete file df-file and add binary df-file/big.bin -> big.bin must NEVER leak under df-file.
+        (self.home / ".config/df-file").unlink()
+        (self.home / ".config/df-file/big.bin").parent.mkdir(parents=True, exist_ok=True)
+        (self.home / ".config/df-file/big.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00secret-payload")
+        git("add", "-f", "--", ".config/df-file/big.bin")
+
+        # 3. H3: rename from private .npmrc -> npm-settings must be excluded as sensitive.
+        git("mv", ".npmrc", ".config/npm-settings")
+
+        # 4. M1: unstaged deletion ( D) must have identical "deleted" digest in suggest_groups and preview_checkpoint.
+        (self.home / ".config/remove-me.conf").unlink()
+
+        self.py("""
+import json, repository, suggestion as s
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+repo = repository.Repo()
+captured = {}
+def fake_run(*cmd, **options):
+    captured["data"] = options["data"].decode()
+    for forbidden in ("big.bin", "secret-payload", "npmrc", "npm-settings", "registry="):
+        assert forbidden not in captured["data"], f"leaked {forbidden}"
+    resp = {"groups": [{"subject": "Clean up configs", "files": [1, 2, 3]}]}
+    return SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "text", "part": {"text": json.dumps(resp)}}).encode(),
+        stderr=b"",
+    )
+
+with patch.object(s, "models", return_value={s.MODEL: "Free"}), patch.object(Path, "is_file", return_value=True):
+    s.run = fake_run
+    out = s.suggest_groups(
+        repo,
+        [".config/df-file", ".config/df-file/big.bin", ".config/npm-settings", ".config/remove-me.conf", ".config/stay.conf"],
+    )
+    ns = {item["path"]: item["reason"] for item in out["not_sent"]}
+    assert ns[".config/df-file/big.bin"] == "binary"
+    assert ns[".config/npm-settings"] == "sensitive"
+    assert out["not_sent_count"] == 2
+    assert out["digests"][".config/remove-me.conf"] == "deleted"
+
+    prev = repo.preview_checkpoint([".config/remove-me.conf"], "Remove old file", action="checkpoint-files")
+    assert prev["file_oids"][".config/remove-me.conf"] == "deleted"
+""")
+
+    def test_suggest_groups_security_hardening_tilde_midscan_deleted_oversized_quotes_and_renames(self):
+        git = lambda *a: self.cmd("git", "--git-dir", self.repo, "--work-tree", self.home, *a)
+        # Baseline setup: literal ~/example vs example, oversized tracked file, .npmrc, quote/backslash files, clean files.
+        self.write("~/example", "literal-tilde-v1\n")
+        self.write("example", "home-example-v1\n")
+        self.write(".config/big-old.txt", ("a" * 100 + "\n") * 22000)  # > 2 MiB
+        self.write(".npmrc", "registry=https://example.invalid\n")
+        self.write('.config/quote"file.conf', "q1\n")
+        self.write(".config/back\\slash.conf", "b1\n")
+        self.write(".config/clean1.conf", "c1\n")
+        self.write(".config/clean2.conf", "c2\n")
+        self.write(".config/longline.conf", "short\n")
+        git(
+            "add",
+            "-f",
+            "--",
+            "~/example",
+            "example",
+            ".config/big-old.txt",
+            ".npmrc",
+            '.config/quote"file.conf',
+            ".config/back\\slash.conf",
+            ".config/clean1.conf",
+            ".config/clean2.conf",
+            ".config/longline.conf",
+        )
+        git("commit", "-m", "Hardening baseline")
+
+        # 1. H1: Literal ~/example must NEVER alias to example during grouping or commit_files.
+        self.write("~/example", "literal-tilde-v2\n")
+        self.write("example", "home-example-SECRET-UNSELECTED\n")
+        self.write(".config/clean1.conf", "c1-v2\n")
+        self.write(".config/clean2.conf", "c2-v2\n")
+        # 2. H3: Deleted oversized tracked file must be excluded into not_sent (binary), never sent.
+        (self.home / ".config/big-old.txt").unlink()
+        # 3. H4: Credential-shaped filename (GitLab token detector) must be excluded.
+        gl_path = ".config/glpat-1234567890abcdefghij.conf"
+        self.write(gl_path, "harmless = true\n")
+        git("add", "-f", "--", gl_path)
+        # 4. M1: With status.renames=false, renaming .npmrc -> .config/renamed-settings must still exclude destination.
+        git("config", "status.renames", "false")
+        git("mv", ".npmrc", ".config/renamed-settings")
+        # 5. L1 / M5: Quotes and backslashes in filenames must group cleanly.
+        self.write('.config/quote"file.conf', "q2\n")
+        self.write(".config/back\\slash.conf", "b2\n")
+        # 6. M8: Very long single line must be excluded fast (< 0.5s, linear-time regex).
+        self.write(".config/longline.conf", "a" * 16000 + "\n")
+        # 7. Binary file alongside clean1/clean2 to trigger safe-index rebuild (H2 / Opus M2).
+        (self.home / ".config/bin.dat").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00bin")
+        git("add", "-f", "--", ".config/bin.dat")
+
+        self.py("""
+import time, repository, suggestion as s
+from pathlib import Path
+from unittest.mock import patch
+
+repo = repository.Repo()
+# H2/Opus M2: Mutate clean1.conf right after read_blobs returns while bin.dat is excluded.
+orig_read_blobs = repo.read_blobs
+mutated = {"done": False}
+def wrapped_read_blobs(oids):
+    res = orig_read_blobs(oids)
+    if not mutated["done"]:
+        mutated["done"] = True
+        (repository.HOME / ".config/clean1.conf").write_text("MUTATED-AFTER-SCAN\\n")
+    return res
+
+with patch.object(repo, "read_blobs", side_effect=wrapped_read_blobs):
+    t0 = time.monotonic()
+    res = repo.group_candidates(
+        [
+            "~/example",
+            ".config/clean1.conf",
+            ".config/clean2.conf",
+            ".config/big-old.txt",
+            ".config/glpat-1234567890abcdefghij.conf",
+            ".config/renamed-settings",
+            '.config/quote"file.conf',
+            ".config/back\\\\slash.conf",
+            ".config/longline.conf",
+            ".config/bin.dat",
+        ],
+        is_sensitive_path=lambda p: s._is_sensitive_path(repo, p),
+    )
+    elapsed = time.monotonic() - t0
+
+# H1: ~/example sent literal-tilde-v2, never home-example-SECRET-UNSELECTED.
+by_path = {c["path"]: c for c in res["candidates"]}
+assert "~/example" in by_path
+assert "literal-tilde-v2" in by_path["~/example"]["diff"]
+assert "home-example-SECRET-UNSELECTED" not in by_path["~/example"]["diff"]
+# H2: clean1 diff must still reflect scanned c1-v2, NEVER MUTATED-AFTER-SCAN.
+assert "c1-v2" in by_path[".config/clean1.conf"]["diff"]
+assert "MUTATED-AFTER-SCAN" not in by_path[".config/clean1.conf"]["diff"]
+# L1/M5: quoted and backslash paths parsed cleanly.
+assert "q2" in by_path['.config/quote"file.conf']["diff"]
+assert "b2" in by_path[".config/back\\\\slash.conf"]["diff"]
+# H3, H4, M1 exclusions in not_sent.
+ns = {item["path"]: item["reason"] for item in res["not_sent"]}
+assert ns[".config/big-old.txt"] == "binary", ns
+assert ns[".config/glpat-1234567890abcdefghij.conf"] == "sensitive", ns
+assert ns[".config/renamed-settings"] == "sensitive", ns
+assert ns[".config/bin.dat"] == "binary", ns
+# M8: long single-line diff excluded quickly by _diff_issue.
+assert s._diff_issue(by_path[".config/longline.conf"]["diff"]) == "binary"
+assert elapsed < 2.0, elapsed
+t1 = time.monotonic()
+assert s._diff_issue("@@ -1 +1 @@\\n+" + "a" * 16000 + "\\n") == "binary"
+assert time.monotonic() - t1 < 0.2
+# H4: ordinary suggest() also rejects credential-shaped filename.
+try:
+    s.suggest(repo, [".config/glpat-1234567890abcdefghij.conf"])
+except ValueError as exc:
+    assert "Sensitive path" in str(exc)
+else:
+    raise AssertionError("Expected suggest() to reject credential-shaped filename")
+""")
+        # H1 commit_files: committing ~/example must commit ~/example and leave home `example` untouched.
+        prev_tilde = self.cli("checkpoint-files", "--dry-run", "--", "Commit literal tilde", "~/example")
+        self.cli(
+            "checkpoint-files",
+            "--expect-review",
+            prev_tilde["review_token"],
+            "--",
+            "Commit literal tilde",
+            "~/example",
+        )
+        self.assertEqual(git("show", "HEAD:~/example"), "literal-tilde-v2\n")
+        self.assertEqual(git("show", "HEAD:example"), "home-example-v1\n")
+
+        # Round 2 checks:
+        # 1. Literal ~invented-example-user/path passes _scan_blob_entries without RuntimeError (Astra #6).
+        self.write("~invented-example-user/note.conf", "ok\n")
+        git("add", "-f", "--", "~invented-example-user/note.conf")
+        prev_u = self.cli(
+            "checkpoint-files",
+            "--dry-run",
+            "--",
+            "Literal tilde user",
+            "~invented-example-user/note.conf",
+        )
+        self.cli(
+            "checkpoint-files",
+            "--expect-review",
+            prev_u["review_token"],
+            "--",
+            "Literal tilde user",
+            "~invented-example-user/note.conf",
+        )
+        self.assertEqual(git("show", "HEAD:~invented-example-user/note.conf"), "ok\n")
+
+        # 2. Empty sensitive file in HEAD must NOT mark unrelated or newly added empty files sensitive (Opus L3 / R3),
+        #    while modified copies of unchanged sensitive files ARE caught even with diff.renameLimit=1 (Astra #2 / Opus M2).
+        git("reset", "-q")
+        git("checkout", "--", ".")
+        self.write(".env", "")
+        self.write(".config/empty-clean.conf", "was-nonempty\n")
+        self.write(
+            ".config/unchanged/.npmrc",
+            "registry=https://registry.example.invalid\nline2=alpha\nline3=beta\nline4=gamma\n",
+        )
+        self.write(
+            ".config/plain-dup.conf",
+            "registry=https://registry.example.invalid\nline2=alpha\nline3=beta\nline4=gamma\n",
+        )
+        self.write(".config/df-parent", "old-parent\n")
+        git(
+            "add",
+            "-f",
+            "--",
+            ".env",
+            ".config/empty-clean.conf",
+            ".config/unchanged/.npmrc",
+            ".config/plain-dup.conf",
+            ".config/df-parent",
+        )
+        git("commit", "-m", "Round 2 baseline")
+
+        git("config", "status.renames", "false")
+        git("config", "diff.renameLimit", "1")
+        self.write(".config/empty-clean.conf", "")
+        self.write(".config/new-empty.conf", "")
+        git("add", "-f", "--", ".config/new-empty.conf")
+        (self.home / ".config/plain-dup.conf").unlink()
+        self.write(
+            ".config/copied-settings.conf",
+            "registry=https://registry.example.invalid\nline2=alpha\nline3=beta\nline4=gamma\nline5=tweak\n",
+        )
+        git("add", "-N", "--", ".config/copied-settings.conf")
+        # D/F with quoted child: delete .config/df-parent and add .config/df-parent/child"q.conf (Astra #5 / Opus L5).
+        (self.home / ".config/df-parent").unlink()
+        self.write('.config/df-parent/child"q.conf', "child-content\n")
+        git("add", "-f", "--", '.config/df-parent/child"q.conf')
+
+        self.py("""
+import time, repository, suggestion as s
+
+repo = repository.Repo()
+res = repo.group_candidates(
+    [
+        ".config/empty-clean.conf",
+        ".config/new-empty.conf",
+        ".config/plain-dup.conf",
+        ".config/copied-settings.conf",
+        ".config/df-parent",
+        '.config/df-parent/child"q.conf',
+    ],
+    is_sensitive_path=lambda p: s._is_sensitive_path(repo, p),
+)
+by_path = {c["path"]: c for c in res["candidates"]}
+ns = {item["path"]: item["reason"] for item in res["not_sent"]}
+# Empty .env in HEAD must not mark modified OR newly added empty files sensitive (--no-rename-empty).
+assert ".config/empty-clean.conf" in by_path, (by_path.keys(), ns)
+assert ".config/new-empty.conf" in by_path, (by_path.keys(), ns)
+# Deleted plain-dup.conf whose HEAD blob matched .npmrc is excluded as sensitive.
+assert ns.get(".config/plain-dup.conf") == "sensitive", ns
+# Modified copy of unchanged sensitive .config/unchanged/.npmrc must be excluded as sensitive.
+assert ns.get(".config/copied-settings.conf") == "sensitive", ns
+# D/F deleted parent + quoted child diffs must stay strictly separated.
+assert "old-parent" in by_path[".config/df-parent"]["diff"]
+assert "child-content" not in by_path[".config/df-parent"]["diff"]
+assert "child-content" in by_path['.config/df-parent/child"q.conf']["diff"]
+assert "old-parent" not in by_path['.config/df-parent/child"q.conf']["diff"]
+
+# Ordinary suggest() also blocks modified copy AND deleted sensitive-OID copy (Astra R3 H2 / Opus R3 L1).
+for blocked_path in (".config/copied-settings.conf", ".config/plain-dup.conf"):
+    try:
+        s.suggest(repo, [blocked_path])
+    except ValueError as exc:
+        assert "Sensitive path" in str(exc), (blocked_path, exc)
+    else:
+        raise AssertionError(f"Expected suggest() to reject {blocked_path}")
+
+# Astra #1 + Opus L4: Long URL userinfo (>300 chars) and Unicode email domains detected; 60x4085 spaces is linear-time.
+long_url_diff = "@@ -1 +1 @@\\n+https://" + ("u" * 300) + ":pass@example.invalid/repo\\n"
+assert s._diff_issue(long_url_diff) == "sensitive"
+idn_email_diff = "@@ -1 +1 @@\\n+contact = user@münchen.de\\n"
+assert s._diff_issue(idn_email_diff) == "sensitive"
+spaces_diff = "@@ -1 +1 @@\\n" + "\\n".join("+token" + (" " * 4085) for _ in range(60)) + "\\n"
+t0 = time.monotonic()
+assert s._diff_issue(spaces_diff) is None
+assert time.monotonic() - t0 < 0.3
+
+# Opus L6: Default model whose friendly name contains DeepSeek V4.1 Flash still gets Pick files manually.
+hint = s._group_error_hint("Grouping failed with DeepSeek V4.1 Flash 1214 Free.", s.MODEL)
+assert hint.endswith("Pick files manually."), hint
+""")
 
     def test_app_categories(self):
         self.py("""

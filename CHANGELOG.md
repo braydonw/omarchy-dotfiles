@@ -4,7 +4,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-## [0.17.1] - 2027-01-02
+## [0.19.1] - 2027-01-02
 
 ### Fixed
 
@@ -14,6 +14,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `apps remember launcher:... --dry-run` now validates stock launcher names and `--expect-review` tokens identically to the real command for both stock and custom launchers.
 - `scripts/live` now snapshots the live target once in `toggle`, rolls back or keeps the reset target safely if updating secondary links fails, cleans up temporary symlinks on failed link replacement, and changes to `/` before background resets so deleting an active preview worktree does not leave it with a removed working directory.
 - `scripts/tag-version` now checks existing tags via `commits/refs/tags/$tag` instead of `commits/tags/$tag`, so rerunning the `main` tagging job succeeds cleanly.
+
+## [0.19.0] - 2027-01-02
+
+### Added
+
+- Grouped checkpoint review (`Shift + G` or the **Group changes** button in checkpoint review, and `omasync suggest --groups -- FILE ...` in the CLI) asks the configured free OpenCode model to split selected changes into coherent file groups with editable commit subjects, then steps through one reviewed group at a time (`Group k of N`) with circled per-row group badges (`①`, `②`, …), inline `Not sent · …` badges placed directly below the current group, **Create checkpoint**, **Skip group**, **Create and push** on the final group, and two-step **Exit grouping** (`Esc` / **Cancel** / header toggle) that keeps you in checkpoint review with your remaining selection restored.
+- Message and group generation keep running in the background if the panel is closed and stay ready when reopened within the 5-minute idle reset window.
+- Per-file pre-scan and water-filling 24 KiB diff budgeting for grouped suggestions exclude sensitive, binary, oversized, and partially staged files locally (`not_sent`) without sending their names or contents online, detect files edited after grouping so you can recheck stale messages, tighten sensitive-path and rename/copy origin checks across both single and grouped suggestions, and recommend DeepSeek V4.1 Flash in Settings (with the active model's friendly Settings name) when grouping fails on another free model.
+- `omasync checkpoint --staged` and `omasync commit --staged` now accept partially staged files (such as hunks staged with `git add -p` or `lazygit`), committing only the staged index entries with full secret, binary, and review-token verification while leaving unstaged worktree edits intact. Whole-file checkpoints continue to reject partially staged files.
+
+## [0.18.0] - 2027-01-01
+
+### Added
+
+- For development, `scripts/look.py` renders and checks the bar widget and popup panel completely offscreen using deterministic stock theme and language defaults, without opening floating windows on the live desktop or reading personal dotfiles.
+
+### Changed
+
+- Test runs and verification now strip live Wayland, X11, Hyprland, D-Bus, runtime socket, and ambient Git variables across the test suite and use `scripts/look.py` instead of `omarchy agent look plugin`, keeping background checks isolated while working on other branches or worktrees.
 
 ## [0.17.0] - 2027-01-01
 
@@ -362,8 +381,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.17.1...HEAD
-[0.17.1]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.17.1
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
+[0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
+[0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/braydonw/omasync/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/braydonw/omasync/compare/v0.14.0...v0.15.0

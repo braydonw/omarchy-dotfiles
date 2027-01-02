@@ -12,7 +12,7 @@ ColumnLayout {
       ["views","changed","tracked","untracked","ignored"],
       ["fileStatus","M","A","D","R","C","T","U","ownerOnly"],
       ["folders","folderSolid","folderPartial"],
-      ["actions","commit","publish","push","pull","check","stage","unstage","add","untrack","untrack-ignore","ignore","unignore"]
+      ["actions","commit","publish","groupChanges","skipGroup","push","pull","check","stage","unstage","add","untrack","untrack-ignore","ignore","unignore"]
     ],
     apps:[
       ["views","user","defaults","catalog","all"],
@@ -43,7 +43,7 @@ ColumnLayout {
     ]
   })
   readonly property var shortcuts: ({
-    files:["parent","search","filters","select","selectAll","diff","commit","generate","message","save","publish","push"],
+    files:["parent","search","filters","select","selectAll","diff","commit","generate","group","message","save","publish","push"],
     apps:["parent","search","filters","scope"],extras:["parent","search","filters","scope"],
     history:["leaveCheckpoint","search"],settings:[]
   })

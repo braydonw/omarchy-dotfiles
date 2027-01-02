@@ -3,7 +3,6 @@
 import copy
 import itertools
 import json
-import os
 import re
 import subprocess
 import sys
@@ -11,6 +10,8 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+
+import test_omasync
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
@@ -67,7 +68,8 @@ class ConfigOrderTests(unittest.TestCase):
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
-        cls.home = Path(temp.name)
+        cls.home = Path(temp.name) / "home"
+        cls.home.mkdir()
         cls.worker = subprocess.Popen(
             [
                 sys.executable,
@@ -93,7 +95,9 @@ for line in sys.stdin:
         print(json.dumps([False, str(exc)]), flush=True)
 """,
             ],
-            env={**os.environ, "HOME": str(cls.home), "OMARCHY_PATH": str(cls.home / "omarchy")},
+            env=test_omasync.isolated_env(
+                cls.home, git=False, extra={"OMARCHY_PATH": str(cls.home / "omarchy")}
+            ),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -327,8 +331,9 @@ for line in sys.stdin:
         self.assertEqual(self.headings(enabled), CANONICAL)
         data = tomllib.loads(enabled)
         self.assertEqual(list(data["defaults"]), ["agent", "browser", "dictation", "editor", "terminal"])
-        with tempfile.TemporaryDirectory() as home:
-            config = Path(home, ".config/omasync")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            config = home / ".config/omasync"
             task = config / "setup" / data["setup"]["run"][0]
             task.mkdir(parents=True)
             (task / "install").write_text("#!/bin/sh\n")
@@ -348,7 +353,7 @@ for line in sys.stdin:
                         "-c",
                         f"import sys; sys.path.insert(0, {str(LIB)!r}); {code}",
                     ],
-                    env={**os.environ, "HOME": home},
+                    env=test_omasync.isolated_env(home, git=False),
                     capture_output=True,
                     text=True,
                     timeout=30,

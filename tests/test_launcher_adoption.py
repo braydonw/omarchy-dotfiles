@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_omasync
+
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
 CLI = ROOT / "bin/omasync"
@@ -36,15 +38,11 @@ class LauncherAdoptionTests(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.omarchy = self.base / "omarchy"
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "OMARCHY_PATH": str(self.omarchy),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-        }
+        self.env = test_omasync.isolated_env(
+            self.home,
+            runtime_dir=self.base / "runtime",
+            extra={"OMARCHY_PATH": str(self.omarchy)},
+        )
         self.write(".config/omasync/config.toml", "version = 1\n")
         self.write(
             ".local/share/applications/Demo.desktop",
@@ -937,6 +935,7 @@ Item {
         if (review.children[i].maxStdoutBytes !== undefined) generator = review.children[i]
       verify(!!message && !!generator)
       function reply(text) { generator.succeeded(text, { reqId: review.genRequestId }) }
+      review.genPicked = review.picked.slice()
       review.startEdits = review.edits
       reply("First")
       compare(message.text, "First")
@@ -1031,7 +1030,7 @@ Item {
                 str(qml_dir),
             ],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=test_phase2_panel.headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,

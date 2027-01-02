@@ -18,7 +18,7 @@ function icons(rtl) {
   add:"\u{F0EED}", untrack:"\u{F1AA2}", ignore:"\u{F06D1}", unignore:"\u{F06D0}",
   "ignore-folder":"\u{F06D1}", "unignore-folder":"\u{F06D0}",
   create:"\u{F11DA}", install:"\u{F01DA}", remove:"\u{F0A7A}", repair:"\u{F0BE0}",
-  keep:preferenceIcon("install"), save:preferenceIcon("install"), changeIcon:"\u{F11E3}", exclude:preferenceIcon("remove"), skip:preferenceIcon("skip"), forget:"\u{F073A}",
+  keep:preferenceIcon("install"), save:preferenceIcon("install"), changeIcon:"\u{F11E3}", exclude:preferenceIcon("remove"), skip:preferenceIcon("skip"), skipGroup:preferenceIcon("skip"), forget:"\u{F073A}",
   plan:"\u{F06D0}", apply:"\u{F08A8}",
   use:"\u{F04CB}", setup:"\u{F14DF}", cancel:"\u{F0156}", confirm:"\u{F012C}"
   }

@@ -46,6 +46,11 @@ _omasync_complete() {
         plugins|themes)
             COMPREPLY=( $(compgen -W "$extra_commands" -- "$cur") )
             ;;
+        suggest)
+            if [[ $cur == -* ]]; then
+                COMPREPLY=( $(compgen -W '--groups --dry-run --json --panel' -- "$cur") )
+            fi
+            ;;
         *)
             if [[ ${COMP_WORDS[1]} == defaults ]]; then
                 if (( COMP_CWORD == 4 )); then
