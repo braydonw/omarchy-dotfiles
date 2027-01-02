@@ -756,6 +756,9 @@ def main(o):
     op = o.command
     args = o.args
     arg = args[0] if args else ""
+    groups = bool(getattr(o, "groups", False))
+    if groups and op != "suggest":
+        raise ValueError("--groups is only valid with suggest.")
     trust_plugins = bool(o.yes and getattr(o, "trust_plugins", False))
 
     if op == "help":
@@ -1127,9 +1130,6 @@ def main(o):
     if o.dry_run and op == "defaults" and args:
         require(arg == "save" and len(args) in (2, 3), "Use defaults save NAME|all [SCOPE]")
         return cfg.save_defaults(*args[1:], dry_run=True)
-    groups = bool(getattr(o, "groups", False))
-    if groups and op != "suggest":
-        raise ValueError("--groups is only valid with suggest.")
     if o.dry_run and op not in READ and op not in PREVIEWABLE_MUTATIONS:
         preview_args = [op, "--groups", *args] if op == "suggest" and groups else [op, *args]
         return {

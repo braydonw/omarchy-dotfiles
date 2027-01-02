@@ -156,6 +156,8 @@ Item {
   }
   readonly property string focusedAction: actions[actionFocus] || ""
   function actionLabel(key) {
+    if (key === "cancel" && composing && review.generating) return t("cancelGeneration")
+    if (key === "cancel" && composing && review.groupingActive) return t("exitGrouping")
     if (key === "confirm" && composing) return t("newCheckpoint")
     if (key === "save" && launcherIconEditing) return t("saveIcon")
     if (key === "confirm" && pending?.terminal) return t("apply")
@@ -495,9 +497,14 @@ Item {
     listOmittedBytes = 0
     if (readWorker.running) readWorker.cancel()
     if (!mutationWorker.running) pendingRefreshAfterMutation = false
+    const returnToReview = !!(pending && pending.returnToReview)
     setPending(null)
     clearProblem()
-    review.error = ""
+    if (returnToReview) {
+      composing = true
+      if (ready && !hasStatusError && Array.isArray(s && s.files)) review.syncLiveChanges(s.files)
+    }
+    if (!composing || !review.errorFromGeneration) review.clearError()
     detail = ""
     actionFocus = -1
     forceActiveFocus()
@@ -507,12 +514,14 @@ Item {
     readEpoch += 1
     queuedRead = null
     previewContext = null
+    activeCommitFromReview = false
+    activeCommitPaths = []
     listOmittedBytes = 0
     if (readWorker.running) readWorker.cancel()
     if (!mutationWorker.running) pendingRefreshAfterMutation = false
     helpOpen=false; item=null; clearCheckpointFiles(); setPending(null); composing=false; stepUpAfterAction=false
     review.clearPlan()
-    review.error = ""
+    review.clearError()
     folder=""; folderInfo=({}); folderForward=[]; appPath=[]; appPathHistory=[]; appForward=[]; settingsForward=""
     const nextTab=(n+tabs.length)%tabs.length
     const filterCount=nextTab===0 || nextTab===1 ? 4 : nextTab===2 ? 3 : 1
@@ -688,8 +697,19 @@ Item {
     setPending(null)
     if (returnToReview) {
       composing = true
+      if (ready && !hasStatusError && Array.isArray(s && s.files)) review.syncLiveChanges(s.files)
       actionFocus = -1
       forceActiveFocus()
+      return
+    }
+    if (composing && review.generating) {
+      review.cancelGeneration()
+      actionFocus = -1
+      forceActiveFocus()
+      return
+    }
+    if (composing && review.groupingActive) {
+      review.exitGrouping()
       return
     }
     if (composing) review.clearPlan()
@@ -748,7 +768,11 @@ Item {
       if (page.tab === 0 && page.sub === 0) page.captureCursor(0)
     }
     function onSummaryChanged() {
-      if (page.composing && Array.isArray(page.s && page.s.files)) review.syncLiveChanges(page.s.files)
+      if (page.composing && page.ready && !page.hasStatusError &&
+          !page.activeCommitFromReview && !mutationWorker.running &&
+          Array.isArray(page.s && page.s.files)) {
+        review.syncLiveChanges(page.s.files)
+      }
       if (page.tab === 0 && page.sub === 0) Qt.callLater(() => page.restoreCursor(0))
     }
   }
@@ -865,7 +889,7 @@ Item {
       const hasReviewToken = typeof data.review_token === "string" && data.review_token.length > 0
       if (!isNoop && !hasReviewToken) {
         const tokenErr = t("missingReviewToken")
-        if (composing) review.error = tokenErr
+        if (composing) review.setError(tokenErr, false)
         else { setProblem(tokenErr); actionFocus = 0 }
         return
       }
@@ -909,12 +933,21 @@ Item {
         })
         actionFocus = 0
       } else if (data.action === "checkpoint-files") {
-        if (ctx.checkStale && review.hasStaleDigests(data.file_oids)) {
-          review.markStaleDigests(data.file_oids)
-          composing = true
-          actionFocus = -1
-          forceActiveFocus()
-          return
+        if (ctx.fromReview) {
+          const pickedChanged = !Array.isArray(ctx.picked) ||
+            ctx.picked.length !== review.picked.length ||
+            ctx.picked.some((p, i) => review.picked[i] !== p)
+          if (!composing || review.edits !== ctx.edits || review.groupStepNumber !== ctx.groupStep || pickedChanged) {
+            if (composing) review.notice = t("groupPreviewStale")
+            return
+          }
+          if (ctx.checkStale && review.hasStaleDigests(data.file_oids, ctx.picked, ctx.edits === ctx.groupStartEdits, ctx.subject)) {
+            review.markStaleDigests(data.file_oids)
+            composing = true
+            actionFocus = -1
+            forceActiveFocus()
+            return
+          }
         }
         const pickedFiles = ctx.picked || data.files
         const targetArgs = reviewFlags.concat(["checkpoint-files","--",ctx.subject || ""], pickedFiles)
@@ -936,12 +969,21 @@ Item {
           actionFocus = 0
         }
       } else if (data.action === "checkpoint-push") {
-        if (ctx.checkStale && review.hasStaleDigests(data.file_oids)) {
-          review.markStaleDigests(data.file_oids)
-          composing = true
-          actionFocus = -1
-          forceActiveFocus()
-          return
+        if (ctx.fromReview) {
+          const pickedChanged = !Array.isArray(ctx.picked) ||
+            ctx.picked.length !== review.picked.length ||
+            ctx.picked.some((p, i) => review.picked[i] !== p)
+          if (!composing || review.edits !== ctx.edits || review.groupStepNumber !== ctx.groupStep || pickedChanged) {
+            if (composing) review.notice = t("groupPreviewStale")
+            return
+          }
+          if (ctx.checkStale && review.hasStaleDigests(data.file_oids, ctx.picked, ctx.edits === ctx.groupStartEdits, ctx.subject)) {
+            review.markStaleDigests(data.file_oids)
+            composing = true
+            actionFocus = -1
+            forceActiveFocus()
+            return
+          }
         }
         const description = strings.tn("confirmCheckpointPush", data.ahead)
           .arg(Commons.I18n.formatNumber(data.ahead))
@@ -1155,12 +1197,23 @@ Item {
     if (a==="confirm" || a==="publish" || a==="acknowledgePush") {
       if (composing) {
         if (!review.canSave) return
+        const snap = {
+          fromReview: true,
+          subject: review.subject,
+          picked: review.picked.slice(),
+          edits: review.edits,
+          groupStartEdits: review.groupStartEdits,
+          groupIndex: review.groupIndex,
+          groupStep: review.groupStepNumber,
+          checkStale: true,
+          returnToReview: true
+        }
         if (a==="publish") {
           if (!review.isLastGroup) return
-          previewContext = { subject: review.subject, picked: review.picked, checkStale: true, returnToReview: true }
+          previewContext = snap
           ask("preview", ["checkpoint-push","--dry-run","--",review.subject].concat(review.picked))
         } else {
-          previewContext = { subject: review.subject, picked: review.picked, autoConfirm: true, checkStale: true, returnToReview: true }
+          previewContext = Object.assign({ autoConfirm: true }, snap)
           ask("preview", ["checkpoint-files","--dry-run","--",review.subject].concat(review.picked))
         }
       } else if (pending) {
@@ -1258,7 +1311,7 @@ Item {
       if (sub===0 && event.modifiers===Qt.ShiftModifier && k===Qt.Key_G) {
         action("commit")
         if (review.canGroup) review.group()
-        else review.notice = t("tip.groupNeedTwo")
+        else review.notice = t("groupNeedTwo")
         return
       }
       if (event.modifiers===Qt.NoModifier && k===Qt.Key_P) { action("push"); return }
@@ -1349,7 +1402,7 @@ Item {
       if (page.readRequest === "preview") page.previewContext = null
       if (page.composing) {
         if (page.readRequest === "preview" || !page.readKeepError || !review.error) {
-          review.error = (err && (err.failure || err.what)) || page.t("failed")
+          review.setError((err && (err.failure || err.what)) || page.t("failed"), false)
         }
         return
       }
@@ -1403,7 +1456,7 @@ Item {
       page.pendingRefreshAfterMutation = false
       if (page.composing || fromReview) {
         page.composing = true
-        review.error = (err && (err.failure || err.what)) || page.t("failed")
+        review.setError((err && (err.failure || err.what)) || page.t("failed"), false)
       } else {
         page.setProblem(err)
         page.actionFocus = 0
@@ -1993,7 +2046,8 @@ Item {
       }
       Label {
         opacity:0.72; font.pixelSize:Style.font.caption
-        text: page.focusedAction ? page.t("actionKeys") : page.composing ? page.t("reviewCancel") :
+        text: page.focusedAction ? page.t("actionKeys") :
+              page.composing ? page.t(review.groupingActive ? "reviewExitGrouping" : "reviewCancel") :
               page.t(page.browsingCheckpoint ? "checkpointKeys" : "keys")
       }
     }

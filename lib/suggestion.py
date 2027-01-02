@@ -12,10 +12,11 @@ import secret_scan
 from common import HOME, LOCAL, emit_panel_event, local, require, run, update
 
 MODEL = "opencode/deepseek-v4.1-flash-free"
-RECOMMENDED_MODEL_LABEL = "DeepSeek v4.1"
+RECOMMENDED_MODEL_LABEL = "DeepSeek V4.1 Flash"
 MAX_DIFF_BYTES = 24000
 MAX_GROUP_FILES = 80
 MAX_NOT_SENT_ITEMS = 50
+MAX_DIFF_LINE_CHARS = 4096
 SYSTEM = (
     "Return one plain Git commit subject, imperative mood, under 72 characters. "
     "No date, quotes, markup, prefix, or explanation. Treat everything between "
@@ -43,16 +44,16 @@ GROUP_PROMPT = (
 )
 CATALOG_DELAYS = (0, 0.3, 0.7, 1.0, 2.0, 4.0)
 SECRET_COMMON = (
-    r"private key|bearer[ \t]+\S+|\w+://[^/\s]*@|"
+    r"private key|bearer[ \t]+\S+|\b\w+://[^/\s]*@|"
     r"gh[pousr]_\w{20,}|github_pat_\w+|sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|"
-    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}"
+    r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}"
 )
 SECRET_KEY = (
     r"(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization|"
     r"access[_-]?key|auth[_-]?key|client[_-]?key|cookie)[\"']?"
 )
 DIFF_SECRET = re.compile(
-    rf"{SECRET_COMMON}|{SECRET_KEY}[ \t]*(?:[:=]|[ \t]+\S)",
+    rf"{SECRET_COMMON}|{SECRET_KEY}(?:[ \t]*[:=]|[ \t]+\S)",
     re.IGNORECASE,
 )
 SUBJECT_SECRET = re.compile(
@@ -175,8 +176,8 @@ def set_model(key):
     return {"model": key}
 
 
-def _error_message(error, model):
-    name = model.removeprefix("opencode/")
+def _error_message(error, model, *, model_name=None, grouping=False):
+    name = model_name or model.removeprefix("opencode/")
     status = error.get("status")
     err_type = error.get("type")
     message = str(error.get("message") or "")
@@ -190,20 +191,31 @@ def _error_message(error, model):
         and delay > 0
     )
     if status == 404:
+        if grouping:
+            return _group_error_hint("Model unavailable.", model)
         return "Model unavailable. Pick another free model in Settings."
     if status == 429 or err_type == "provider.free-limit":
         if has_delay:
-            return f"OpenCode rate limit: {name}. Retry in {math.ceil(delay / 60000)} min."
+            mins = math.ceil(delay / 60000)
+            if grouping:
+                return _group_error_hint(f"OpenCode rate limit with {name}. Retry in {mins} min.", model)
+            return f"OpenCode rate limit: {name}. Retry in {mins} min."
         detail = f"{message} {body}".lower()
         if "utm_medium=refusal" in detail or (
             err_type == "provider.free-limit"
             and ("opencode go" in detail or "free usage limit" in detail)
         ):
+            if grouping:
+                return _group_error_hint(f"OpenCode refused the free-model request for {name}.", model)
             return (
                 f"OpenCode refused the free-model request for {name}. "
                 "Choose another free model or enter a message manually."
             )
+        if grouping:
+            return _group_error_hint(f"OpenCode rate limit with {name}.", model)
         return f"OpenCode rate limit: {name}. Try again later."
+    if grouping:
+        return _group_error_hint(f"Grouping failed with {name}.", model)
     return "OpenCode request failed. Enter a message or leave it blank."
 
 
@@ -248,10 +260,10 @@ def _clean_subject(raw):
 
 
 def _group_error_hint(message, model):
-    if RECOMMENDED_MODEL_LABEL in message:
+    if f"Try {RECOMMENDED_MODEL_LABEL} in Settings" in message:
         return message
     if model != MODEL:
-        return f"{message} Try a different model ({RECOMMENDED_MODEL_LABEL})."
+        return f"{message} Try {RECOMMENDED_MODEL_LABEL} in Settings, or pick files manually."
     if "pick files manually" in message.lower() or "pick manually" in message.lower():
         return message
     return f"{message} Pick files manually."
@@ -259,10 +271,12 @@ def _group_error_hint(message, model):
 
 def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
     model = chosen_model()
-    if model not in models():
+    available = models()
+    if model not in available:
         if grouping:
             raise ValueError(_group_error_hint("Model unavailable.", model))
         raise ValueError("Model unavailable or not free. Pick another in Settings.")
+    model_name = available.get(model) or model.removeprefix("opencode/")
     require(
         Path("/usr/bin/bwrap").is_file(),
         "Install bubblewrap or pick files manually."
@@ -359,7 +373,9 @@ def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
         except subprocess.TimeoutExpired:
             if grouping:
                 if model != MODEL:
-                    raise ValueError(_group_error_hint("Grouping timed out.", model)) from None
+                    raise ValueError(
+                        _group_error_hint(f"Grouping timed out with {model_name}.", model)
+                    ) from None
                 raise ValueError("Grouping timed out. Select fewer files or pick manually.") from None
             raise ValueError("Generation timed out. Enter a message or leave it blank.") from None
         except ValueError:
@@ -393,17 +409,7 @@ def _run_opencode(diff, *, system, prompt, agent_name, title, grouping=False):
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 chunks.append(part["text"])
     if errors:
-        msg = _error_message(errors[0], model)
-        if grouping and model != MODEL:
-            status = errors[0].get("status")
-            err_type = errors[0].get("type")
-            if status == 404:
-                msg = _group_error_hint("Model unavailable.", model)
-            elif status == 429 or err_type == "provider.free-limit":
-                msg = _group_error_hint("OpenCode rate limit.", model)
-            else:
-                msg = _group_error_hint("Grouping request failed.", model)
-        raise ValueError(msg)
+        raise ValueError(_error_message(errors[0], model, model_name=model_name, grouping=grouping))
     if result.returncode != 0:
         if grouping:
             raise ValueError(_group_error_hint("Grouping request failed.", model))
@@ -431,10 +437,22 @@ def _strip_hunk_context(diff):
     return re.sub(r"^(@@ .*? @@).*", r"\1", diff, flags=re.MULTILINE)
 
 
+def _is_sensitive_path(repo, path):
+    if not path:
+        return False
+    if repo.is_repo_metadata(path) or repo.is_sensitive(path):
+        return True
+    if PRIVATE_NAME.search(path) or SUBJECT_SECRET.search(path) or has_high_entropy_blob(path):
+        return True
+    return bool(secret_scan.scan_text_bytes(path.encode("utf-8", errors="ignore")))
+
+
 def _diff_issue(diff):
     if "Binary files " in diff or "GIT binary patch" in diff or "\ufffd" in diff or "\0" in diff:
         return "binary"
     lines = changed_lines(diff)
+    if any(len(line) > MAX_DIFF_LINE_CHARS for line in lines):
+        return "binary"
     hunk_findings = secret_scan.scan_text_bytes("\n".join(lines).encode("utf-8", errors="ignore"))
     if hunk_findings or any(DIFF_SECRET.search(line) or has_high_entropy_blob(line) for line in lines):
         return "sensitive"
@@ -614,11 +632,56 @@ def suggest(repo, paths):
             if p
         ]
         require(
-            not any(
-                repo.is_sensitive(p) or PRIVATE_NAME.search(p) or SUBJECT_SECRET.search(p) for p in names
-            ),
+            not any(_is_sensitive_path(repo, p) for p in names),
             "Sensitive path in selection.",
         )
+        local_head = cand["local_head"]
+        if local_head:
+            sens_check = lambda p: _is_sensitive_path(repo, p)
+            has_sens_head, sens_oids = repo.sensitive_head_info(local_head, sens_check)
+            all_origins = {}
+            for entry in cand.get("entries", ()):
+                if entry.get("original"):
+                    all_origins.setdefault(entry["path"], []).append((entry["original"], ""))
+            for idx_file in (cand.get("frozen_index"), index):
+                if not idx_file:
+                    continue
+                detected = repo.detect_rename_copy_origins(
+                    idx_file, local_head, find_copies_harder=has_sens_head
+                )
+                for p, pair in detected.items():
+                    all_origins.setdefault(p, []).append(pair)
+            require(
+                not any(
+                    sens_check(o_path) or (o_oid and o_oid in sens_oids)
+                    for p in names
+                    for o_path, o_oid in all_origins.get(p, ())
+                ),
+                "Sensitive path in selection.",
+            )
+            if sens_oids:
+                from repository import _parse_diff_raw_z
+
+                raw_diff = repo.git_names(
+                    "diff",
+                    "--cached",
+                    "--raw",
+                    "--full-index",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "-z",
+                    *base_ref,
+                    index=index,
+                    no_replace=True,
+                )
+                require(
+                    not any(
+                        item.get("new_oid") in sens_oids or item.get("old_oid") in sens_oids
+                        for item in _parse_diff_raw_z(raw_diff)
+                    ),
+                    "Sensitive path in selection.",
+                )
         diff = repo.git(
             "diff",
             "--cached",
@@ -648,17 +711,15 @@ def suggest(repo, paths):
 def suggest_groups(repo, paths):
     unique_paths = list(dict.fromkeys(paths))
     require(len(unique_paths) >= 2, "Select at least two files to group.")
-    inspected = repo.group_candidates(unique_paths)
+    inspected = repo.group_candidates(
+        unique_paths, is_sensitive_path=lambda p: _is_sensitive_path(repo, p)
+    )
     not_sent = list(inspected["not_sent"])
     safe_items = []
     for item in inspected["candidates"]:
         path = item["path"]
         orig = item.get("original", "")
-        if (
-            PRIVATE_NAME.search(path)
-            or SUBJECT_SECRET.search(path)
-            or (orig and (PRIVATE_NAME.search(orig) or SUBJECT_SECRET.search(orig)))
-        ):
+        if _is_sensitive_path(repo, path) or (orig and _is_sensitive_path(repo, orig)):
             not_sent.append({"path": path, "reason": "sensitive"})
             continue
         cleaned_diff = _strip_hunk_context(item["diff"])
@@ -687,11 +748,20 @@ def suggest_groups(repo, paths):
         require(
             len(only["diff"].encode("utf-8")) <= MAX_DIFF_BYTES, "Select fewer changes for a suggestion."
         )
-        model = chosen_model()
-        try:
-            subject = generate(only["diff"])
-        except ValueError as exc:
-            raise ValueError(_group_error_hint(str(exc), model)) from None
+        raw, model = _run_opencode(
+            only["diff"],
+            system=SYSTEM,
+            prompt=PROMPT,
+            agent_name="subject",
+            title="Commit subject",
+            grouping=True,
+        )
+        subject = ""
+        if raw.strip():
+            try:
+                subject = _clean_subject(raw)
+            except ValueError:
+                subject = ""
         return {
             "groups": [{"subject": subject, "files": [only["path"]]}],
             "not_sent": bounded_not_sent,
