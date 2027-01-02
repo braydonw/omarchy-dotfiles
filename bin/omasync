@@ -1634,6 +1634,7 @@ def _remember_name(key, action, scope):
         known={*saved.get("aur", []), *apps.recorded_aur()},
         saved_in_scope=saved_in_scope,
         pinned=cfg.lasting_pins(scope),
+        scope=scope,
     )
 
 

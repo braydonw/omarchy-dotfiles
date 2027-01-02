@@ -186,10 +186,10 @@ for action in ("install", "remove", "ignore", "forget"):
         for installed in ({"emacs": "emacs"}, both, {}):
             self.fake_pacman(installed=installed, repository=both)
             self.config.write_text("version = 1\n")
-            for scope in ("shared", "local"):
+            for scope, suffix in (("shared", ""), ("local", " local")):
                 failure = self.remember("emacs", "install", scope, fail=True)
                 self.assertIn("apps.install reads emacs as omarchy-emacs", failure)
-                self.assertIn("omasync apps remember emacs packages", failure)
+                self.assertIn(f"omasync apps remember emacs packages{suffix}.", failure)
             for action in ("remove", "ignore"):
                 failure = self.remember("emacs", action, fail=True)
                 self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
@@ -204,9 +204,108 @@ for action in ("install", "remove", "ignore", "forget"):
         self.config.write_text('[apps]\ninstall = ["emacs"]\n')
         self.remember("emacs", "install", fail=True)
         self.remember("emacs", "packages")
+        self.assertEqual((self.saved("packages"), self.saved("install")), (["emacs"], []))
         self.assertEqual([x for x in self.cli("plan") if x["kind"] == "install"], [])
         self.remember("emacs", "forget")
         self.assertEqual((self.saved("packages"), self.saved("install")), ([], []))
+
+    def test_a_pin_in_another_file_keeps_its_meaning(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed={"emacs": "emacs"}, repository=both)
+        local = self.write(".config/omasync/local.toml", "")
+        self.config.write_text('[apps]\npackages = ["emacs"]\n')
+        for action in ("remove", "ignore"):  # A shared pin always reaches local settings.
+            self.assertEqual(self.remember("emacs", action, "local"), "emacs")
+            self.assertEqual(tomllib.loads(local.read_text())["apps"][action], ["emacs"])
+        # A local choice to install still means this package after the shared pin is gone.
+        self.assertEqual(self.remember("emacs", "install", "local"), "emacs")
+        self.assertEqual(tomllib.loads(local.read_text())["apps"]["packages"], ["emacs"])
+        self.remember("emacs", "forget", "shared")
+        self.assertEqual([x for x in self.cli("plan") if x["kind"] == "install"], [])
+        # A pin in the active profile is gone after a switch to another profile.
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local.write_text('[machine]\nprofile = "desk"\n')
+        for action in ("install", "remove", "ignore"):
+            failure = self.remember("emacs", action, "local", fail=True)
+            self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
+
+    def test_ignoring_a_failed_install_never_ignores_another_app(self):
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
+        local = self.write(".config/omasync/local.toml", "")
+        for start in (
+            '[machine]\nprofile = "desk"\n',
+            '[apps]\npackages = ["emacs"]\n',
+        ):
+            local.write_text(start)
+            self.py("""
+import apps, configuration as c
+def fail(*args):
+    raise apps.InstallError("omarchy exited with 1")
+apps.apply = fail
+c.operations = lambda *a, **kw: [dict(kind="install", name="emacs", app={})]
+c.refresh_custom_icons = lambda: None
+before, asked = c.LOCAL.read_text(), []
+def recover(key, error):
+    asked.append(error)
+    return "ignore" if len(asked) == 1 else "skip"
+result = c.apply(None, lambda msg: None, lambda items: items, recover)
+assert result["skipped"] == ["emacs"], result
+assert len(asked) == 2 and "aliases omarchy-emacs" in asked[1], asked
+assert c.LOCAL.read_text() == before
+asked.clear()
+def stop(key, error):
+    asked.append(error)
+    return "ignore" if len(asked) == 1 else "stop"
+try:
+    c.apply(None, lambda msg: None, lambda items: items, stop)
+except apps.InstallError as exc:
+    assert "exited with 1" in str(exc)
+else:
+    raise AssertionError("ignored failure without consent")
+""")
+
+    def test_names_known_from_the_aur_or_a_displayed_name(self):
+        self.py("""
+import apps
+emacs = dict(name="omarchy-emacs", display_name="Emacs", search_aliases=["omarchy-emacs", "emacs"],
+    route=["editor", "emacs"], installer_kind="omarchy", installed=False)
+plain = dict(name="emacs", display_name="Emacs (pacman)", search_aliases=["emacs"], route=[],
+    installer_kind="package", installed=True)
+apps.enriched_catalog = lambda: {}
+apps.defaults = lambda: set()
+apps.run = lambda *a, **kw: ""
+apps.pacman_sync_lookup = lambda key: (
+    ("found", f"Name : {key}") if key in ("emacs", "omarchy-emacs") else ("not_found", ""))
+apps.sync_db_findings = lambda: []
+def refused(*args, **kw):
+    try:
+        apps.saved_name(*args, **kw)
+    except ValueError as exc:
+        return str(exc)
+    raise AssertionError(args)
+# The suggested command saves the same package that the refusal names.
+for scope, command in (("shared", "emacs packages."), ("desk", "emacs packages desk.")):
+    assert command in refused([emacs], "emacs", "install", known={"emacs"}, scope=scope)
+assert apps.saved_name([emacs], "emacs", "packages", known={"emacs"}) == "emacs"
+assert apps.saved_name([emacs], "emacs", "packages") == "omarchy-emacs"
+# Clearing by displayed name clears the entry, and never another app's choice.
+assert apps.saved_name([plain], "Emacs (pacman)", "forget", saved_in_scope={"emacs"}) == "emacs"
+assert "Nothing is saved for the emacs package" in refused([plain], "Emacs (pacman)", "forget")
+# A broken database cannot tell packages from aur, so it refuses instead of guessing.
+apps.pacman_sync_lookup = lambda key: ("error", "broken")
+apps.sync_db_findings = lambda: ["extra.db is missing"]
+assert "omarchy-update" in refused([plain], "emacs", "install")
+assert "Manage the emacs package directly" in refused([plain], "emacs", "remove")
+assert apps.saved_name([plain], "emacs", "forget") == "emacs"
+""")
+
+    def test_an_older_duplicate_entry_does_not_mark_the_other_app(self):
+        self.config.write_text('[apps]\ninstall = ["emacs"]\npackages = ["emacs"]\n')
+        self.py("""
+import configuration as c
+prov = c.config_with_provenance()[1]
+assert "omarchy-emacs" not in prov and prov["emacs"]["literal"], prov
+""")
 
     def test_an_aur_package_named_like_another_app_points_to_the_aur_choice(self):
         self.fake_pacman(installed={"hex": "hex"}, repository={"hex-bin": "hex-bin"})
@@ -218,6 +317,7 @@ for action in ("install", "remove", "ignore", "forget"):
             self.assertIn("omasync apps remember hex aur", failure)
             for action in ("remove", "ignore"):
                 self.assertIn("reads hex as hex-bin", self.remember("hex", action, fail=True))
+            self.config.write_text('[apps]\ninstall = ["hex"]\n')  # Saved by an older version.
             self.assertEqual(self.remember("hex", "aur"), "hex")
             self.assertEqual(self.cli("plan"), [])
             self.assertEqual(self.remember("hex", "install"), "hex")  # Already literal.
