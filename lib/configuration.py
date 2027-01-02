@@ -1048,6 +1048,16 @@ def _protected_removal(row):
     }
 
 
+def _manual_removal(row):
+    """Explain a saved removal that Omasync cannot run automatically."""
+    return {
+        "kind": "remove-manual",
+        "advisory": True,
+        "name": row["name"],
+        "value": "Omasync cannot uninstall this app. Remove it manually, for example with its own uninstaller.",
+    }
+
+
 def operations(cfg, provenance=None):
     result = []
     extra_snap = extras.snapshot()
@@ -1071,8 +1081,8 @@ def operations(cfg, provenance=None):
             r["desired"] == "install" and r.get("change")
         ):
             if r["desired"] == "remove" and not apps.can_remove(r):
-                if r.get("protected") and not r["name"].startswith("launcher:"):
-                    result.append(_protected_removal(r))
+                if not r["name"].startswith("launcher:"):
+                    result.append(_protected_removal(r) if r.get("protected") else _manual_removal(r))
                 continue
             if r["desired"] == "install" and not apps.can_install(r):
                 continue

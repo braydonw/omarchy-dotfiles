@@ -699,6 +699,95 @@ assert mod._plan_note([{{"kind": "info", "advisory": True}}, {{"kind": "plugin-d
 assert "omasync apply" in mod._plan_note([{{"kind": "info", "advisory": True}}, {{"kind": "install"}}], [])
 """)
 
+    def test_the_plan_explains_a_saved_removal_that_omasync_cannot_uninstall(self):
+        self.fake_pacman(
+            installed={
+                k: k
+                for k in (
+                    "ember",
+                    "git",
+                    "mangohud",
+                    "gamescope",
+                    "gamemode",
+                    "lib32-mangohud",
+                    "lib32-gamemode",
+                    "t3code-nightly-bin",
+                )
+            }
+        )
+        commands = json.dumps(
+            {
+                "commands": [
+                    {"group": "install", "hidden": False, "name": "dev-env", "args": "<node|ruby>"},
+                    {"group": "install", "hidden": False, "name": "gaming tools", "args": ""},
+                    {"group": "install", "hidden": False, "name": "gaming battlenet", "args": ""},
+                    {"group": "install", "hidden": False, "name": "ai t3 code", "args": ""},
+                ]
+            }
+        )
+        omarchy = self.base / "fake-pacman/omarchy"
+        omarchy.write_text(
+            f"#!/bin/sh\ncase \"$1\" in\nregion) echo us ;;\ncommands) printf '%s\\n' '{commands}' ;;\nesac\n"
+        )
+        omarchy.chmod(0o755)
+        mise = self.base / "fake-pacman/mise"
+        mise.write_text("#!/bin/sh\necho bitwarden\n")
+        mise.chmod(0o755)
+        self.write(".config/mise/conf.d/omasync-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
+        mise_node = self.home / ".local/share/mise/installs/node/22.0.0"
+        mise_node.mkdir(parents=True)
+        for name in ("bitwarden-cli", "dev-node", "gaming-tools", "t3code-bin", "battlenet"):
+            self.assertEqual(self.remember(name, "remove"), name)
+        # battlenet is not installed here, so only installed unremovable apps appear.
+        plan = self.cli("plan")
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in plan],
+            [
+                ("remove-manual", "bitwarden-cli"),
+                ("remove-manual", "dev-node"),
+                ("remove-manual", "gaming-tools"),
+                ("remove-manual", "t3code-bin"),
+            ],
+        )
+        self.assertTrue(all(r.get("advisory") is True for r in plan))
+        self.assertTrue(all("uninstaller" in r["value"] for r in plan))
+        text = self.cmd(CLI, "plan")
+        for needle in (
+            "remove-manual",
+            "bitwarden-cli",
+            "dev-node",
+            "gaming-tools",
+            "t3code-bin",
+            "uninstaller",
+        ):
+            self.assertIn(needle, text)
+        self.assertNotIn("omasync apply", text)
+        # Advisory rows are never run or counted as applied.
+        self.assertEqual(self.cli("--yes", "apply")["applied"], 0)
+        apply_text = self.cmd(CLI, "--yes", "apply")
+        for name in ("bitwarden-cli", "dev-node", "gaming-tools", "t3code-bin"):
+            self.assertIn(f"advisory {name}", apply_text)
+        # Protected packages get their own row, and unrecognized launchers stay omitted.
+        self.shortcut("Mica", "mica --open")
+        self.config.write_text(
+            'version = 1\n[apps]\nremove = ["dev-node", "git", "ember"]\n'
+            '[launchers.omarchy]\nremove = ["Mica"]\n'
+        )
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan")],
+            [("remove-manual", "dev-node"), ("package-protected", "git"), ("remove", "ember")],
+        )
+        self.assertIn("omasync apply", self.cmd(CLI, "plan"))
+        # A profile choice shows up when previewing that profile, and clears once uninstalled.
+        self.config.write_text("version = 1\n")
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\nremove = ["dev-node"]\n')
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan", "desk")],
+            [("remove-manual", "dev-node")],
+        )
+        mise_node.rmdir()
+        self.assertEqual(self.cli("plan", "desk"), [])
+
     def test_completion_offers_timer_and_its_actions(self):
         for words, expected in (
             ("omasync tim", ["timer"]),
