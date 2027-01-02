@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- The README explains how to reload a linked checkout and how to set up a development clone.
+
 ## [0.16.0] - 2027-01-01
 
 ### Added

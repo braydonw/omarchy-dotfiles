@@ -5,7 +5,7 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 ## Development workflow
 
 - `main` holds releases only, because `omarchy plugin update` installs it. Every commit on `main` is `Release vX.Y.Z: short overview`, with no pull request number. Never push to it directly.
-- `dev` holds finished work for the next release. Branch from `origin/dev` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `dev` with a plain title that says what changed.
+- `dev` holds finished work for the next release. Branch from `origin/dev` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `dev` with a plain title that says what changed. If a new worktree starts from `main`, run `git remote set-head origin dev` in the main checkout.
 - `~/Projects/omasync` is the normal live checkout and stays on `dev`. Do not edit it while working in a worktree.
 - Agents may commit to and push their own branch, open pull requests, and file issues without asking. Merging, tagging, releasing, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit, merge, and tag, and set it per command.
 - Check UI changes offscreen. Run `scripts/live preview` only when the user asks: it runs the branch against their real dotfiles, and only one checkout can be live. Run `scripts/live reset` from the main checkout before removing that worktree.

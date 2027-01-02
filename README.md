@@ -372,13 +372,15 @@ Each local reminder appears once while its condition remains true. A checkpoint 
 
 Divergence alone does not establish a merge conflict. Pull checks again before making changes and only fast-forwards.
 
-`omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and reload the shell plugins.
+`omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and run `omarchy restart shell`.
 
 Before uninstalling, disable `omasync.timer` with `systemctl --user disable --now omasync.timer`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 
-Work happens on branches from `dev`. `main` holds releases only. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches from `dev`. `main` holds releases only. In a development clone, run `git remote set-head origin dev` once so T3 Code starts worktrees and pull requests from `dev`.
+
+The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v
