@@ -2153,7 +2153,7 @@ Item {
       const label = shown(dash, "feature/x")
       verify(label)
       compare(label.tip, "1.2.3 feature/x")
-      // A longName name shrinks instead of widening the panel.
+      // A long name shrinks instead of widening the panel.
       const longName = "feature/" + "long-".repeat(40)
       const crowded = Object.assign({}, s, { branch: "dotfiles-" + longName, profile: longName, ahead: 200, behind: 80 })
       for (const branch of ["main", longName]) {
