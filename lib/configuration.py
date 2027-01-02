@@ -813,7 +813,16 @@ def remember(
             raise ValueError(f"Install {target} manually or pin a concrete package under apps.packages.")
     changes = {}
     # One layer holds one choice per package, whichever of its names was saved.
-    same = apps.same_package(target, (x for k in SCHEMA["apps"] for x in old.get(k, [])))
+    # An entry that is read as another app, such as emacs for omarchy-emacs, is not one of them.
+    same = apps.same_package(
+        target,
+        (
+            x
+            for k in SCHEMA["apps"]
+            for x in old.get(k, [])
+            if identity("apps", x, k, pinned=old_pinned) == x
+        ),
+    )
     if action == "forget":
         # When the two names disagree, clearing one keeps the other's choice.
         saved = {

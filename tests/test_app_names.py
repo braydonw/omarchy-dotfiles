@@ -149,6 +149,15 @@ for action in ("install", "remove", "ignore", "forget"):
             self.config.write_text(f'[apps]\ninstall = ["{name}"]\n')
             self.remember("sample-editor", "forget")
             self.assertEqual(self.saved("install"), [name])
+        # The same holds when the typed name is an Omarchy default, saved or not.
+        self.fake_pacman(
+            repository={"sample-editor": "emacs", "emacs": "emacs", "omarchy-emacs": "omarchy-emacs"},
+            defaults=["sample-editor"],
+        )
+        for before, after in (('"emacs"', ["emacs"]), ('"emacs", "sample-editor"', ["emacs"])):
+            self.config.write_text(f"[apps]\ninstall = [{before}]\n")
+            self.remember("sample-editor", "forget")
+            self.assertEqual(self.saved("install"), after)
         # A pin on this machine does not reach the other machines that read the shared file.
         local = self.write(".config/omasync/local.toml", '[apps]\npackages = ["emacs"]\n')
         self.config.write_text("version = 1\n")
