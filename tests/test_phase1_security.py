@@ -315,12 +315,27 @@ class Phase1SecurityTests(unittest.TestCase):
     def test_preview_fails_like_fetch_when_origin_does_not_track_the_branch(self):
         remote = self.setup_remote()
         self.git("push", str(remote), "main")
-        for refspec in ("+refs/heads/other:refs/remotes/origin/other", "+refs/heads/*:refs/remotes/x/*"):
-            self.git("config", "remote.origin.fetch", refspec)
+        default = "+refs/heads/*:refs/remotes/origin/*"
+        for refspecs in (
+            (),
+            ("+refs/heads/other:refs/remotes/origin/other",),
+            ("+refs/heads/*:refs/remotes/x/*",),
+            (default, "^refs/heads/main"),
+            ("^refs/heads/m*", default),
+        ):
+            self.git("config", "--replace-all", "remote.origin.fetch", "cleared")
+            self.git("config", "--unset-all", "remote.origin.fetch")
+            for refspec in refspecs:
+                self.git("config", "--add", "remote.origin.fetch", refspec)
             self.cli("fetch", fail=True)
             err = self.preview("pull", "--dry-run", fail=True)["failure"]
-            self.assertIn("remote.origin.fetch", err)
-        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+            self.assertIn("remote.origin.fetch", err, refspecs)
+        self.git("config", "--replace-all", "remote.origin.fetch", default)
+        # Leftover merge settings are replaced when the upstream is set, so they do not matter.
+        self.git("config", "branch.main.merge", "refs/heads/other")
+        previewed = self.preview("pull", "--dry-run")["status"]["upstream"]
+        self.assertEqual((previewed, self.cli("fetch")["upstream"]), ("origin/main", "origin/main"))
+        self.git("branch", "--unset-upstream")
         self.git("branch", "-m", "main", "a=b")
         self.git("push", str(remote), "a=b")
         self.assertEqual(self.preview("pull", "--dry-run")["status"]["upstream"], "origin/a=b")

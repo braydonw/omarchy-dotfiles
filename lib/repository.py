@@ -1575,18 +1575,22 @@ class Repo:
         )
 
     def _tracks_origin(self, branch):
-        """Return whether Git would accept origin/<branch> as the branch's upstream."""
-        env = self._git_env()
-        # Unlike `git -c`, these variables allow any branch name, including one with "=".
-        env.update(
-            GIT_CONFIG_COUNT="2",
-            GIT_CONFIG_KEY_0=f"branch.{branch}.remote",
-            GIT_CONFIG_VALUE_0="origin",
-            GIT_CONFIG_KEY_1=f"branch.{branch}.merge",
-            GIT_CONFIG_VALUE_1=f"refs/heads/{branch}",
-        )
-        cmd = self._git_cmd(["for-each-ref", "--format=%(upstream)", "refs/heads/" + branch])
-        return run(*cmd, env=env, replace_env=True) == "refs/remotes/origin/" + branch
+        """Return whether origin's fetch settings let Git set origin/<branch> as the upstream."""
+        source = "refs/heads/" + branch
+        tracked = False
+        for spec in self.git("config", "--get-all", "remote.origin.fetch", check=False).splitlines():
+            pattern, _, target = spec.lstrip("+^").partition(":")
+            start, star, end = pattern.partition("*")
+            if star and len(source) >= len(start + end):
+                if not (source.startswith(start) and source.endswith(end)):
+                    continue
+                target = target.replace("*", source[len(start) : len(source) - len(end)], 1)
+            elif pattern != source:
+                continue
+            if spec.startswith("^"):
+                return False
+            tracked = tracked or target == "refs/remotes/origin/" + branch
+        return tracked
 
     def _preview_fetch(self):
         """Return the status and origin tip that fetch() would save. Needs _preview_objects()."""
