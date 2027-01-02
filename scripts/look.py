@@ -213,6 +213,34 @@ def resolve_theme_dir(theme, real_home, omarchy_path):
     raise ValueError(f"No theme {theme!r} with a colors.toml.")
 
 
+def _ensure_safe_dir(root, rel_parts):
+    """Ensure every directory component under root exists as a real directory, never a symlink."""
+    root_resolved = root.resolve()
+    cur = root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink in disposable home: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"Expected directory in disposable home: {cur}")
+        cur.mkdir(exist_ok=True)
+        if not cur.resolve().is_relative_to(root_resolved):
+            raise ValueError(f"Path escapes disposable home: {cur}")
+    return cur
+
+
+def _ensure_safe_file(root, directory, name):
+    """Ensure a target file inside directory is not a symlink or directory before writing/unlinking."""
+    target = directory / name
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlink in disposable home: {target}")
+    if target.is_dir():
+        raise ValueError(f"Expected file in disposable home: {target}")
+    if not target.parent.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Path escapes disposable home: {target}")
+    return target
+
+
 def populate_home(
     fake_home,
     real_home,
@@ -226,15 +254,14 @@ def populate_home(
     if theme is not None or apply_defaults:
         theme_dir = resolve_theme_dir(theme, real_home, omarchy_path)
         if theme_dir is not None:
-            dst_theme = fake_home / ".local/state/omarchy/current/theme"
-            dst_theme.mkdir(parents=True, exist_ok=True)
+            dst_theme = _ensure_safe_dir(fake_home, (".local", "state", "omarchy", "current", "theme"))
             for name in ("colors.toml", "shell.toml"):
+                dst_file = _ensure_safe_file(fake_home, dst_theme, name)
                 src = theme_dir / name
                 if src.is_file():
-                    shutil.copy2(src, dst_theme / name)
-                elif (dst_theme / name).exists():
-                    (dst_theme / name).unlink()
-    dst_config = fake_home / ".config/omarchy"
+                    shutil.copy2(src, dst_file)
+                elif dst_file.exists():
+                    dst_file.unlink()
     if language is not None:
         locales = supported_languages(omarchy_path)
         if locales is not None:
@@ -242,11 +269,13 @@ def populate_home(
                 raise ValueError(f"Unsupported Omarchy language code: {language!r}")
         elif not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z0-9]+)?", language):
             raise ValueError(f"Invalid language code: {language!r}")
-        dst_config.mkdir(parents=True, exist_ok=True)
-        (dst_config / "language").write_text(f"{language}\n", encoding="utf-8")
+        dst_config = _ensure_safe_dir(fake_home, (".config", "omarchy"))
+        dst_lang = _ensure_safe_file(fake_home, dst_config, "language")
+        dst_lang.write_text(f"{language}\n", encoding="utf-8")
     elif apply_defaults:
-        dst_config.mkdir(parents=True, exist_ok=True)
-        (dst_config / "language").write_text("en\n", encoding="utf-8")
+        dst_config = _ensure_safe_dir(fake_home, (".config", "omarchy"))
+        dst_lang = _ensure_safe_file(fake_home, dst_config, "language")
+        dst_lang.write_text("en\n", encoding="utf-8")
 
 
 def strip_png_metadata(path):
@@ -453,7 +482,7 @@ ShellRoot {{
           captureNow()
           return
         }}
-        if (now - root.startedAt >= {max_wait_ms}) {{
+        if (root.readyAt === 0 && now - root.startedAt >= {max_wait_ms}) {{
           failAndQuit("panel did not finish loading before capture")
           return
         }}
@@ -649,6 +678,8 @@ def main(argv=None):
             raise ValueError("--timeout must be at least 1 second.")
         if args.delay < 0:
             raise ValueError("--delay must be 0 or greater.")
+        if args.delay >= args.timeout * 1000:
+            raise ValueError("--delay must be shorter than --timeout.")
         out_path = None
         if args.out is not None:
             if not args.out.strip():
@@ -737,10 +768,8 @@ def main(argv=None):
         match = re.search(r"PREVIEW_SAVED (\d+x\d+) (\d+x\d+)", log_text)
         size, implicit = (match.group(1), match.group(2)) if match else ("", "")
         problems = collect_problems(log_text, plugin_dir, implicit=implicit, panel_mode=args.panel)
-        if returncode != 0:
-            problems.append(f"quickshell exited with status {returncode}")
 
-        if not match or not shot_path.is_file() or shot_path.stat().st_size == 0:
+        if returncode != 0 or not match or not shot_path.is_file() or shot_path.stat().st_size == 0:
             print("The widget didn't render.", file=sys.stderr)
             for problem in collect_problems(
                 log_text, plugin_dir, implicit=implicit, panel_mode=args.panel, include_general=True

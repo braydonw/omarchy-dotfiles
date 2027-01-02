@@ -671,6 +671,16 @@ class LookTests(unittest.TestCase):
             self.assertEqual(iso["XDG_RUNTIME_DIR"], str(root / "runtime"))
             self.assertEqual(iso["GIT_CONFIG_GLOBAL"], os.devnull)
 
+            # Default runtime_dir stays inside home with 0700 permissions, and git=False still scrubs GIT_*.
+            default_home = root / "isolated-home"
+            default_home.mkdir()
+            iso_nogit = test_omasync.isolated_env(default_home, base_env=dirty, git=False)
+            self.assertEqual(iso_nogit["XDG_RUNTIME_DIR"], str(default_home / ".runtime"))
+            self.assertEqual((default_home / ".runtime").stat().st_mode & 0o777, 0o700)
+            self.assertNotIn("GIT_INDEX_FILE", iso_nogit)
+            self.assertNotIn("GIT_DIR", iso_nogit)
+            self.assertNotIn("GIT_CONFIG_GLOBAL", iso_nogit)
+
             qt_env = test_omasync.headless_qt_env(root / "home", base_env=dirty)
             for key in (*test_omasync.HEADLESS_QT_ENV_DROP, "GIT_INDEX_FILE", "GIT_DIR"):
                 self.assertNotIn(key, qt_env)
@@ -778,6 +788,33 @@ class LookTests(unittest.TestCase):
                 with self.subTest(language=bad_lang), self.assertRaises(ValueError):
                     look.populate_home(fake_home, real_home, omarchy, language=bad_lang)
 
+            # Symlinked parent directories or files inside a copied --home must be rejected without writing outside.
+            outside = root / "outside"
+            outside.mkdir()
+            outside_lang = outside / "language"
+            outside_lang.write_text("fr\n", encoding="utf-8")
+            outside_colors = outside / "colors.toml"
+            outside_colors.write_text('background = "#abcdef"\n', encoding="utf-8")
+            outside_shell = outside / "shell.toml"
+            outside_shell.write_text("[bar]\n", encoding="utf-8")
+
+            sym_parent = root / "sym-parent"
+            (sym_parent / ".config").mkdir(parents=True)
+            (sym_parent / ".config/omarchy").symlink_to(outside)
+            with self.assertRaises(ValueError):
+                look.populate_home(sym_parent, real_home, omarchy, language="da", apply_defaults=False)
+            self.assertEqual(outside_lang.read_text(encoding="utf-8"), "fr\n")
+
+            sym_file = root / "sym-file"
+            theme_dst = sym_file / ".local/state/omarchy/current/theme"
+            theme_dst.mkdir(parents=True)
+            (theme_dst / "colors.toml").symlink_to(outside_colors)
+            (theme_dst / "shell.toml").symlink_to(outside_shell)
+            with self.assertRaises(ValueError):
+                look.populate_home(sym_file, real_home, omarchy, theme="miasma", apply_defaults=False)
+            self.assertEqual(outside_colors.read_text(encoding="utf-8"), 'background = "#abcdef"\n')
+            self.assertTrue(outside_shell.exists())
+
     def test_plugin_entry_rejects_traversal_and_malformed_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             plugin = Path(tmp) / "plugin"
@@ -851,6 +888,7 @@ class LookTests(unittest.TestCase):
                 [str(ROOT), "--out", str(link)],
                 [str(ROOT), "--out", str(root)],
                 [str(ROOT), "--delay", "-1"],
+                [str(ROOT), "--delay", "5000", "--timeout", "5"],
             ):
                 with self.subTest(args=bad_args), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(look.main(bad_args), 2)
@@ -900,7 +938,8 @@ class LookTests(unittest.TestCase):
             self.assertEqual(refused.returncode, 2)
             self.assertIn("disposable directory", refused.stderr)
 
-            # Non-zero quickshell exit fails even when PNG and marker exist.
+            # Non-zero quickshell exit fails and preserves any existing --out file.
+            out_png.write_bytes(b"existing-png")
             proc = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "scripts/look.py"), str(ROOT), "--out", str(out_png)],
                 env=env,
@@ -911,6 +950,7 @@ class LookTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("quickshell exited with status 7", proc.stdout + proc.stderr)
+            self.assertEqual(out_png.read_bytes(), b"existing-png")
 
     @unittest.skipUnless(
         shutil.which("quickshell")

@@ -36,14 +36,13 @@ HEADLESS_QT_ENV_DROP = (
 def isolated_env(home, runtime_dir=None, base_env=None, *, git=True, extra=None):
     """Build a test environment isolated from live display, D-Bus, runtime sockets, and ambient Git vars."""
     source = os.environ if base_env is None else base_env
-    env = {
-        k: v
-        for k, v in source.items()
-        if k not in DISPLAY_ENV_DROP and not (git and k.startswith("GIT_"))
-    }
+    env = {k: v for k, v in source.items() if k not in DISPLAY_ENV_DROP and not k.startswith("GIT_")}
     home_path = Path(home)
-    runtime_path = Path(runtime_dir) if runtime_dir is not None else home_path.parent / "runtime"
+    runtime_path = Path(runtime_dir) if runtime_dir is not None else home_path / ".runtime"
+    if runtime_path.is_symlink():
+        raise ValueError(f"runtime_dir must not be a symlink: {runtime_path}")
     runtime_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(runtime_path, 0o700)
     env["HOME"] = str(home_path)
     env["XDG_CONFIG_HOME"] = str(home_path / ".config")
     env["XDG_DATA_HOME"] = str(home_path / ".local/share")

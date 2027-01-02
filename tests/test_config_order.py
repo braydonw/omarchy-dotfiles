@@ -68,7 +68,8 @@ class ConfigOrderTests(unittest.TestCase):
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
-        cls.home = Path(temp.name)
+        cls.home = Path(temp.name) / "home"
+        cls.home.mkdir()
         cls.worker = subprocess.Popen(
             [
                 sys.executable,
@@ -330,8 +331,9 @@ for line in sys.stdin:
         self.assertEqual(self.headings(enabled), CANONICAL)
         data = tomllib.loads(enabled)
         self.assertEqual(list(data["defaults"]), ["agent", "browser", "dictation", "editor", "terminal"])
-        with tempfile.TemporaryDirectory() as home:
-            config = Path(home, ".config/omasync")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            config = home / ".config/omasync"
             task = config / "setup" / data["setup"]["run"][0]
             task.mkdir(parents=True)
             (task / "install").write_text("#!/bin/sh\n")
