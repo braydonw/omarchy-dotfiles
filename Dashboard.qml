@@ -138,8 +138,13 @@ Item {
   property var readArgs: []
   property var deferredRead: null
   property bool pendingRefreshAfterMutation: false
+  property var activeCommitPaths: []
+  property bool activeCommitFromReview: false
   readonly property var actions: {
-    if (composing) return ["cancel","confirm","publish"]
+    if (composing) {
+      if (review.groupingActive && review.hasNextGroup) return ["cancel","skipGroup","confirm"]
+      return ["cancel","confirm","publish"]
+    }
     if (pending) return pending.requiresVisibilityAck ? ["cancel","acknowledgePush"] : ["cancel","confirm"]
     if (detail && planReady && !problem) return ["back","apply"]
     if (detail || problem) return ["back"]
@@ -174,7 +179,7 @@ Item {
     return actionIcons[key] || ""
   }
   function actionTip(key) {
-    if (key === "keep" || key === "exclude" || key === "skip") return t("tip." + key)
+    if (key === "keep" || key === "exclude" || key === "skip" || key === "skipGroup") return t("tip." + key)
     if (key === "save") return t(launcherIconEditing ? "tip.saveIcon" : "tip.save")
     if (key === "forget" && (tab === 1 || tab === 2) && item) {
       const saved = savedPreferenceAction(item, scope)
@@ -506,6 +511,7 @@ Item {
     if (readWorker.running) readWorker.cancel()
     if (!mutationWorker.running) pendingRefreshAfterMutation = false
     helpOpen=false; item=null; clearCheckpointFiles(); setPending(null); composing=false; stepUpAfterAction=false
+    review.clearPlan()
     review.error = ""
     folder=""; folderInfo=({}); folderForward=[]; appPath=[]; appPathHistory=[]; appForward=[]; settingsForward=""
     const nextTab=(n+tabs.length)%tabs.length
@@ -678,7 +684,15 @@ Item {
     actionFocus=0
   }
   function _dismissModal() {
+    const returnToReview = !!(pending && pending.returnToReview)
     setPending(null)
+    if (returnToReview) {
+      composing = true
+      actionFocus = -1
+      forceActiveFocus()
+      return
+    }
+    if (composing) review.clearPlan()
     composing = false
     if (pendingRefreshAfterMutation && !mutationWorker.running) {
       pendingRefreshAfterMutation = false
@@ -734,6 +748,7 @@ Item {
       if (page.tab === 0 && page.sub === 0) page.captureCursor(0)
     }
     function onSummaryChanged() {
+      if (page.composing && Array.isArray(page.s && page.s.files)) review.syncLiveChanges(page.s.files)
       if (page.tab === 0 && page.sub === 0) Qt.callLater(() => page.restoreCursor(0))
     }
   }
@@ -894,8 +909,18 @@ Item {
         })
         actionFocus = 0
       } else if (data.action === "checkpoint-files") {
-        const targetArgs = reviewFlags.concat(["checkpoint-files","--",ctx.subject || ""], ctx.picked || data.files)
+        if (ctx.checkStale && review.hasStaleDigests(data.file_oids)) {
+          review.markStaleDigests(data.file_oids)
+          composing = true
+          actionFocus = -1
+          forceActiveFocus()
+          return
+        }
+        const pickedFiles = ctx.picked || data.files
+        const targetArgs = reviewFlags.concat(["checkpoint-files","--",ctx.subject || ""], pickedFiles)
         if (!notesList.length && !warnList.length && ctx.autoConfirm) {
+          activeCommitPaths = pickedFiles
+          activeCommitFromReview = !!ctx.returnToReview
           Qt.callLater(() => page.ask("done", targetArgs))
         } else {
           setPending({
@@ -903,17 +928,27 @@ Item {
             lockout: hasWarnings,
             warnings: warnList,
             notes: notesList,
+            returnToReview: !!ctx.returnToReview,
+            committedPaths: pickedFiles,
             description: t("confirmCheckpointFiles").arg(data.files.join("\n"))
           })
           composing = false
           actionFocus = 0
         }
       } else if (data.action === "checkpoint-push") {
+        if (ctx.checkStale && review.hasStaleDigests(data.file_oids)) {
+          review.markStaleDigests(data.file_oids)
+          composing = true
+          actionFocus = -1
+          forceActiveFocus()
+          return
+        }
         const description = strings.tn("confirmCheckpointPush", data.ahead)
           .arg(Commons.I18n.formatNumber(data.ahead))
           .arg(data.branch)
           + "\n\n" + data.files.join("\n")
-        const tail = ["checkpoint-push","--",ctx.subject || ""].concat(ctx.picked || data.files)
+        const pickedFiles = ctx.picked || data.files
+        const tail = ["checkpoint-push","--",ctx.subject || ""].concat(pickedFiles)
         setPending({
           args: ["--yes"].concat(reviewFlags, tail),
           ackArgs: ["--yes"].concat(reviewFlags, ["--allow-unknown-visibility"], tail),
@@ -921,6 +956,8 @@ Item {
           lockout: hasWarnings,
           warnings: warnList,
           notes: notesList,
+          returnToReview: !!ctx.returnToReview,
+          committedPaths: pickedFiles,
           description: description
         })
         composing = false
@@ -993,9 +1030,25 @@ Item {
     }
   }
   function handleMutationSuccess(data) {
+    const committedPaths = activeCommitPaths
+    const fromReview = activeCommitFromReview
+    activeCommitPaths = []
+    activeCommitFromReview = false
     if (tab === 1 && item) pendingAppFocusKey = AppGroups.rowKey(item)
     else if (tab === 2 && item) pendingExtrasFocusKey = AppGroups.rowKey(item)
     else captureCursor(tab)
+    if (fromReview && !data?.push_error && review.groupingActive && review.hasNextGroup) {
+      if (review.advanceAfterCommit(committedPaths)) {
+        composing = true
+        item = null
+        selected = []
+        actionFocus = -1
+        pendingRefreshAfterMutation = false
+        host.refresh()
+        return
+      }
+    }
+    review.clearPlan()
     composing = false; item = null; selected = []; actionFocus = -1
     const stepUp = stepUpAfterAction
     stepUpAfterAction = false
@@ -1092,6 +1145,7 @@ Item {
     if (busy) return
     if (a==="previous") { if (offset > 0) loadPage(Math.max(0, offset - 250), true); return }
     if (a==="next") { if (more) loadPage(offset + 250, true); return }
+    if (a==="skipGroup") { if (composing) review.skipGroup(); return }
     if (a==="commit") {
       composing=true
       const matches = sub===0 && query && !selected.length ? filterRows(s.files) : s.files
@@ -1102,10 +1156,11 @@ Item {
       if (composing) {
         if (!review.canSave) return
         if (a==="publish") {
-          previewContext = { subject: review.subject, picked: review.picked }
+          if (!review.isLastGroup) return
+          previewContext = { subject: review.subject, picked: review.picked, checkStale: true, returnToReview: true }
           ask("preview", ["checkpoint-push","--dry-run","--",review.subject].concat(review.picked))
         } else {
-          previewContext = { subject: review.subject, picked: review.picked, autoConfirm: true }
+          previewContext = { subject: review.subject, picked: review.picked, autoConfirm: true, checkStale: true, returnToReview: true }
           ask("preview", ["checkpoint-files","--dry-run","--",review.subject].concat(review.picked))
         }
       } else if (pending) {
@@ -1114,6 +1169,8 @@ Item {
         if (pending.requiresVisibilityAck && a !== "acknowledgePush") return
         const args = a === "acknowledgePush" && pending.ackArgs ? pending.ackArgs : pending.args
         stepUpAfterAction=!!pending.stepUp
+        activeCommitPaths = pending.committedPaths || []
+        activeCommitFromReview = !!pending.returnToReview
         setPending(null); actionFocus=-1
         ask("done",args)
       }
@@ -1181,19 +1238,27 @@ Item {
     const dx=k===Qt.Key_Left?-1:k===Qt.Key_Right?1:0
     const dy=k===Qt.Key_Up?-1:k===Qt.Key_Down?1:0
     const ctrl=!!(event.modifiers & Qt.ControlModifier)
+    const shift=!!(event.modifiers & Qt.ShiftModifier)
     event.accepted=true
     if (k===Qt.Key_Escape) { back(); return }
     if (k===Qt.Key_Question && !search.activeFocus && !review.entering) { toggleHelp(); return }
     if (helpOpen) { help.scroll(dy || (k===Qt.Key_PageDown?6:k===Qt.Key_PageUp?-6:0)); return }
     if (event.isAutoRepeat && !dy && !dx) return
     if (composing && ctrl && [Qt.Key_Return,Qt.Key_Enter].includes(k)) {
-      action(event.modifiers & Qt.ShiftModifier ? "publish" : "confirm")
+      if (!shift) action("confirm")
+      else if (review.isLastGroup) action("publish")
       return
     }
     if (browsing && tab===0 && ready && !search.activeFocus && !busy) {
       if (sub===0 && event.modifiers===Qt.NoModifier && (k===Qt.Key_C || k===Qt.Key_G)) {
         action("commit")
         if (k===Qt.Key_G) review.generate()
+        return
+      }
+      if (sub===0 && event.modifiers===Qt.ShiftModifier && k===Qt.Key_G) {
+        action("commit")
+        if (review.canGroup) review.group()
+        else review.notice = t("tip.groupNeedTwo")
         return
       }
       if (event.modifiers===Qt.NoModifier && k===Qt.Key_P) { action("push"); return }
@@ -1210,11 +1275,11 @@ Item {
       actionFocus=focusedAction ? (actionFocus+d+actions.length)%actions.length : d<0 ? actions.length-1 : 0
     } else if (k===Qt.Key_Return || k===Qt.Key_Enter) {
       if (focusedAction) action(focusedAction)
-      else if (composing) review.toggle(review.changes[review.currentIndex])
+      else if (composing) review.toggle(review.currentChange)
       else if (browsingCheckpoint) openCheckpointFile(checkpointView.current)
       else if (!browsing) back()
       else openRow(list.current)
-    } else if (composing) review.handle(k,dy,ctrl)
+    } else if (composing) review.handle(k,dy,ctrl,shift)
     else if (k===Qt.Key_Backspace && tab===3 && item && !modal) back()
     else if (browsingCheckpoint) {
       if (dy) { actionFocus=-1; checkpointView.move(dy) }
@@ -1305,6 +1370,14 @@ Item {
       page.host.fetching = false
       page.stepUpAfterAction = false
       if (err && err.outcome === "cancelled") {
+        const fromReview = page.activeCommitFromReview
+        page.activeCommitPaths = []
+        page.activeCommitFromReview = false
+        if (fromReview) {
+          page.composing = true
+          page.actionFocus = -1
+          page.forceActiveFocus()
+        }
         if (page.pendingRefreshAfterMutation) {
           page.pendingRefreshAfterMutation = false
           Qt.callLater(() => page.refresh(true))
@@ -1312,6 +1385,9 @@ Item {
         return
       }
       if (err && err.data && err.data.push_error) {
+        page.activeCommitPaths = []
+        page.activeCommitFromReview = false
+        review.clearPlan()
         page.composing = false
         page.item = null
         page.selected = []
@@ -1321,8 +1397,12 @@ Item {
         Qt.callLater(() => page.refresh(true))
         return
       }
+      const fromReview = page.activeCommitFromReview
+      page.activeCommitPaths = []
+      page.activeCommitFromReview = false
       page.pendingRefreshAfterMutation = false
-      if (page.composing) {
+      if (page.composing || fromReview) {
+        page.composing = true
         review.error = (err && (err.failure || err.what)) || page.t("failed")
       } else {
         page.setProblem(err)
@@ -1898,7 +1978,7 @@ Item {
                       (parent.modelData!=="next" || page.more) &&
                       (parent.modelData!=="save" || page.canSaveLauncher()) &&
                       (!page.pending || !page.confirmLocked || !["confirm","acknowledgePush"].includes(parent.modelData)) &&
-                      (!page.composing || parent.modelData==="cancel" || review.canSave))
+                      (!page.composing || parent.modelData==="cancel" || (parent.modelData==="skipGroup" ? review.canSkip : review.canSave)))
             onClicked: page.action(parent.modelData)
           }
         }

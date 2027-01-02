@@ -52,7 +52,7 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   diff [file] | add|stage|unstage|untrack|untrack-ignore|ignore|unignore|discard FILE ...
   checkpoint [message] [--staged] | history [file] | compare HASH [file]
   show HASH [file] (files a checkpoint changed, or one file's diff)
-  checkpoint-files -- MESSAGE FILE ... | suggest -- FILE ... (online)
+  checkpoint-files -- MESSAGE FILE ... | suggest [--groups] -- FILE ... (online)
   checkpoint-push -- MESSAGE FILE ... | models | settings model ID
   restore HASH [file ...] | fetch | pull | push | sync [message]
   setup | doctor [--permissions] | validate | plan [profile] | apply
@@ -68,7 +68,7 @@ HELP = """Omasync · all paths are relative to $HOME, from any directory
   plugins keep|skip|forget TARGET [SCOPE] | plugins install|remove TARGET
   defaults [save browser|terminal|editor|dictation|agent|all [SCOPE]]
   settings [checks off|30m|1h|4h] | timer [status|enable] | audit [save] | edit FILE
-Options: --json, --panel, --dry-run, --yes (review before using), --staged,
+Options: --json, --panel, --dry-run, --yes (review before using), --staged, --groups,
   --expect-review TOKEN, --allow-secrets, --allow-binary,
   --allow-public, --allow-unknown-visibility, --permissions, --trust-plugins"""
 READ = {
@@ -1127,9 +1127,13 @@ def main(o):
     if o.dry_run and op == "defaults" and args:
         require(arg == "save" and len(args) in (2, 3), "Use defaults save NAME|all [SCOPE]")
         return cfg.save_defaults(*args[1:], dry_run=True)
+    groups = bool(getattr(o, "groups", False))
+    if groups and op != "suggest":
+        raise ValueError("--groups is only valid with suggest.")
     if o.dry_run and op not in READ and op not in PREVIEWABLE_MUTATIONS:
+        preview_args = [op, "--groups", *args] if op == "suggest" and groups else [op, *args]
         return {
-            "preview": [op, *args],
+            "preview": preview_args,
             "status": repo.status(),
             "note": "No files, packages, or remotes changed.",
         }
@@ -1490,6 +1494,10 @@ def main(o):
             allow_unknown_visibility=o.allow_unknown_visibility,
         )
     if op == "suggest":
+        if groups:
+            from suggestion import suggest_groups
+
+            return suggest_groups(repo, args)
         from suggestion import suggest
 
         return suggest(repo, args)
@@ -1773,6 +1781,24 @@ def show(value, *, preview=False):
                 note = f"{row['scope']} has {row['saved']}"
             lines.append(f"{row['name']}: {row['current'] or '—'} ({note})")
         return clean("\n".join(lines))
+    if isinstance(value, dict) and "groups" in value and "model" in value:
+        lines = []
+        groups = value["groups"]
+        total = len(groups)
+        for idx, grp in enumerate(groups, 1):
+            subj = grp.get("subject") or ("Ungrouped" if grp.get("ungrouped") else "(no message)")
+            lines.append(f"Group {idx}/{total}: {subj}")
+            for path in grp.get("files", []):
+                lines.append(f"  {path}")
+        not_sent = value.get("not_sent") or []
+        not_sent_count = int(value.get("not_sent_count", len(not_sent)) or 0)
+        if not_sent or not_sent_count:
+            lines.append("Not sent (excluded from online request):")
+            for item in not_sent:
+                lines.append(f"  {item['path']} ({item['reason']})")
+            if not_sent_count > len(not_sent):
+                lines.append(f"  ... and {not_sent_count - len(not_sent)} more")
+        return clean("\n".join(lines))
     if isinstance(value, dict) and "findings" in value and "profile" in value:
         lines = [f"{value['profile']}  {value.get('repo', '')}".strip()]
         if value["findings"]:
@@ -1793,6 +1819,7 @@ def cli():
         "panel",
         "yes",
         "staged",
+        "groups",
         "dry-run",
         "terminal",
         "allow-secrets",

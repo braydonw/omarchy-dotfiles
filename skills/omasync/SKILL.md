@@ -30,7 +30,7 @@ omasync plan --json
 - Keep `local.toml`, `~/.local/state/omasync/`, and the plugin checkout outside the Git index.
 - Preview mutating commands with `--dry-run`: repository file, checkpoint, restore, and sync mutations return a canonical `review_token` that can be revalidated with `--expect-review`, whereas `setup`, `plan`, `apps`, `plugins`, and `themes` `--dry-run` commands return structured previews without a review token, except `apps remember` on a custom launcher. Review before passing `--yes`, running package transactions, pushing, or running destructive commands (`discard`, `restore`, `audit save`, `themes remove`, `plugins remove`). Standalone `--yes` never bypasses credential (`--allow-secrets`), binary/oversized (`--allow-binary`), GitHub visibility (`--allow-public`, `--allow-unknown-visibility`), setup task, or unsandboxed plugin (`--trust-plugins`) gates; `--trust-plugins` with `--yes` is required for noninteractive plugin installs across `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`.
 - Plugin and theme removals refuse the active theme, symlinked folders, linked development checkouts or worktrees, Omasync itself, manifest or folder mismatches, ambiguous URL matches, dirty, untracked, or ignored checkouts, stashed changes, and unpublished local commits or branches, and leave saved `[plugins]`/`[themes]` configuration intact. Git themes never activate via `omarchy-theme-set` during install; use `omarchy theme set` yourself after review.
-- Never run `omasync suggest` unless the user explicitly asks to send the selected diff to the free OpenCode model. Check `omasync models` for free choices. Model selection stays local.
+- Never run `omasync suggest` (with or without `--groups`) unless the user explicitly asks to send the selected diff to the free OpenCode model. Check `omasync models` for free choices. Model selection stays local.
 - Pulls are fast-forward only. On branch divergence, show both sides and agree on an integration plan first.
 - Preserve the existing user timer state and remote interval unless asked to change them. With the timer installed, local checks run every two minutes and `origin` is fetched every 30 minutes by default. Fetches never apply changes.
 - `omasync settings checks off|30m|1h|4h` writes `[sync].check_interval` in shared `config.toml`. Profile and local overrides win. Compare `checks` (effective) and `sharedChecks` in `omasync settings --json`. The timer reads pulled preferences on its next tick.
@@ -41,7 +41,7 @@ omasync plan --json
 
 ## CLI reference
 
-Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
+Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1 envelope used by the desktop panel), `--dry-run` (preview without changes), `--staged` (staged-only checkpoint, including partially staged files), `--groups` (propose reviewed file groups and subjects with `suggest`), `--yes` (noninteractive confirmation after review), `--permissions` (list all tracked `0600` files in `omasync doctor`), `--trust-plugins` (explicitly confirm unsandboxed plugin installs with `--yes` for `apply`, `setup`, `profile use`, `plugins install`, and `apps install plugin:...`), `--expect-review TOKEN`, `--allow-secrets`, `--allow-binary`, `--allow-public`, and `--allow-unknown-visibility`.
 
 ### Files and history
 
@@ -54,9 +54,10 @@ Common flags: `--json` (structured CLI output), `--panel` (bounded ASCII-only v1
 
 ### Checkpoints and sync
 
-- `omasync checkpoint [MESSAGE] [--staged]` (commits all tracked changes unless `--staged` is given)
+- `omasync checkpoint [MESSAGE] [--staged]` (commits all tracked changes unless `--staged` is given; `--staged` accepts partially staged files such as hunks staged with `git add -p` or `lazygit`, while keeping unstaged worktree edits intact)
 - `omasync checkpoint-files -- "Message" FILE ...` (commits only the reviewed subset; leave the subject blank for a local summary)
 - `omasync checkpoint-push -- "Message" FILE ...` (only when authorized to checkpoint and push all outgoing commits; if push fails, check local history before retrying)
+- `omasync suggest [--groups] -- FILE ...` (online via verified free OpenCode models; `--groups` proposes reviewed file groups and commit subjects, excludes sensitive, binary, and partially staged files from the online request, and never commits)
 - `omasync fetch`, `omasync pull`, `omasync push`, and `omasync sync [MESSAGE]`
 
 ### Profiles, apps, and settings

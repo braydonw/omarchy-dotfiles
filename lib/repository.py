@@ -306,6 +306,12 @@ def owner_only_warning(paths, *, limit=6):
     return OWNER_ONLY_NOTE + shown
 
 
+def _entry_digest(status, mode, oid):
+    if status == "D" or not oid or oid == ZERO_OID:
+        return "deleted"
+    return f"{mode}:{oid}"
+
+
 def _parse_diff_raw_z(raw):
     """Parse `git diff --raw --full-index --no-abbrev --no-renames -z` output."""
     parts = raw.split("\0")
@@ -2317,6 +2323,7 @@ class Repo:
             row_map = {r["name"]: r for r in rows}
 
             staged_paths = []
+            staged_delete_paths = []
             edit_paths = []
             add_paths = []
             selected_entries = []
@@ -2335,8 +2342,10 @@ class Repo:
                     orig = ""
                     if x == "R":
                         orig = self.staged_deletion(row["original"])
-                        staged_paths.append(orig)
-                    if x != " ":
+                        staged_delete_paths.append(orig)
+                    if x == "D":
+                        staged_delete_paths.append(path)
+                    elif x != " ":
                         staged_paths.append(path)
                     elif y == "A":
                         add_paths.append(path)
@@ -2356,16 +2365,16 @@ class Repo:
                     orig = row.get("original", "")
                     if staged_only and x == " ":
                         continue
-                    if x != " " and y != " ":
+                    if not staged_only and x != " " and y != " ":
                         raise ValueError(f"Review partially staged file: {path}")
                     if x == "D":
                         path = self.staged_deletion(path)
-                        staged_paths.append(path)
+                        staged_delete_paths.append(path)
                     elif x != " ":
                         path = self.check_file(path)
                         if x == "R":
                             orig = self.staged_deletion(orig)
-                            staged_paths.append(orig)
+                            staged_delete_paths.append(orig)
                         staged_paths.append(path)
                     elif y == "A":
                         path = self.check_file(path)
@@ -2379,7 +2388,11 @@ class Repo:
                     "No staged changes." if staged_only else "No changes to checkpoint.",
                 )
 
-            all_selected = list(dict.fromkeys(staged_paths + edit_paths + add_paths))
+            staged_set = set(staged_paths)
+            delete_only_paths = [p for p in dict.fromkeys(staged_delete_paths) if p not in staged_set]
+            all_selected = list(
+                dict.fromkeys(staged_delete_paths + staged_paths + edit_paths + add_paths)
+            )
             pre_real_index = self._real_index_snapshot(all_selected, index=frozen_index)
 
             index = Path(tmp) / "index"
@@ -2387,8 +2400,10 @@ class Repo:
                 self.git("read-tree", local_head, index=index, no_replace=True)
             else:
                 self.git("read-tree", "--empty", index=index, no_replace=True)
+            to_remove = list(dict.fromkeys(staged_delete_paths + staged_paths))
+            if to_remove:
+                self.git("update-index", "--force-remove", "--", *to_remove, index=index)
             if staged_paths:
-                self.git("update-index", "--force-remove", "--", *staged_paths, index=index)
                 staged_info_lines = []
                 for p in dict.fromkeys(staged_paths):
                     entry = pre_real_index.get(p)
@@ -2423,9 +2438,15 @@ class Repo:
             diff_items = _parse_diff_raw_z(diff_raw)
             pending = [item["path"] for item in diff_items]
             require(pending, "No staged changes.")
-            expected_set = set(staged_paths + edit_paths + add_paths)
+            expected_set = set(staged_delete_paths + staged_paths + edit_paths + add_paths)
             if paths is not None:
                 require(set(pending) == expected_set, "Selection changed. Refresh first.")
+            diff_status_by_path = {item["path"]: item["status"] for item in diff_items}
+            for p in delete_only_paths:
+                require(
+                    diff_status_by_path.get(p) == "D",
+                    f"Staged deletion changed before commit. Refresh: {p}",
+                )
 
             blob_entries = []
             added_or_modified = []
@@ -2461,7 +2482,12 @@ class Repo:
             for path, orig, code in sorted(selected_entries):
                 di = diff_by_path.get(path)
                 is_deletion = code[0] == "D" or (di is not None and di["status"] == "D")
-                wt_sig = {"deleted": True} if is_deletion else _worktree_signature(path)
+                if is_deletion:
+                    wt_sig = {"deleted": True}
+                elif staged_only:
+                    wt_sig = {"staged_only": True}
+                else:
+                    wt_sig = _worktree_signature(path)
                 real_entry = real_index_snapshot.get(path)
                 orig_real_entry = real_index_snapshot.get(orig) if orig else None
                 bound_entries.append(
@@ -2479,6 +2505,17 @@ class Repo:
                     }
                 )
 
+            file_oids = {
+                entry["path"]: _entry_digest(
+                    diff_by_path[entry["path"]]["status"]
+                    if entry["path"] in diff_by_path
+                    else entry["code"][0],
+                    entry["index_mode"],
+                    entry["index_oid"],
+                )
+                for entry in bound_entries
+            }
+
             warnings = []
             o_warn = owner_only_warning(added_or_modified)
             if o_warn:
@@ -2492,11 +2529,290 @@ class Repo:
                 "real_index_snapshot": real_index_snapshot,
                 "df_conflict_snapshot": df_conflict_snapshot,
                 "files": [p for p, _, _ in selected_entries],
+                "file_oids": file_oids,
                 "candidate_tree": candidate_tree,
                 "entries": bound_entries,
                 "notes": scan_meta["notes"],
                 "warnings": warnings,
             }
+
+    def group_candidates(self, paths):
+        """Inspect selected files in a read-only temp index for online grouping without committing."""
+        require(
+            not any(
+                (self.path / marker).exists()
+                for marker in (
+                    "MERGE_HEAD",
+                    "CHERRY_PICK_HEAD",
+                    "REVERT_HEAD",
+                    "rebase-merge",
+                    "rebase-apply",
+                )
+            ),
+            "Finish the Git operation before grouping changes.",
+        )
+        unique_paths = list(dict.fromkeys(paths))
+        require(unique_paths, "Select at least one file.")
+        local_head = self.head_oid()
+        with tempfile.TemporaryDirectory(dir=self.path) as tmp:
+            frozen_index = Path(tmp) / "real-index"
+            self._copy_real_index(frozen_index)
+            require(not self.git("ls-files", "-u", index=frozen_index), "Resolve conflicts first.")
+            rows = self.files(index=frozen_index)
+            row_map = {r["name"]: r for r in rows}
+
+            staged_paths = []
+            staged_delete_paths = []
+            edit_paths = []
+            add_paths = []
+            eligible_paths = []
+            orig_by_path = {}
+            code_by_path = {}
+            not_sent = []
+
+            for path in unique_paths:
+                require(path in row_map, f"Changes moved or disappeared. Refresh: {path}")
+                row = row_map[path]
+                x, y = row["code"]
+                if x != " " and y != " ":
+                    not_sent.append({"path": path, "reason": "partial"})
+                    continue
+                if self.is_repo_metadata(path) or self.is_sensitive(path):
+                    not_sent.append({"path": path, "reason": "sensitive"})
+                    continue
+                orig = row.get("original", "")
+                if x in ("R", "C") and orig and (self.is_repo_metadata(orig) or self.is_sensitive(orig)):
+                    not_sent.append({"path": path, "reason": "sensitive"})
+                    continue
+                if x == "D":
+                    checked = self.staged_deletion(path)
+                    staged_delete_paths.append(checked)
+                elif x != " ":
+                    checked = self.check_file(path)
+                    if x == "R" and orig:
+                        staged_delete_paths.append(self.staged_deletion(orig))
+                    staged_paths.append(checked)
+                elif y == "A":
+                    checked = self.check_file(path)
+                    add_paths.append(checked)
+                else:
+                    checked = self.check_file(path)
+                    edit_paths.append(checked)
+                eligible_paths.append(checked)
+                code_by_path[checked] = row["code"]
+                if orig:
+                    orig_by_path[checked] = orig
+
+            if not eligible_paths:
+                return {"candidates": [], "not_sent": not_sent}
+
+            all_selected = list(
+                dict.fromkeys(staged_delete_paths + staged_paths + edit_paths + add_paths)
+            )
+            pre_real_index = self._real_index_snapshot(all_selected, index=frozen_index)
+
+            def _build_temp_index(target_index, chosen_paths):
+                chosen_set = set(chosen_paths)
+                del_list = [p for p in staged_delete_paths if p in chosen_set]
+                for p in chosen_paths:
+                    if code_by_path.get(p, "  ")[0] == "R" and p in orig_by_path:
+                        del_list.append(orig_by_path[p])
+                stg_list = [p for p in staged_paths if p in chosen_set]
+                edt_list = [p for p in edit_paths if p in chosen_set]
+                add_list = [p for p in add_paths if p in chosen_set]
+                if local_head:
+                    self.git("read-tree", local_head, index=target_index, no_replace=True)
+                else:
+                    self.git("read-tree", "--empty", index=target_index, no_replace=True)
+                remove_list = list(dict.fromkeys(del_list + stg_list))
+                if remove_list:
+                    self.git("update-index", "--force-remove", "--", *remove_list, index=target_index)
+                if stg_list:
+                    staged_info_lines = []
+                    for p in dict.fromkeys(stg_list):
+                        entry = pre_real_index.get(p)
+                        if entry is not None:
+                            require(len(entry) == 2, f"Resolve conflicts first: {p}")
+                            mode, oid = entry
+                            staged_info_lines.append(f"{mode} {oid} 0\t{p}")
+                    if staged_info_lines:
+                        payload = os.fsencode("\0".join(staged_info_lines) + "\0")
+                        self.git(
+                            "update-index",
+                            "-z",
+                            "--index-info",
+                            index=target_index,
+                            data=payload,
+                            no_replace=True,
+                        )
+                if edt_list:
+                    self.git("add", "-u", "--", *edt_list, index=target_index, no_replace=True)
+                if add_list:
+                    self.git("add", "--", *add_list, index=target_index, no_replace=True)
+                return set(del_list + stg_list + edt_list + add_list)
+
+            index = Path(tmp) / "index"
+            expected_set = _build_temp_index(index, eligible_paths)
+
+            base_ref = [local_head] if local_head else []
+            diff_raw = self.git_names(
+                "diff",
+                "--cached",
+                "--raw",
+                "--full-index",
+                "--no-abbrev",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+                *base_ref,
+                index=index,
+                no_replace=True,
+            )
+            diff_items = _parse_diff_raw_z(diff_raw)
+            diff_by_path = {item["path"]: item for item in diff_items}
+            require(
+                set(diff_by_path) == expected_set,
+                "Selection changed or has a file/folder conflict. Refresh first.",
+            )
+
+            # Scan each non-deleted blob individually so one binary or secret file never blocks others.
+            blob_reasons = {}
+            blob_entries = []
+            for path in eligible_paths:
+                item = diff_by_path.get(path)
+                if not item or item["status"] == "D":
+                    continue
+                oid = item["new_oid"]
+                mode = item["new_mode"]
+                require(mode != "160000", f"Gitlink/submodule is not allowed: {path}")
+                if oid and oid != ZERO_OID:
+                    blob_entries.append((oid, path, mode))
+            if blob_entries:
+                read_res = self.read_blobs([oid for oid, _, _ in blob_entries])
+                missing_set = set(read_res["missing"])
+                non_blob_set = set(read_res["non_blob"])
+                oversized_set = set(read_res["oversized"])
+                blobs = read_res["blobs"]
+                if missing_set or non_blob_set:
+                    bad = [
+                        path
+                        for oid, path, _ in blob_entries
+                        if oid in missing_set or oid in non_blob_set
+                    ]
+                    raise ValueError(
+                        "Unexpected missing or non-blob Git object during scan: "
+                        + ", ".join(clean(p) for p in bad[:6])
+                    )
+                for oid, path, mode in blob_entries:
+                    if oid in oversized_set or oid not in blobs:
+                        blob_reasons[path] = "binary"
+                        continue
+                    res = secret_scan.inspect_blob(path, blobs[oid], mode=mode)
+                    status = res["status"]
+                    if status == "gitlink":
+                        raise ValueError(res["reason"])
+                    if status in ("secret", "secret_and_binary"):
+                        blob_reasons[path] = "sensitive"
+                    elif status in ("binary", "oversized", "icon"):
+                        blob_reasons[path] = "binary"
+
+            safe_for_diff = [p for p in eligible_paths if p not in blob_reasons and p in diff_by_path]
+            for path in eligible_paths:
+                if path in blob_reasons:
+                    not_sent.append({"path": path, "reason": blob_reasons[path]})
+
+            if not safe_for_diff:
+                return {"candidates": [], "not_sent": not_sent}
+
+            # Rebuild a clean index containing only safe_for_diff when any blob was excluded so
+            # excluded binary/oversized/sensitive paths (including D/F descendants) can never enter git diff.
+            diff_index = index
+            safe_diff_items = diff_items
+            if blob_reasons:
+                diff_index = Path(tmp) / "safe-index"
+                safe_expected = _build_temp_index(diff_index, safe_for_diff)
+                safe_raw = self.git_names(
+                    "diff",
+                    "--cached",
+                    "--raw",
+                    "--full-index",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "-z",
+                    *base_ref,
+                    index=diff_index,
+                    no_replace=True,
+                )
+                safe_diff_items = _parse_diff_raw_z(safe_raw)
+                require(
+                    {item["path"] for item in safe_diff_items} == safe_expected,
+                    "Selection changed or has a file/folder conflict. Refresh first.",
+                )
+
+            full_diff = self.git(
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--cached",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--unified=0",
+                "--inter-hunk-context=0",
+                *base_ref,
+                index=diff_index,
+                no_replace=True,
+            )
+            safe_set = set(safe_for_diff)
+            diff_map = {}
+            cur_path = None
+            cur_lines = []
+            ordered_paths = [item["path"] for item in safe_diff_items]
+            path_set = set(ordered_paths)
+
+            def _flush_section():
+                if cur_path is not None and cur_path in safe_set:
+                    if cur_path in diff_map:
+                        diff_map[cur_path] += "\n" + "\n".join(cur_lines)
+                    else:
+                        diff_map[cur_path] = "\n".join(cur_lines)
+
+            for line in full_diff.split("\n"):
+                if line.startswith("diff --git "):
+                    _flush_section()
+                    cur_path = None
+                    cur_lines = [line]
+                    rest = line[len("diff --git ") :]
+                    for candidate_p in ordered_paths:
+                        if rest == f"a/{candidate_p} b/{candidate_p}":
+                            cur_path = candidate_p
+                            break
+                    require(
+                        cur_path is not None and cur_path in path_set,
+                        "Unexpected diff entry during grouping. Refresh first.",
+                    )
+                elif cur_lines:
+                    cur_lines.append(line)
+            _flush_section()
+
+            candidates = []
+            for path in safe_for_diff:
+                item = diff_by_path[path]
+                candidates.append(
+                    {
+                        "path": path,
+                        "original": orig_by_path.get(path, ""),
+                        "status": item["status"],
+                        "digest": _entry_digest(item["status"], item["new_mode"], item["new_oid"]),
+                        "diff": diff_map.get(path, ""),
+                    }
+                )
+            return {"candidates": candidates, "not_sent": not_sent}
 
     def _real_index_snapshot(self, paths, *, index=None):
         """Return {path: (mode, oid) or None} from the Git index for the given paths."""
@@ -2733,7 +3049,7 @@ class Repo:
             )
             for entry in cand.get("entries", ()):
                 wt = entry.get("worktree")
-                if wt and not wt.get("deleted"):
+                if wt and not wt.get("deleted") and not wt.get("staged_only"):
                     require(
                         _worktree_signature(entry["path"]) == wt,
                         "Selected files changed after review. Preview again.",
@@ -2794,6 +3110,7 @@ class Repo:
                 "action": action,
                 "branch": cand["branch"],
                 "files": cand["files"],
+                "file_oids": cand["file_oids"],
                 "candidate_tree_oid": cand["candidate_tree"],
                 "review_token": compute_review_token(snapshot),
                 "warnings": cand["warnings"],
@@ -3017,6 +3334,7 @@ class Repo:
                 "ahead": len(push_ctx["outgoing_oids"]) + 1,
                 "dest_absent": not bool(push_ctx["dest_tip"]),
                 "files": cand["files"],
+                "file_oids": cand["file_oids"],
                 "candidate_tree_oid": cand["candidate_tree"],
                 "visibility": push_ctx["visibility"],
                 "warnings": cand["warnings"] + push_ctx["warnings"],
