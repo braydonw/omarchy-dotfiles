@@ -1029,8 +1029,8 @@ def classify_package(
             return (cat_path, display, _dedupe_aliases(key, display, aliases))
     elif curated := _CURATED_CATEGORIES.get(key) or _CURATED_CATEGORIES.get(provider):
         cat_path = list(curated)
-    elif key.startswith(_SYSTEM_FAMILIES):
-        cat_path = _guess_category(key, app_type)  # Even when it ships a settings window.
+    elif (provider or key).startswith(_SYSTEM_FAMILIES):
+        cat_path = _guess_category(provider or key, app_type)  # Even when it ships a settings window.
 
     meta = None
     if (
@@ -1042,7 +1042,7 @@ def classify_package(
         meta = _read_desktop_metadata(provider or key, version, local_db, applications_dir)
     desktop_name = meta[1] if meta else ""
     if cat_path is None:
-        cat_path = meta[0] if meta else _guess_category(key, app_type)
+        cat_path = meta[0] if meta else _guess_category(provider or key, app_type)
     display = _package_label(
         key, cat_path, known, desktop_name, provider, (catalog_entry or {}).get("display_name") or key
     )

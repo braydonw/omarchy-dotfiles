@@ -712,6 +712,15 @@ def _remember_launcher(
     return result
 
 
+def lasting_pins(scope):
+    """Return the exact package names that a choice saved in this scope can always rely on.
+
+    The active profile's pins do not count, because a local choice outlives a profile switch.
+    """
+    tables = [load(file).get("apps", {}) for file in {SHARED, layer(scope)}]
+    return {item for table in tables for group in ("aur", "packages") for item in table.get(group, [])}
+
+
 def remember(
     key,
     action,
@@ -813,7 +822,17 @@ def remember(
             raise ValueError(f"Install {target} manually or pin a concrete package under apps.packages.")
     changes = {}
     # One layer holds one choice per package, whichever of its names was saved.
-    same = apps.same_package(target, (x for k in SCHEMA["apps"] for x in old.get(k, [])))
+    # An entry that is read as another app, such as emacs for omarchy-emacs, is not one of them.
+    lasting = lasting_pins(scope)
+    same = apps.same_package(
+        target,
+        (
+            x
+            for k in SCHEMA["apps"]
+            for x in old.get(k, [])
+            if identity("apps", x, k, pinned=lasting) == x
+        ),
+    )
     if action == "forget":
         # When the two names disagree, clearing one keeps the other's choice.
         saved = {
