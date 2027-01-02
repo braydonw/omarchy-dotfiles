@@ -1288,7 +1288,9 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
-    if action == "remove" and row.get("protected"):
+    # A plugin or theme matched by its displayed name is not a package. Saving it has its own error.
+    extra = saved.startswith(("plugin:", "theme:"))
+    if action == "remove" and row.get("protected") and not extra:
         _refuse_protected_removal(row.get("provider") or saved)
 
     def misread(name):

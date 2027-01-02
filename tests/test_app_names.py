@@ -334,6 +334,22 @@ assert apps.saved_name([omarchy_emacs], "emacs", "packages") == "omarchy-emacs"
         for action in ("install", "ignore", "forget"):
             self.assertEqual(self.remember("git", action), "git")
         self.assertEqual(self.saved("remove"), ["ember"])
+        # So is one that the settings file pins to the AUR.
+        self.write(".local/state/omasync/aur.json", "[]")
+        self.config.write_text('version = 1\n[apps]\naur = ["yay-bin"]\n')
+        self.assertIn("protected package", self.remember("yay-bin", "remove", fail=True))
+        # Omasync's own plugin is protected too, but it is not a package.
+        manifest = '{"id": "braydonw.omasync", "name": "Omasync", "version": "1.0.0"}'
+        plugin = self.write(".config/omarchy/plugins/braydonw.omasync/manifest.json", manifest).parent
+        self.cmd("git", "init", "-q", str(plugin))
+        self.cmd(
+            *("git", "-C", str(plugin), "remote", "add", "origin"),
+            "https://github.com/braydonw/omasync",
+        )
+        self.config.write_text(
+            'version = 1\n[plugins]\ninstall = ["https://github.com/braydonw/omasync"]\n'
+        )
+        self.assertEqual(self.remember("Omasync", "remove", fail=True), "Unknown preference")
 
     def test_the_plan_explains_a_saved_removal_of_a_protected_package(self):
         self.fake_pacman(
@@ -359,6 +375,12 @@ assert apps.saved_name([omarchy_emacs], "emacs", "packages") == "omarchy-emacs"
             self.cli(*command.split()[1:])
         self.assertEqual(self.cli("plan"), [])
         self.assertNotIn("yay", local.read_text())
+        # A choice in a profile that is not active names that profile.
+        desk = self.write(".config/omasync/profiles/desk.toml", '[apps]\nremove = ["git"]\n')
+        (row,) = self.cli("plan", "desk")
+        self.assertIn("omasync apps remember git forget desk", row["value"])
+        self.cli("apps", "remember", "git", "forget", "desk")
+        self.assertNotIn("git", desk.read_text())
         self.config.write_text('version = 1\n[apps]\nremove = ["ember", "yay-bin"]\n')
         self.assertEqual(
             [(r["kind"], r["name"]) for r in self.cli("plan")],
