@@ -1894,14 +1894,7 @@ def cli():
             or (o.command == "defaults" and not o.args)
             or (
                 o.command in ("themes", "plugins")
-                and (
-                    not o.args
-                    or o.args[0] in ("list", "all", "unmanaged")
-                    or (
-                        o.dry_run
-                        and o.args[0] in ("install", "remove", "adopt", "keep", "skip", "forget")
-                    )
-                )
+                and (not o.args or o.args[0] in ("list", "all", "unmanaged"))
             )
             or (o.command == "timer" and o.args[:1] in ([], ["status"]))
         ):

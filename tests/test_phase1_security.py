@@ -1,5 +1,6 @@
 """Phase 1 security, reviewed-state contract, secret scanning, and descriptor I/O tests."""
 
+import fcntl
 import hashlib
 import json
 import re
@@ -297,6 +298,39 @@ class Phase1SecurityTests(unittest.TestCase):
         self.git("remote", "set-url", "origin", str(self.base / "missing"))
         self.preview("sync", "--dry-run", fail=True)
         self.assertEqual(self.cli("status")["error"], "")
+
+    def test_previews_run_while_another_operation_holds_the_lock(self):
+        self.setup_remote()
+        self.cli("push", "--yes")
+        self.write(".config/foo", "edited here\n")
+        with (self.home / ".local/state/omasync/lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("Another Omasync operation", self.cli("fetch", fail=True)["failure"])
+            self.preview("sync", "--dry-run")
+            self.preview("checkpoint-push", "--dry-run", "--", "Edit", ".config/foo")
+            self.write(".config/foo", "one\n")
+            self.preview("pull", "--dry-run")
+            self.preview("push", "--dry-run")
+
+    def test_preview_fails_like_fetch_when_origin_does_not_track_the_branch(self):
+        remote = self.setup_remote()
+        self.git("push", str(remote), "main")
+        for refspec in ("+refs/heads/other:refs/remotes/origin/other", "+refs/heads/*:refs/remotes/x/*"):
+            self.git("config", "remote.origin.fetch", refspec)
+            self.cli("fetch", fail=True)
+            err = self.preview("pull", "--dry-run", fail=True)["failure"]
+            self.assertIn("remote.origin.fetch", err)
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("branch", "-m", "main", "a=b")
+        self.git("push", str(remote), "a=b")
+        self.assertEqual(self.preview("pull", "--dry-run")["status"]["upstream"], "origin/a=b")
+
+    def test_preview_reads_objects_from_an_unusual_repository_path(self):
+        moved = self.repo.with_name('.dot "a\\b"\nfiles')
+        self.repo.rename(moved)
+        self.write(".config/omasync/local.toml", f"[repository]\npath = {json.dumps(str(moved))}\n")
+        self.write(".config/foo", "edited here\n")
+        self.assertEqual(self.preview("checkpoint", "--dry-run")["files"], [".config/foo"])
 
     def test_preview_matches_fetch_after_remote_branch_is_deleted(self):
         remote = self.setup_remote()

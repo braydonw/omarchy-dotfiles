@@ -524,7 +524,8 @@ class Repo:
             info = Path(store) / "info"
             info.mkdir()
             # Existing objects stay readable through the alternate.
-            (info / "alternates").write_bytes(os.fsencode((self.path / "objects").resolve()) + b"\n")
+            objects = _git_c_quote(str((self.path / "objects").resolve()))
+            (info / "alternates").write_bytes(os.fsencode(f'"{objects}"\n'))
             self._preview_store = store
             try:
                 yield
@@ -1573,6 +1574,20 @@ class Repo:
             timeout=50,
         )
 
+    def _tracks_origin(self, branch):
+        """Return whether Git would accept origin/<branch> as the branch's upstream."""
+        env = self._git_env()
+        # Unlike `git -c`, these variables allow any branch name, including one with "=".
+        env.update(
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0=f"branch.{branch}.remote",
+            GIT_CONFIG_VALUE_0="origin",
+            GIT_CONFIG_KEY_1=f"branch.{branch}.merge",
+            GIT_CONFIG_VALUE_1=f"refs/heads/{branch}",
+        )
+        cmd = self._git_cmd(["for-each-ref", "--format=%(upstream)", "refs/heads/" + branch])
+        return run(*cmd, env=env, replace_env=True) == "refs/remotes/origin/" + branch
+
     def _preview_fetch(self):
         """Return the status and origin tip that fetch() would save. Needs _preview_objects()."""
         require(self._preview_store is not None, "Preview fetches need a temporary object store.")
@@ -1589,6 +1604,10 @@ class Repo:
         status = self.status()
         head = self.head_oid()
         if tip and head and not self.git("config", "--get", f"branch.{branch}.remote", check=False):
+            require(
+                self._tracks_origin(branch),
+                "Git is not set to track this branch from origin. Review remote.origin.fetch.",
+            )
             status["upstream"] = "origin/" + branch
         if status["upstream"] == "origin/" + branch:
             ahead = behind = 0
