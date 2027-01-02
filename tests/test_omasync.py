@@ -33,19 +33,20 @@ HEADLESS_QT_ENV_DROP = (
 )
 
 # Prepended to subprocess snippets. A wall-clock limit fails on a busy machine, so compare CPU time as the
-# input grows instead: 4x the input takes about 4x as long when linear and 16x when quadratic.
+# input grows instead: 4x the input takes about 4x as long when linear and 16x when quadratic. Each ratio
+# comes from back-to-back runs, and the median ignores the few that a change in load lands on.
 ASSERT_LINEAR = """
-import time
+import statistics, time
 def assert_linear(work, make_input, size):
     def cost(data):
-        best = float("inf")
-        for _ in range(5):
-            start = time.process_time()
-            work(data)
-            best = min(best, time.process_time() - start)
-        return best
-    small, large = cost(make_input(size)), cost(make_input(size * 4))
-    assert large < small * 8, f"4x the input took {large / small:.1f}x the CPU time"
+        start = time.process_time()
+        work(data)
+        return time.process_time() - start
+    small, large = make_input(size), make_input(size * 4)
+    pairs = [(cost(small), cost(large)) for _ in range(5)]
+    assert all(before > 0 for before, _ in pairs), "The input is too small to time"
+    ratio = statistics.median(after / before for before, after in pairs)
+    assert ratio < 8, f"4x the input took {ratio:.1f}x the CPU time"
 """
 
 
@@ -1201,7 +1202,7 @@ with patch.object(s, "models", return_value={s.MODEL: "Free"}), patch.object(Pat
         # 5. L1 / M5: Quotes and backslashes in filenames must group cleanly.
         self.write('.config/quote"file.conf', "q2\n")
         self.write(".config/back\\slash.conf", "b2\n")
-        # 6. M8: Very long single line must be excluded before any regex runs on it.
+        # 6. M8: _diff_issue must exclude a very long single line before any regex runs on it.
         self.write(".config/longline.conf", "a" * 16000 + "\n")
         # 7. Binary file alongside clean1/clean2 to trigger safe-index rebuild (H2 / Opus M2).
         (self.home / ".config/bin.dat").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00bin")
