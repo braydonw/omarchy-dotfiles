@@ -1192,6 +1192,10 @@ def _protected_packages():
     return PROTECTED | set(out.split())
 
 
+def _refuse_protected_removal(package):
+    raise ValueError(f"{package} is a protected package, so Omasync never removes it.")
+
+
 def _package_row(rows, key, *, installed=False, protected=False):
     """Return the listed row with exact name key, or a catalog/package row without fuzzy matching."""
     protected = protected or any(r.get("provider") == key and r.get("protected") for r in rows)
@@ -1276,12 +1280,18 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
         require(valid, "Invalid app name.")
         return key  # An explicit AUR choice is the only way to save an unlisted name.
     if action != "packages" and key in known:
+        if action == "remove" and key in _protected_packages():
+            _refuse_protected_removal(key)
         return key
     row = find_app(rows, key)
     saved = row["name"]
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
+    # A plugin or theme matched by its displayed name is not a package. Saving it has its own error.
+    extra = saved.startswith(("plugin:", "theme:"))
+    if action == "remove" and row.get("protected") and not extra:
+        _refuse_protected_removal(row.get("provider") or saved)
 
     def misread(name):
         # Without a pin, a name such as emacs means omarchy-emacs.

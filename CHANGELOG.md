@@ -4,7 +4,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-## [0.19.2] - 2027-01-02
+## [0.19.3] - 2027-01-02
 
 ### Changed
 
@@ -15,6 +15,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `--dry-run` for `pull`, `push`, `sync`, and `checkpoint-push` no longer saves the results of its fetch. It used to update remote-tracking refs, set the branch's upstream, and write `network.json` and `status.json`. Use **Fetch** or `omasync fetch` to update the saved remote state.
 - `--dry-run` for `checkpoint`, `commit`, `checkpoint-files`, `checkpoint-push`, and `sync` no longer leaves the contents of edited files in the repository's object store.
+
+## [0.19.2] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME remove` refuses protected packages, such as `git`, and installed packages that provide one, such as `yay-bin`. Before, it reported success but the package was never removed. `omasync plan` and `omasync apply` now list a removal that is already saved for one, and how to clear it.
 
 ## [0.19.1] - 2027-01-02
 
@@ -398,7 +404,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
