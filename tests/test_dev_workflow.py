@@ -132,7 +132,7 @@ class VersionTests(unittest.TestCase):
         # Stands in for GitHub. TAGGED is the commit that already has the tag.
         (stubs / "gh").write_text(
             f'#!/bin/bash\necho "$*" >> "{calls}"\n'
-            'case "$2" in\n*/commits/tags/*) [[ -n $TAGGED ]] && echo "$TAGGED" ;;\n*/git/tags) echo abc ;;\nesac\n'
+            'case "$2" in\n*/commits/refs/tags/*) [[ -n $TAGGED ]] && echo "$TAGGED" ;;\n*/git/tags) echo abc ;;\nesac\n'
         )
         (stubs / "gh").chmod(0o755)
         env = {
@@ -575,6 +575,79 @@ class LiveScriptTests(unittest.TestCase):
 
     def test_toggle_in_the_normal_checkout_has_nothing_to_preview(self):
         self.assertIn("nothing to preview", self.live(self.main, "toggle", code=1))
+
+    def test_toggle_from_main_does_not_reset_a_concurrent_preview(self):
+        self.live(self.tree, "preview")
+        other = self.other_tree()
+        waiting, release = self.gate("plugin")
+        late = self.start_toggle(self.main)
+        waiting()
+        self.live(other, "preview")
+        release()
+        self.assertEqual(late.wait(10), 0)
+        self.assertIn("nothing changed", late.stdout.read())
+        self.assertLive(other)
+        self.live(self.main, "reset")
+        self.assertLive(self.main)
+
+    @unittest.skipIf(os.getuid() == 0, "root can write anywhere")
+    def test_failed_follow_plugin_rolls_back_preview_and_keeps_reset_on_main(self):
+        skills_dir = self.skill.parent
+        skills_dir.chmod(0o555)
+        self.addCleanup(skills_dir.chmod, 0o755)
+        out = self.live(self.tree, "preview", code=1)
+        self.assertIn("back on", out)
+        self.assertLive(self.main)
+        self.assertEqual([p.name for p in self.plugin.parent.iterdir()], [ID])
+        # A failed mv after ln cleans up its temporary link before rollback overwrites $tmp.
+        skills_dir.chmod(0o755)
+        self.skill.unlink()
+        self.skill.symlink_to(self.main / "skills/omasync")
+        mv_stub = self.root / "stubs/mv"
+        mv_stub.write_text(
+            f'#!/bin/bash\n[[ "$*" == *"{self.skill}"* ]] && exit 1\nexec /usr/bin/mv "$@"\n'
+        )
+        mv_stub.chmod(0o755)
+        self.addCleanup(mv_stub.unlink, missing_ok=True)
+        out = self.live(self.tree, "preview", code=1)
+        mv_stub.unlink()
+        self.assertIn("back on", out)
+        self.assertLive(self.main)
+        self.assertEqual([p.name for p in skills_dir.iterdir()], ["omasync"])
+        # On reset after a deleted worktree, keep the plugin on main instead of restoring a dangling link.
+        self.live(self.tree, "preview")
+        self.skill.unlink()
+        self.skill.symlink_to(self.main / "skills/omasync")
+        self.git("worktree", "remove", "--force", str(self.tree))
+        skills_dir.chmod(0o555)
+        out = self.live(self.main, "reset", code=1)
+        self.assertIn("now using", out)
+        self.assertEqual(self.plugin.resolve(), self.main)
+
+    def test_toggle_resets_when_started_inside_a_deleted_worktree(self):
+        stub = self.root / "stubs/omarchy"
+        stub.write_text(
+            f'#!/bin/bash\n{sys.executable} -c "import os; os.getcwd()" || exit 1\n'
+            + stub.read_text().removeprefix("#!/bin/bash\n")
+        )
+        proc = subprocess.Popen(
+            ["env", "--default-signal=HUP,INT,TERM", str(self.tree / "scripts/live"), "toggle"],
+            cwd=self.tree,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: proc.stdout.closed or proc.communicate())
+        for line in proc.stdout:
+            if "Press Enter" in line:
+                break
+        self.assertLive(self.tree)
+        self.git("worktree", "remove", "--force", str(self.tree))
+        self.enter(proc)
+        self.assertReset()
 
     def test_notifications_leave_out_paths(self):
         self.live(self.tree, "preview")

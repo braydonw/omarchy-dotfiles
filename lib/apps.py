@@ -709,6 +709,7 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
             base = base | set(keep)
         for key in keep:
             provided[key] = dropped
+    protected = _protected_packages()
     descriptions = {}
     if view in ("defaults", "catalog", "user", "all") and (packages := sorted(keys & installed)):
         details = run("pacman", "-Qi", "--", *packages, env={"LC_ALL": "C"}, check=False)
@@ -904,7 +905,9 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
                 "provider": owner or "",
                 "conflict": conflicts.get(key, ""),
                 "unresolved": unresolved.get(key, ""),
-                "protected": key in PROTECTED or owner in PROTECTED,
+                "protected": key in protected
+                or owner in protected
+                or any(k in protected for k in provided.get(key, ())),
             }
         )
     if view != "catalog":
@@ -1125,10 +1128,79 @@ def can_install(row):
 def _is_listed(rows, row):
     """Return whether this row is a known app, not a stand-in for a typed name."""
     return bool(
-        any(row is item for item in rows)
+        any(row is item or row["name"] == item["name"] for item in rows)
         or row["route"]
         or row["installer_kind"] in ("manual", "unavailable")
     )
+
+
+def _catalog_row(key, entry=None, *, installed=False, protected=False):
+    """Build a synthetic row for a gated, helper, or plain package entry."""
+    if entry and (entry.get("installer_kind") == "manual" or not entry.get("eligible", True)):
+        kind = "manual" if entry.get("installer_kind") == "manual" else "unavailable"
+        return {
+            "name": entry["key"],
+            "display_name": entry.get("display_name", entry["key"]),
+            "category_path": list(entry.get("category_path") or ["other"]),
+            "search_aliases": list(entry.get("search_aliases") or [entry["key"].lower()]),
+            "route": [],
+            "installed": installed,
+            "protected": protected or entry["key"] in PROTECTED,
+            "aur": False,
+            "manual": False,
+            "package": installed,
+            "eligible": bool(entry.get("eligible", True)),
+            "installer_kind": kind,
+            "installer_packages": [],
+            "preference_scope": "",
+            "preference_scopes": [],
+            "inherited_scope": "",
+            "inherited_action": "",
+            "note": entry.get("note", ""),
+        }
+    try:
+        name(key)
+    except ValueError:
+        raise ValueError("Omasync found no app or repository package by that name.") from None
+    # Helper installers stay out of the lists, but their commands still work by name.
+    route = entry["route"] if entry and entry.get("helper") else []
+    return {
+        "name": key,
+        "display_name": key,
+        "category_path": ["other"],
+        "search_aliases": [key.lower()],
+        "route": list(route),
+        "installed": installed,
+        "protected": protected or key in PROTECTED,
+        "aur": False,
+        "manual": False,
+        "package": installed,
+        "installer_kind": "package",
+        "installer_packages": [key],
+        "preference_scope": "",
+        "preference_scopes": [],
+        "inherited_scope": "",
+        "inherited_action": "",
+        "note": "",
+    }
+
+
+def _protected_packages():
+    """Return the installed packages that are, or provide, a protected name."""
+    res = run("pacman", "-Qq", "--", *sorted(PROTECTED), check=False, return_result=True)
+    out = res.stdout.decode("utf-8", errors="replace") if hasattr(res, "stdout") else str(res or "")
+    return PROTECTED | set(out.split())
+
+
+def _package_row(rows, key, *, installed=False, protected=False):
+    """Return the listed row with exact name key, or a catalog/package row without fuzzy matching."""
+    protected = protected or any(r.get("provider") == key and r.get("protected") for r in rows)
+    for row in rows:
+        if row["name"] == key:
+            if protected and not row.get("protected"):
+                return {**row, "protected": True}
+            return row
+    return _catalog_row(key, enriched_catalog().get(key), installed=installed, protected=protected)
 
 
 def find_app(rows, key):
@@ -1152,21 +1224,24 @@ def find_app(rows, key):
         return row
     owners = run("pacman", "-Qq", "--", key, check=False).split()
     if listed and row["name"] in owners:
+        if not row.get("protected") and (key in PROTECTED or row["name"] in _protected_packages()):
+            return {**row, "protected": True}
         return row
-    try:
-        exact = owners == [key] or _in_repository(key)
-    except ValueError:
-        if shown:
-            return row
-        raise
+    exact = owners == [key] or _in_repository(key)
     if exact:
-        return lookup([], key)
+        installed = owners == [key]
+        prot = key in PROTECTED or (installed and key in _protected_packages())
+        return _package_row(rows, key, installed=installed, protected=prot)
     if listed:
         return row
     if problem:
         raise problem
     package = owners[0] if len(owners) == 1 else _only_provider(key)
-    return lookup(rows, package) if package else row
+    if not package:
+        return row
+    installed = len(owners) == 1
+    prot = key in PROTECTED or package in PROTECTED or (installed and package in _protected_packages())
+    return _package_row(rows, package, installed=installed, protected=prot)
 
 
 def _in_repository(key):
@@ -1190,7 +1265,7 @@ def _only_provider(key):
     return provider
 
 
-def saved_name(rows, key, action, known=()):
+def saved_name(rows, key, action, known=(), saved_in_scope=()):
     """Return the real name to save for a typed app name. known holds recorded AUR names."""
     # Errors never repeat a name that is not a package name, because it could be a private URL.
     valid = app_catalog.is_package_name(key)
@@ -1204,20 +1279,29 @@ def saved_name(rows, key, action, known=()):
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
+    if action == "forget" and saved in saved_in_scope:
+        return saved
     listed = _is_listed(rows, row)
-    try:
-        if key != saved and valid and key in defaults() and _in_repository(key):
-            # Another package stands in for this default here, such as an older Node.js release.
-            saved = key
-        elif (
-            listed
-            and (row.get("provider") or (row.get("default") and not row["installed"]))
-            and not _in_repository(saved)
-        ):
-            # Save what another machine can install. A name that is also a package stays as it is.
-            saved = row.get("provider") or repository_provider(saved) or saved
-    except ValueError:
-        pass  # The listed name is still a correct choice.
+    if (
+        action == "packages"
+        and valid
+        and key != saved
+        and not _in_repository(saved)
+        and _in_repository(key)
+    ):
+        return key
+    if key != saved and valid and key in defaults() and _in_repository(key):
+        # Another package stands in for this default here, such as an older Node.js release.
+        saved = key
+    elif listed and (row.get("provider") or (row.get("default") and not row["installed"])):
+        try:
+            if not _in_repository(saved):
+                # Save what another machine can install. A name that is also a package stays as it is.
+                saved = row.get("provider") or repository_provider(saved) or saved
+        except ValueError:
+            if action == "forget":
+                raise
+            # The listed name is still a correct choice for non-forget actions.
     if action == "forget":
         return saved
     if action != "packages" and (
@@ -1261,52 +1345,7 @@ def lookup(rows, key):
                 raise ValueError(f"{key} matches more than one item. Use its exact name: {options}")
             if matches:
                 return matches[0]
-    if entry and (entry.get("installer_kind") == "manual" or not entry.get("eligible", True)):
-        kind = "manual" if entry.get("installer_kind") == "manual" else "unavailable"
-        return {
-            "name": entry["key"],
-            "display_name": entry.get("display_name", entry["key"]),
-            "category_path": list(entry.get("category_path") or ["other"]),
-            "search_aliases": list(entry.get("search_aliases") or [entry["key"].lower()]),
-            "route": [],
-            "installed": False,
-            "protected": False,
-            "aur": False,
-            "manual": False,
-            "package": False,
-            "eligible": bool(entry.get("eligible", True)),
-            "installer_kind": kind,
-            "installer_packages": [],
-            "preference_scope": "",
-            "preference_scopes": [],
-            "inherited_scope": "",
-            "inherited_action": "",
-            "note": entry.get("note", ""),
-        }
-    try:
-        name(key)
-    except ValueError:
-        raise ValueError("Omasync found no app or repository package by that name.") from None
-    # Helper installers stay out of the lists, but their commands still work by name.
-    route = entry["route"] if entry and entry.get("helper") else []
-    return {
-        "name": key,
-        "display_name": key,
-        "category_path": ["other"],
-        "search_aliases": [key.lower()],
-        "route": list(route),
-        "installed": False,
-        "protected": False,
-        "aur": False,
-        "manual": False,
-        "installer_kind": "package",
-        "installer_packages": [key],
-        "preference_scope": "",
-        "preference_scopes": [],
-        "inherited_scope": "",
-        "inherited_action": "",
-        "note": "",
-    }
+    return _catalog_row(key, entry)
 
 
 class InstallError(ValueError):

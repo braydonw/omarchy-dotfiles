@@ -54,9 +54,8 @@ branch_of() {
 
 # Replace a link in one step so it never disappears.
 point() {
-  tmp="$(dirname "$1")/.$(basename "$1").live.$$"
-  ln -s "$2" "$tmp"
-  mv -T "$tmp" "$1"
+  tmp="$(dirname "$1")/.$(basename "$1").live.$$.$RANDOM"
+  ln -s "$2" "$tmp" && mv -T "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
 # The CLI and skill go through the plugin link so all three always match.
@@ -123,8 +122,19 @@ switch_to() {
   prepare_owner
   previous=$(readlink "$PLUGIN")
   point "$PLUGIN" "$target"
-  follow_plugin "$CLI" bin/omasync
-  follow_plugin "$SKILL" skills/omasync
+  if ! { follow_plugin "$CLI" bin/omasync && follow_plugin "$SKILL" skills/omasync; }; then
+    if [[ $keep_on_failure == true ]]; then
+      save_owner || true
+      if ! restart_shell; then
+        fail "now using $target, but could not update all links or restart the shell. Run: omarchy restart shell"
+      fi
+      fail "now using $target, but could not update all links"
+    fi
+    if point "$PLUGIN" "$previous"; then
+      fail "could not update all links, so the plugin is back on $previous"
+    fi
+    fail "could not update all links, and could not restore $previous"
+  fi
 
   if ! { restart_shell && save_owner; }; then
     if [[ $keep_on_failure == true ]]; then
@@ -132,7 +142,9 @@ switch_to() {
       fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
     fi
     # The shell may have started the preview before reporting the failure.
-    point "$PLUGIN" "$previous"
+    if ! point "$PLUGIN" "$previous"; then
+      fail "the switch did not finish, and could not restore $previous"
+    fi
     restart_shell || fail "the plugin is back on $previous, but the shell did not restart. Run: omarchy restart shell"
     fail "the switch did not finish, so the plugin is back on $previous"
   fi
@@ -185,6 +197,7 @@ uninterrupted() {
 # End the preview that a toggle started, unless another one has replaced it.
 # It runs in the background, so it waits for Omasync and reports failures.
 end_preview() {
+  cd /
   guard=true expected="$1" lock_wait=600
   owns "$expected" || exit 0
   trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Omasync preview is still live" "Run scripts/live reset"' EXIT
@@ -196,19 +209,20 @@ end_preview() {
 finish() {
   local live="$HERE/scripts/live"
   [[ -x $live ]] || live="$normal/scripts/live"
-  ! owns "$1" || setsid -f "$live" end "$1" </dev/null >/dev/null 2>&1
+  ! owns "$1" || (cd /; setsid -f "$live" end "$1" </dev/null >/dev/null 2>&1)
 }
 
 toggle() {
-  local id code stopped=
+  local id code live stopped=
   normal=$(main_checkout)
   # Read first, so a preview that starts after this is never reset by mistake.
   expected=$(cat "$OWNER" 2>/dev/null) || true
-  if [[ $HERE == "$normal" ]] && is_live "$normal"; then
+  live=$(realpath -m "$PLUGIN")
+  if [[ $HERE == "$normal" && -L $PLUGIN && $live == "$normal" ]]; then
     fail "this is the normal checkout, so there is nothing to preview"
-  elif [[ $HERE == "$normal" ]] || is_live "$HERE"; then
+  elif [[ $HERE == "$normal" ]] || [[ -L $PLUGIN && $live == "$HERE" ]]; then
     guard=true
-    [[ $HERE == "$normal" ]] || from="$HERE"
+    from="$live"
     uninterrupted reset
     return
   fi

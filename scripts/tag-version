@@ -13,7 +13,7 @@ fi
 
 tag="v$version"
 commit=$(git rev-parse HEAD)
-if tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null); then
+if tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha 2>/dev/null); then
   [[ $tagged == "$commit" ]] && echo "$tag is already on this commit." && exit 0
   echo "$tag is already on another commit: $tagged" >&2
   exit 1

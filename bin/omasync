@@ -1079,12 +1079,6 @@ def main(o):
                 "scope": scope,
             }
         if isinstance(target, str) and target.startswith("launcher:"):
-            item = target[len("launcher:") :]
-            try:
-                launchers.slug(item)
-            except ValueError:
-                raise ValueError("Invalid launcher name.") from None
-            require(action in ("install", "remove", "ignore", "forget"), "Unknown preference")
             icon_mode = getattr(o, "icon", None)
             icon_name = getattr(o, "icon_name", None)
             result = {
@@ -1097,6 +1091,7 @@ def main(o):
                     icon_name=icon_name,
                     apply_icon=True,
                     dry_run=True,
+                    expect_review=getattr(o, "expect_review", None),
                 ),
             }
             if icon_mode is not None or icon_name is not None:
@@ -1619,7 +1614,8 @@ def _remember_name(key, action, scope):
     require(action != "skip", "Only plugins and themes can be skipped.")
     require(scope in cfg.profiles() + ["local"], "Unknown scope")
     saved = load(layer(scope)).get("apps", {})
-    if action == "forget" and any(key in saved.get(group, []) for group in cfg.SCHEMA["apps"]):
+    saved_in_scope = {entry for group in cfg.SCHEMA["apps"] for entry in saved.get(group, [])}
+    if action == "forget" and key in saved_in_scope:
         return key
 
     conf, prov = cfg.config_with_provenance()
@@ -1628,6 +1624,7 @@ def _remember_name(key, action, scope):
         key,
         action,
         known={*saved.get("aur", []), *apps.recorded_aur()},
+        saved_in_scope=saved_in_scope,
     )
 
 
