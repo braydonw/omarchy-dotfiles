@@ -2153,10 +2153,10 @@ Item {
       const label = shown(dash, "feature/x")
       verify(label)
       compare(label.tip, "1.2.3 feature/x")
-      // A long name shrinks instead of widening the panel.
-      const long = "feature/" + "long-".repeat(40)
-      const crowded = Object.assign({}, s, { branch: "dotfiles-" + long, profile: long, ahead: 200, behind: 80 })
-      for (const branch of ["main", long]) {
+      // A longName name shrinks instead of widening the panel.
+      const longName = "feature/" + "long-".repeat(40)
+      const crowded = Object.assign({}, s, { branch: "dotfiles-" + longName, profile: longName, ahead: 200, behind: 80 })
+      for (const branch of ["main", longName]) {
         plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: branch } }, crowded))
         tryVerify(() => {
           const refresh = find(dash, o => o.label === "tip.refresh")
