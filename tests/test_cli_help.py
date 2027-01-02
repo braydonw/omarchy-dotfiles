@@ -172,7 +172,13 @@ class HelpTests(unittest.TestCase):
         for args in (("--version",), ("-V",), ("version", "--version"), ("--dry-run", "version")):
             self.assertEqual(self.run_cli(*args), text)
         self.assertEqual(json.loads(self.run_cli("--panel", "-V"))["data"], info)
-        self.assertIn("Use omasync version", self.run_cli("version", "extra", code=1))
+        for args in (
+            ("version", "extra"),
+            ("--version", "extra"),
+            ("bogus", "--version"),
+            ("status", "-V"),
+        ):
+            self.assertIn("Use omasync version", self.run_cli(*args, code=1))
         self.assertTrue(self.run_cli("version", "-h").startswith("Usage: omasync version"))
 
     def test_version_names_branches_other_than_main(self):
@@ -582,6 +588,19 @@ class CommandTests(unittest.TestCase):
                 "--search does not work with", self.cli(*args, "--search", "x", fail=True)["failure"]
             )
 
+    def test_file_views_refuse_links_and_protected_folders(self):
+        self.write(".config/real/sample", "one\n")
+        self.cli("add", ".config/real/sample")
+        (self.home / ".config/link").symlink_to("real")
+        (self.home / ".ssh").mkdir()
+        for view in ("changed", "tracked", "untracked", "ignored"):
+            for folder, expected in (
+                (".config/link", "Not a folder: .config/link"),
+                (".config/link/nested", "Symlinked parent: .config/link/nested"),
+                (".ssh", "Choose a configuration folder"),
+            ):
+                self.assertEqual(self.cli("files", view, folder, fail=True)["failure"], expected)
+
     def test_changed_files_match_the_path_before_a_rename(self):
         self.write(".config/before/sample", "line\n" * 40)
         self.cli("add", ".config/before/sample")
@@ -591,7 +610,13 @@ class CommandTests(unittest.TestCase):
             "git", "--git-dir", self.repo, "--work-tree", self.home, "mv",
             self.home / ".config/before/sample", self.home / ".config/after/sample",
         )  # fmt: skip
-        for args in ((".config/before",), (".config/after",), ("--search", "before")):
+        for args in (
+            (".config/before",),
+            (".config/after",),
+            ("--search", "before"),
+            (".config/before", "--search", "after"),
+            (".config/after", "--search", "before"),
+        ):
             rows = self.cli("changed", *args)
             self.assertEqual(
                 [(r["name"], r["original"]) for r in rows],
@@ -609,6 +634,7 @@ class CommandTests(unittest.TestCase):
             ("--icon-name", "docs", "plan"),
             ("--expect-review", "wrong", "settings", "checks", "off"),
             ("--expect-review", "wrong", "apply"),
+            ("--expect-review", "wrong", "defaults"),
             ("--expect-review", "wrong", "apps", "install", "quill"),
             ("--expect-review", "", "timer", "enable"),
         ):
@@ -694,6 +720,12 @@ class CompletionTests(unittest.TestCase):
             (("apps", "remember", "x", "install", "--icon", "="), ["existing", "theme", "default"]),
             (("--icon-name", "t"), []),
             (("files", "--search", "c"), []),
+            (("files", "--search", "a", ":", "b", "c"), ["changed"]),
+            (("files", "--search", "=", "a", ":", "b", "c"), ["changed"]),
+            (("--search", "a", "=", "b", "trac"), ["tracked"]),
+            (("files", "--search", "a", ":", "c"), []),
+            (("files", "--search", "a", ":"), []),
+            (("defaults", "bogus", "browser", ""), []),
             (("files", "--search", "theme", "c"), ["changed"]),
         ):
             self.assertEqual(self.complete(*words), expected, words)

@@ -759,9 +759,7 @@ class Repo:
             found = []
             for row in rows:
                 paths = [p for p in (row["name"], row.get("original")) if p]
-                if root:
-                    paths = [p for p in paths if p.startswith(root + "/")]
-                if paths:
+                if not root or any(p.startswith(root + "/") for p in paths):
                     found.append((row, paths))
             # A deleted folder can still have tracked files.
             require(not root or found or is_folder(), f"Not a folder: {root}")

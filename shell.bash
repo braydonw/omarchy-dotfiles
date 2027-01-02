@@ -14,14 +14,17 @@ _omasync_complete() {
     local review='--dry-run --expect-review --allow-secrets --allow-binary'
     local push='--yes --allow-public --allow-unknown-visibility'
     # Words before the cursor without flags and their values, so words[0] is the command.
-    local words=() word flag='' value_of='' joined='' only_words='' i
+    local words=() word flag='' value_of='' joined='' only_words='' after_value='' i
     for (( i = 1; i < COMP_CWORD; i++ )); do
         word="${COMP_WORDS[i]}"
-        if [[ ( $word == : || $word == = || -n $joined ) && ${#words[@]} -gt 0 ]]; then
-            # Bash splits words such as launcher:Docs at the colon.
-            words[${#words[@]}-1]+="$word"
+        if [[ ( $word == : || $word == = || -n $joined ) && ( -n $after_value || ${#words[@]} -gt 0 ) ]]; then
+            # Bash splits words such as launcher:Docs at the colon. Skip the rest of a flag's value.
+            [[ -z $after_value ]] && words[${#words[@]}-1]+="$word"
             if [[ $word == : || $word == = ]]; then joined=1; else joined=''; fi
-        elif [[ -n $only_words ]]; then
+            continue
+        fi
+        after_value=''
+        if [[ -n $only_words ]]; then
             words+=("$word")
         else
             case "$word" in
@@ -31,6 +34,7 @@ _omasync_complete() {
                     if [[ ${COMP_WORDS[i+1]} == = ]]; then i=$(( i + 1 )); fi
                     i=$(( i + 1 ))
                     if (( i >= COMP_CWORD )); then value_of=$flag; fi
+                    after_value=1
                     ;;
                 -*) ;;
                 *) words+=("$word") ;;
@@ -85,6 +89,7 @@ _omasync_complete() {
         audit:1|defaults:1) choices='save' ;;
         defaults:2) [[ $sub == save ]] && choices='agent browser dictation editor terminal all' ;;
         defaults:3)
+            [[ $sub == save ]] || return 0
             local line scope scopes=(shared local)
             local pattern='^[[:space:]]*(machine[[:space:]]*([.]|=[[:space:]]*[{])[[:space:]]*)?profile[[:space:]]*=[[:space:]]*["'\''"]([A-Za-z0-9_][A-Za-z0-9._+-]*)["'\''"]'
             while IFS= read -r line || [[ -n $line ]]; do

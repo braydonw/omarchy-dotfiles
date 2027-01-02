@@ -84,7 +84,6 @@ PREVIEWABLE_MUTATIONS = {
     "checkpoint-push",
     *FILE_ACTIONS,
 }
-REVIEWED = {*PREVIEWABLE_MUTATIONS, "defaults"}  # Their previews return a review token.
 # The fewest and most arguments, and the usage to show for any other number.
 ARGUMENTS = {
     **dict.fromkeys(("status", "models", "fetch", "pull", "push", "setup", "info", "tick"), (0, 0, "")),
@@ -848,14 +847,17 @@ def checkup(repo, *, show_permissions=False):
 def check_guards(o):
     """Refuse options that limit or guard a command when it would ignore them."""
     op, action = o.command, o.args[0] if o.args else ""
-    target = f"{op} {action}" if op == "apps" and action else op
+    target = f"{op} {action}" if op in ("apps", "defaults") and action else op
     for name, allowed in (
         ("staged", op in ("checkpoint", "commit")),
         ("permissions", op == "doctor"),
         ("search", cli_help.ALIASES.get(op, op) == "files"),
         ("icon", op == "apps" and action in ("remember", "create")),
         ("icon_name", op == "apps" and action in ("remember", "create")),
-        ("expect_review", op in REVIEWED or (op == "apps" and action == "remember")),
+        (
+            "expect_review",
+            op in PREVIEWABLE_MUTATIONS or (op, action) in (("apps", "remember"), ("defaults", "save")),
+        ),
     ):
         given = getattr(o, name, None) not in (None, False)
         flag = "--" + name.replace("_", "-")
@@ -2029,7 +2031,7 @@ def cli():
         parser.add_argument("--" + flag, action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--max-bytes", type=int, default=2048, help=argparse.SUPPRESS)
     parser.add_argument("--max-chars", type=int, default=200, help=argparse.SUPPRESS)
-    parser.add_argument("command", nargs="?", default="help")
+    parser.add_argument("command", nargs="?")
     parser.add_argument("args", nargs="*")
     want_panel = "--panel" in sys.argv[1:]
     if want_panel:
@@ -2046,10 +2048,12 @@ def cli():
     else:
         o = parser.parse_intermixed_args()
     if o.help:
-        if o.command != "help":
-            o.command, o.args = "help", [o.command]
+        o.command, o.args = "help", [o.command] if o.command not in (None, "help") else []
     elif o.version and o.command != "version":
-        o.command, o.args = "version", []
+        # Version takes no arguments, so this refuses any other command.
+        o.command, o.args = "version", [o.command] if o.command else []
+    elif o.command is None:
+        o.command = "help"
     set_panel_events(o.panel)
     if o.panel:
         install_sigterm_handler()
