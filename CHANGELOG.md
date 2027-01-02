@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.18.0] - 2027-01-01
+
+### Added
+
+- For development, `scripts/look.py` renders and checks the bar widget and popup panel completely offscreen using deterministic stock theme and language defaults, without opening floating windows on the live desktop or reading personal dotfiles.
+
+### Changed
+
+- Test runs and verification now strip live Wayland, X11, Hyprland, D-Bus, runtime socket, and ambient Git variables across the test suite and use `scripts/look.py` instead of `omarchy agent look plugin`, keeping background checks isolated while working on other branches or worktrees.
+
 ## [0.17.0] - 2027-01-01
 
 ### Added
@@ -351,7 +361,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/braydonw/omasync/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/braydonw/omasync/compare/v0.14.0...v0.15.0

@@ -1,11 +1,12 @@
 """Tests for [launchers.omarchy] and stock launcher restoration."""
 
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import test_omasync
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,12 +17,7 @@ class LauncherSchema(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "home"
         self.home.mkdir()
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = test_omasync.isolated_env(self.home, git=False)
 
     def write(self, path, data):
         file = self.home / path

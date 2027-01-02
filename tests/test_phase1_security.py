@@ -1,7 +1,6 @@
 """Phase 1 security, reviewed-state contract, secret scanning, and descriptor I/O tests."""
 
 import json
-import os
 import re
 import struct
 import subprocess
@@ -2378,7 +2377,7 @@ assert "\\u202e" not in cleaned and "\\u0085" not in cleaned
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_field.qml"), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=test_omasync.headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,

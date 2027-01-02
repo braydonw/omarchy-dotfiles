@@ -21,6 +21,7 @@ import test_omasync
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
 QMLTESTRUNNER = Path("/usr/lib/qt6/bin/qmltestrunner")
+headless_qt_env = test_omasync.headless_qt_env
 
 
 def load_cli_module():
@@ -1222,7 +1223,7 @@ finally:
                 str(qml_dir),
             ],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -1474,7 +1475,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_bounded.qml"), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -2039,7 +2040,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / "tst_dashboard.qml"), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
@@ -2077,19 +2078,32 @@ finally:
                 "  }\n"
                 "}\n"
             )
+            runtime_dir = tmp_dir / "runtime"
+            runtime_dir.mkdir(mode=0o700)
             proc = subprocess.Popen(
                 ["quickshell", "-n", "-p", str(qml)],
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                env=headless_qt_env(tmp_dir, runtime_dir=runtime_dir),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                start_new_session=True,
             )
-            time.sleep(0.4)
-            tmp_file = tmp_dir / "status.json.tmp"
-            tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
-            os.replace(tmp_file, target)
-            out, _ = proc.communicate(timeout=8)
+            try:
+                time.sleep(0.4)
+                tmp_file = tmp_dir / "status.json.tmp"
+                tmp_file.write_text('{"files":[{"name":".config/x"}]}\n')
+                os.replace(tmp_file, target)
+                out, _ = proc.communicate(timeout=8)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if proc.stdout is not None and not proc.stdout.closed:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
             self.assertEqual(proc.returncode, 0, out)
             self.assertIn("QS_FILEVIEW_ATOMIC_OK", out)
 
@@ -2097,7 +2111,7 @@ finally:
         p = subprocess.run(
             [str(QMLTESTRUNNER), "-input", str(qml_dir / filename), "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
