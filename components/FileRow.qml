@@ -6,6 +6,8 @@ EntryRow {
   id: row
   property bool checkbox: false
   property bool committed: false
+  property string badge: ""
+  property string badgeTip: ""
   readonly property bool protectedFile: committed && !!entry.protected
   highlightSelection: !checkbox
   function stateTip(code) {
@@ -53,6 +55,7 @@ EntryRow {
     font.pixelSize: Style.font.bodySmall
     opacity: 0.72
     text: {
+      if (row.badge) return row.badge
       if (row.entry.note) return row.entry.note
       if (row.protectedFile) return row.panel.t("protected")
       if (!row.entry.folder) return row.entry.owner_only ? "0600" : ""
@@ -63,7 +66,11 @@ EntryRow {
       if (row.entry.partial) return row.panel.count("ignoredCount", row.entry.count)
       return ""
     }
-    tip: row.protectedFile ? row.panel.t("tip.protectedFile") :
-         !row.entry.folder && row.entry.owner_only ? row.panel.t("tip.ownerOnly") : (truncated ? text : "")
+    tip: {
+      if (row.badge) return row.badgeTip || (truncated ? text : "")
+      if (row.protectedFile) return row.panel.t("tip.protectedFile")
+      if (!row.entry.folder && row.entry.owner_only) return row.panel.t("tip.ownerOnly")
+      return truncated ? text : ""
+    }
   }
 }

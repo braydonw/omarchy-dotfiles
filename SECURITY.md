@@ -34,8 +34,9 @@ Omasync manages a bare Git repository (`~/.dotfiles` by default) over `$HOME` an
 
 ## Online commit-message generation
 
-- `omasync suggest` runs only on explicit user request and only with verified zero-cost free OpenCode models.
+- `omasync suggest` (including `omasync suggest --groups`) runs only on explicit user request and only with verified zero-cost free OpenCode models. Omasync never falls back to a paid model or switches models automatically.
 - The selected diff is sanitized (`--unified=0 --inter-hunk-context=0`, hunk headers stripped, 24 KiB cap, strict secret/path/high-entropy/binary refusal), wrapped in `<<< BEGIN UNTRUSTED DIFF` / `<<< END UNTRUSTED DIFF` markers, and passed to `/usr/bin/opencode` inside `bubblewrap` (`--unshare-all --share-net`, empty `/tmp/home`, zero host credentials, and top-level `tool.use` hard-deny policy).
+- In grouped mode (`--groups`), each candidate file's full blob and full diff are scanned before any per-file truncation; sensitive, binary, oversized, and partially staged files are excluded locally (`not_sent`) so neither their paths nor their diffs reach OpenCode. Model output uses 1-based integer file IDs and rejects unknown or duplicate assignments before returning a reviewed plan.
 
 ## File I/O, setup tasks, and UI safety
 

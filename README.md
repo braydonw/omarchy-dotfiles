@@ -89,6 +89,7 @@ The five tabs are **Files**, **Apps**, **Extras**, **History**, and **Settings**
 | `C` | Open checkpoint review from Changed |
 | `A` | Select or deselect all changes during checkpoint review |
 | `G` | Request an online message in Changed or checkpoint review |
+| `Shift + G` | Group selected changes into checkpoints with OpenCode in Changed or checkpoint review |
 | `M` | Edit the message during review |
 | Ctrl + Enter | Create the reviewed checkpoint locally |
 | Ctrl + Shift + Enter | Create the checkpoint and push all outgoing commits |
@@ -109,6 +110,8 @@ Press `?` in Files, Apps, or Extras for filter definitions at the top of Help. F
 Type a message or leave it blank for a local subject such as `Update Hyprland configuration`. Git records the date separately. **Create checkpoint** saves the selected files locally. **Create and push** checks `origin` first and stops if there are incoming changes. **Create and push** sends the new checkpoint and any earlier outgoing commits. If the push fails, the checkpoint stays local. Use **Push** to retry.
 
 The sparkle button or **G** sends the selected diff, including paths and deleted lines, to OpenCode for an editable subject. In Changed, **G** opens review and sends the selection immediately. To check the selection before sending it, press `C` first.
+
+The **Group changes** button or **Shift + G** sends two or more selected files to OpenCode to propose coherent file groups and subjects, then steps through one group at a time inside checkpoint review (`Group 1 of N`) without committing automatically. Generation keeps running in the background if you close the panel, and remains ready when you reopen within five minutes. Each group's files sort to the top and are preselected with its editable message, excluded files appear directly below with inline `Not sent · …` labels, and remaining rows show circled group numbers (`①`, `②`, …) sorted in group order. **Create checkpoint** commits the current group and loads the next one, **Skip group** leaves it uncommitted and moves on, **Create and push** appears on the final group, and **Exit grouping** (or `Escape` / `Cancel` once) exits grouping while staying in checkpoint review with your remaining selection restored. Sensitive, binary, and partially staged files are never sent online. If a file changes on disk after grouping and you have not edited its generated message, Omasync pauses before committing so you can recheck or regenerate the message. If grouping fails with another free model, Omasync recommends switching to DeepSeek V4.1 Flash in Settings and leaves the checklist open so you can pick files manually.
 
 **Settings → Commit message model** lists free OpenCode chat models. The default is `opencode/deepseek-v4.1-flash-free`. Overrides stay in `local.toml`. Omasync checks prices before each request and never switches models automatically. A rate limit shows the retry interval when available. You can still type a message or use the local summary.
 
@@ -134,6 +137,7 @@ omasync untrack .config/example/state.json
 omasync diff
 omasync checkpoint "Update my editor"
 omasync checkpoint-files -- "Update shortcuts" .config/hypr/bindings.lua
+omasync suggest --groups -- .config/hypr/bindings.lua .config/waybar/style.css
 omasync models
 omasync settings model opencode/deepseek-v4.1-flash-free
 omasync history
@@ -145,7 +149,7 @@ omasync fetch
 omasync sync "Laptop changes"
 ```
 
-`checkpoint` commits staged files and edits to tracked files. Use `--staged` for the staged set alone. Finish partially staged files manually. No command adds your whole home directory. `checkpoint-push -- MESSAGE FILE ...` combines a reviewed checkpoint with a push after confirmation.
+`checkpoint` commits staged files and edits to tracked files. Use `--staged` for the staged set alone, including hunks staged with `git add -p` or `lazygit`. Whole-file checkpoints still reject partially staged files. No command adds your whole home directory. `checkpoint-push -- MESSAGE FILE ...` combines a reviewed checkpoint with a push after confirmation. `suggest --groups -- FILE ...` proposes reviewed file groups and commit subjects online without committing.
 
 **Tracked** covers the whole Git index. **Untracked** and **Ignored** list top-level dotfiles and files inside dotfolders in your home directory. All four Files views sort folders first, then files, alphabetically. **Tracked**, **Untracked**, and **Ignored** share drill-down folder navigation: press Enter to open a folder, `Esc` or `Backspace` to move up, and use **Ignore folder** or **Unignore folder** on whole or partial folders. These views skip Git metadata and Omasync's local state directory. Add rules to `~/.gitignore` to exclude noisy folders or artifacts from Untracked (for example, `/.example-cache/`, `*.wants/`, editor swap or backup files such as `*.swp`, `*~`, and `*.bak`, or Electron state directories like `Cache/`, `GPUCache/`, and `Code Cache/`), or ignore and unignore files and folders directly. When `~/.gitignore` uses only the managed `# Global`, `# Home`, and `# Dotfiles` headers (or no comments), Omasync keeps it sorted in folders-first tree order automatically while preserving `!` negations. Each page shows up to 250 entries. Search checks across folders and prioritizes non-cache matches in Ignored. Use **Track** to stage new files. **Untrack** keeps a local copy. **Untrack and ignore** also updates `~/.gitignore`. **Unignore** can add exceptions for nested files while keeping siblings ignored.
 

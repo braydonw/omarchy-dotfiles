@@ -935,6 +935,7 @@ Item {
         if (review.children[i].maxStdoutBytes !== undefined) generator = review.children[i]
       verify(!!message && !!generator)
       function reply(text) { generator.succeeded(text, { reqId: review.genRequestId }) }
+      review.genPicked = review.picked.slice()
       review.startEdits = review.edits
       reply("First")
       compare(message.text, "First")
