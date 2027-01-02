@@ -1275,17 +1275,29 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
     if action == "aur":
         require(valid, "Invalid app name.")
         return key  # An explicit AUR choice is the only way to save an unlisted name.
+
+    def misread(name):
+        # Without a pin, a name such as emacs means omarchy-emacs.
+        return canonical_key(name, pinned=pinned) != name
+
+    def refuse(name):
+        hint = f"Manage the {name} package directly."
+        if action == "install" and _in_repository(name):
+            typed = key if valid else name
+            hint = f"To save the {name} package, use omasync apps remember {typed} packages."
+        elif action == "install":
+            hint = f"To save the {name} package, use omasync apps remember {name} aur."
+        raise ValueError(f"apps.{action} reads {name} as {canonical_key(name)}. {hint}")
+
     if action != "packages" and key in known:
+        if action != "forget" and misread(key):
+            refuse(key)
         return key
     row = find_app(rows, key)
     saved = row["name"]
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
-
-    def misread(name):
-        # Without a pin, a name such as emacs means omarchy-emacs.
-        return key != name and canonical_key(name, pinned=pinned) != name
 
     if action == "forget" and saved in saved_in_scope:
         return key if misread(saved) else saved
@@ -1313,12 +1325,7 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=()):
     if action == "forget":
         return key if misread(saved) else saved
     if action != "packages" and misread(saved):
-        hint = (
-            f"To save the {saved} package, use omasync apps remember {key if valid else saved} packages."
-            if action == "install"
-            else f"Manage the {saved} package directly."
-        )
-        raise ValueError(f"apps.{action} reads {saved} as {canonical_key(saved)}. {hint}")
+        refuse(saved)
     if action != "packages" and (
         listed or run("pacman", "-Qq", "--", saved, check=False).split() == [saved]
     ):

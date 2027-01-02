@@ -181,6 +181,50 @@ for action in ("install", "remove", "ignore", "forget"):
         self.remember("sample-editor", "forget", "local")
         self.assertNotIn("emacs", local.read_text())
 
+    def test_an_installed_package_named_like_another_app_is_not_saved_as_that_app(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        for installed in ({"emacs": "emacs"}, both, {}):
+            self.fake_pacman(installed=installed, repository=both)
+            self.config.write_text("version = 1\n")
+            for scope in ("shared", "local"):
+                failure = self.remember("emacs", "install", scope, fail=True)
+                self.assertIn("apps.install reads emacs as omarchy-emacs", failure)
+                self.assertIn("omasync apps remember emacs packages", failure)
+            for action in ("remove", "ignore"):
+                failure = self.remember("emacs", action, fail=True)
+                self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
+                self.assertNotIn("apps remember", failure)
+            self.assertEqual(self.remember("emacs", "packages"), "emacs")
+            plan = [x["name"] for x in self.cli("plan") if x["kind"] == "install"]
+            self.assertEqual(plan, [] if installed else ["emacs"])
+            self.assertEqual(self.remember("emacs", "install"), "emacs")  # Already literal.
+            self.assertEqual((self.saved("packages"), self.saved("install")), (["emacs"], []))
+        # Following the hint also repairs a choice that an older version saved.
+        self.fake_pacman(installed={"emacs": "emacs"}, repository=both)
+        self.config.write_text('[apps]\ninstall = ["emacs"]\n')
+        self.remember("emacs", "install", fail=True)
+        self.remember("emacs", "packages")
+        self.assertEqual([x for x in self.cli("plan") if x["kind"] == "install"], [])
+        self.remember("emacs", "forget")
+        self.assertEqual((self.saved("packages"), self.saved("install")), ([], []))
+
+    def test_an_aur_package_named_like_another_app_points_to_the_aur_choice(self):
+        self.fake_pacman(installed={"hex": "hex"}, repository={"hex-bin": "hex-bin"})
+        for recorded in ("[]", '["hex"]'):  # Installed by the user, or by Omasync.
+            self.write(".local/state/omasync/aur.json", recorded)
+            self.config.write_text("version = 1\n")
+            failure = self.remember("hex", "install", fail=True)
+            self.assertIn("apps.install reads hex as hex-bin", failure)
+            self.assertIn("omasync apps remember hex aur", failure)
+            for action in ("remove", "ignore"):
+                self.assertIn("reads hex as hex-bin", self.remember("hex", action, fail=True))
+            self.assertEqual(self.remember("hex", "aur"), "hex")
+            self.assertEqual(self.cli("plan"), [])
+            self.assertEqual(self.remember("hex", "install"), "hex")  # Already literal.
+            self.assertEqual((self.saved("aur"), self.saved("install")), (["hex"], []))
+            self.remember("hex", "forget")
+            self.assertEqual(self.saved("aur"), [])
+
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """
 import apps
