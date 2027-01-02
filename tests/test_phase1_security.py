@@ -1914,8 +1914,10 @@ for st in ("internal", "unknown"):
         non_bare.mkdir()
         (non_bare / "HEAD").write_text("ref: refs/heads/main\n")
 
-        self.py(f"""
-import secret_scan, time
+        self.py(
+            test_omasync.ASSERT_LINEAR
+            + f"""
+import secret_scan
 
 for good in (
     "https://github.com/Example/Dots.git",
@@ -1947,11 +1949,11 @@ for bad in (
         raise AssertionError(f"expected rejection for {{bad}}")
 
 # Linear-time scan check on 16 KiB uninterrupted text + generic *_KEY assignment rule.
-t0 = time.perf_counter()
 assert secret_scan.scan_text_bytes(b"a" * 16384) == []
-assert (time.perf_counter() - t0) < 0.05
+assert_linear(secret_scan.scan_text_bytes, lambda size: b"a" * size, 4096)
 assert secret_scan.scan_text_bytes(b"STRIPE_KEY = live_secret_value_1234\\n") == [(1, "secret-assignment")]
-""")
+"""
+        )
 
     def test_setup_checkout_immutable_oid_and_post_backup_conflict_revalidation(self):
         self.py("""
