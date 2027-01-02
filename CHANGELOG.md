@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.19.8] - 2027-01-02
+
 ### Fixed
 
 - `omasync plan` (and `omasync apply` in the terminal) now reports an advisory `remove-manual` row when `remove` is saved for an installed app that Omasync cannot uninstall automatically, such as a mise development environment or Gaming Tools, noting that it must be removed manually instead of leaving it out silently.
@@ -436,7 +438,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.7...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.8...HEAD
+[0.19.8]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.19.8
 [0.19.7]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.19.7
 [0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
