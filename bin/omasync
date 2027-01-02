@@ -1506,7 +1506,6 @@ def main(o):
                 allow_binary=o.allow_binary,
                 allow_public=o.allow_public,
                 allow_unknown_visibility=o.allow_unknown_visibility,
-                for_preview=True,
             )
         return repo.sync(
             op,
@@ -1886,7 +1885,7 @@ def cli():
         if (
             o.command in READ
             or o.command == "suggest"
-            or (o.dry_run and o.command not in ("push", "pull", "sync", "checkpoint-push"))
+            or o.dry_run
             or (
                 o.command == "apps"
                 and (not o.args or o.args[0] not in ("install", "remove", "remember", "create"))
