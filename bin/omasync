@@ -313,14 +313,21 @@ def disable_timer():
                 unit.symlink_to(target)
                 _systemctl("daemon-reload", failure="Failed to reload systemd user units.")
 
+        # Stop it first. Losing its link while it runs, as with disable --now, marks it as failed.
+        _systemctl("stop", "omasync.timer", failure="Failed to stop omasync.timer.")
         try:
-            _systemctl("disable", "--now", "omasync.timer", failure="Failed to disable omasync.timer.")
+            _systemctl("disable", "omasync.timer", failure="Failed to disable omasync.timer.")
         except BaseException:
             with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
                 restore_link()
             raise
         restore_link()
-    return timer_status()
+        after = timer_status()
+        if after.get("active_state") == "failed":
+            # An earlier failure no longer matters once the timer is off.
+            _systemctl("reset-failed", "omasync.timer", failure="Failed to reset omasync.timer.")
+            after = timer_status()
+    return after
 
 
 def _systemctl(*args, failure):

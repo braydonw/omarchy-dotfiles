@@ -25,8 +25,9 @@ ACTIVE = (
     "Id=omasync.timer\nLoadState=loaded\nActiveState=active\nResult=success\n\n"
     "Id=omasync.service\nLoadState=loaded\nActiveState=inactive\nResult=success\n"
 )
+DISABLE = ["--user stop omasync.timer", "--user disable omasync.timer"]
 OFF = '[sync]\ncheck_interval = "off"\n[notifications]\ndefault_changes = false\n'
-# Like systemctl, this removes a linked unit when disabling it.
+# Like systemctl, this removes a linked unit when disabling it, which makes a running timer fail.
 SYSTEMCTL = """#!/bin/sh
 echo "$*" >> "$HOME/systemctl.log"
 unit="$HOME/.config/systemd/user/omasync.timer"
@@ -36,7 +37,14 @@ disable)
   if [ -e "$HOME/fail" ]; then cat "$HOME/fail" >&2; exit 1; fi
   if [ -L "$unit" ]; then rm "$unit"; fi
   if [ -e "$HOME/fail-late" ]; then echo "Connection lost" >&2; exit 1; fi
+  if grep -q ActiveState=active "$HOME/timer.show"; then
+    sed -i '1,4{s/ActiveState=.*/ActiveState=failed/;s/Result=.*/Result=resources/}' "$HOME/timer.show"
+  fi ;;
+stop)
+  if [ -e "$HOME/fail-stop" ]; then echo "Access denied" >&2; exit 1; fi
   sed -i 's/ActiveState=active/ActiveState=inactive/' "$HOME/timer.show" ;;
+reset-failed)
+  sed -i '1,4{s/ActiveState=failed/ActiveState=inactive/;s/Result=.*/Result=success/}' "$HOME/timer.show" ;;
 enable) [ -L "$unit" ] || { echo "Unit omasync.timer does not exist" >&2; exit 1; } ;;
 esac
 """
@@ -232,7 +240,7 @@ class CommandTests(unittest.TestCase):
         unit = self.systemctl()
         target = os.readlink(unit)
         self.assertEqual(self.cli("timer", "disable"), {"state": "inactive", "active_state": "inactive"})
-        self.assertEqual(self.calls(), ["--user disable --now omasync.timer", "--user daemon-reload"])
+        self.assertEqual(self.calls(), [*DISABLE, "--user daemon-reload"])
         self.assertEqual(os.readlink(unit), target)
         self.cli("timer", "enable")
         self.assertEqual(self.calls(), ["--user enable --now omasync.timer"])
@@ -242,7 +250,7 @@ class CommandTests(unittest.TestCase):
         unit.unlink()
         unit.write_text("[Timer]\n")
         self.cli("timer", "disable")
-        self.assertEqual(self.calls(), ["--user disable --now omasync.timer"])
+        self.assertEqual(self.calls(), DISABLE)
         self.assertFalse(unit.is_symlink())
         self.assertEqual(unit.read_text(), "[Timer]\n")
 
@@ -261,7 +269,22 @@ class CommandTests(unittest.TestCase):
         target = os.readlink(unit)
         self.assertEqual(self.cli("timer", "disable", fail=True)["failure"], "Connection lost")
         self.assertEqual(os.readlink(unit), target)
-        self.assertEqual(self.calls(), ["--user disable --now omasync.timer", "--user daemon-reload"])
+        self.assertEqual(self.calls(), [*DISABLE, "--user daemon-reload"])
+        self.write("fail-stop", "")
+        self.assertEqual(self.cli("timer", "disable", fail=True)["failure"], "Access denied")
+        self.assertEqual(self.calls(), DISABLE[:1])
+
+    def test_timer_disable_clears_an_earlier_failure(self):
+        failed = ACTIVE.replace(
+            "ActiveState=active\nResult=success", "ActiveState=failed\nResult=resources"
+        )
+        unit = self.systemctl(failed)
+        self.assertEqual(self.cli("timer")["state"], "error")
+        self.assertEqual(self.cli("timer", "disable"), {"state": "inactive", "active_state": "inactive"})
+        self.assertEqual(
+            self.calls(), [*DISABLE, "--user daemon-reload", "--user reset-failed omasync.timer"]
+        )
+        self.assertTrue(unit.is_symlink())
 
     def test_timer_disable_when_it_is_not_installed(self):
         self.systemctl("Id=omasync.timer\nLoadState=not-found\nActiveState=inactive\n")
@@ -290,7 +313,7 @@ class CommandTests(unittest.TestCase):
             patch.object(mod.shutil, "which", return_value="/usr/bin/systemctl"),
         ):
             mod.disable_timer()
-        self.assertEqual(depths, [1])
+        self.assertEqual(depths, [1, 1])
 
     def test_timer_arguments_and_previews(self):
         self.systemctl()
