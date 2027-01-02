@@ -386,12 +386,12 @@ Before uninstalling, disable `omasync.timer` with `systemctl --user disable --no
 
 ## Development
 
-Work happens on branches. Each pull request merges into `main` with its own version and changelog notes. The panel header shows the version, or the branch name when the plugin runs from any other branch. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches. Each pull request merges into `main` with its own version and changelog notes. The panel header shows the version, or the branch name when the plugin runs from any other branch. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop; `scripts/look.py` renders the bar widget (or `--panel`) completely offscreen without opening a window on screen. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v
 omarchy plugin validate .
-omarchy agent look plugin . --set preview=dirty
+python scripts/look.py . --set preview=dirty
 ```
 
 See the [changelog](CHANGELOG.md) for release notes. Omasync is available under the [MIT license](LICENSE).

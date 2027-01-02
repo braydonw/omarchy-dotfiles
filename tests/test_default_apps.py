@@ -10,6 +10,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import test_omasync
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ".config/omasync/"
 EDITOR = """#!/bin/bash
@@ -46,13 +48,9 @@ class DefaultAppTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "home"
         self.home.mkdir()
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "OMARCHY_PATH": str(self.home.parent / "omarchy"),
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = test_omasync.isolated_env(
+            self.home, git=False, extra={"OMARCHY_PATH": str(self.home.parent / "omarchy")}
+        )
         for program in ("omarchy", "omarchy-shell"):
             self.write("bin/" + program, OMARCHY).chmod(0o755)
         self.env["PATH"] = str(self.home / "bin") + os.pathsep + self.env["PATH"]

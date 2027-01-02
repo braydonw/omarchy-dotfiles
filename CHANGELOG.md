@@ -4,13 +4,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-## [0.18.0] - 2027-01-02
+## [0.19.0] - 2027-01-02
 
 ### Added
 
 - Grouped checkpoint review (`Shift + G` or the **Group changes** button in checkpoint review, and `omasync suggest --groups -- FILE ...` in the CLI) asks the configured free OpenCode model to split selected changes into coherent file groups with editable commit subjects, then steps through one reviewed group at a time (`Group k of N`) with **Create checkpoint**, **Skip group**, and **Create and push** on the final group.
-- Per-file pre-scan and water-filling 24 KiB diff budgeting for grouped suggestions exclude sensitive, binary, oversized, and partially staged files locally (`not_sent`) without sending their names or contents online, detect files edited after grouping so you can recheck stale messages, and recommend DeepSeek V4.1 Flash in Settings when grouping fails on another free model.
+- Per-file pre-scan and water-filling 24 KiB diff budgeting for grouped suggestions exclude sensitive, binary, oversized, and partially staged files locally (`not_sent`) without sending their names or contents online, detect files edited after grouping so you can recheck stale messages, and recommend DeepSeek v4.1 when grouping fails on another free model.
 - `omasync checkpoint --staged` and `omasync commit --staged` now accept partially staged files (such as hunks staged with `git add -p` or `lazygit`), committing only the staged index entries with full secret, binary, and review-token verification while leaving unstaged worktree edits intact. Whole-file checkpoints continue to reject partially staged files.
+
+## [0.18.0] - 2027-01-01
+
+### Added
+
+- For development, `scripts/look.py` renders and checks the bar widget and popup panel completely offscreen using deterministic stock theme and language defaults, without opening floating windows on the live desktop or reading personal dotfiles.
+
+### Changed
+
+- Test runs and verification now strip live Wayland, X11, Hyprland, D-Bus, runtime socket, and ambient Git variables across the test suite and use `scripts/look.py` instead of `omarchy agent look plugin`, keeping background checks isolated while working on other branches or worktrees.
 
 ## [0.17.0] - 2027-01-01
 
@@ -359,7 +369,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/braydonw/omasync/compare/v0.15.0...v0.16.0

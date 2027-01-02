@@ -14,6 +14,72 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
+DISPLAY_ENV_DROP = (
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "DISPLAY",
+    "XAUTHORITY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SESSION_BUS_PID",
+    "XDG_RUNTIME_DIR",
+)
+HEADLESS_QT_ENV_DROP = (
+    *DISPLAY_ENV_DROP,
+    "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE",
+    "QT_IM_MODULE",
+    "OMARCHY_LANGUAGE_FILE",
+)
+
+
+def isolated_env(home, runtime_dir=None, base_env=None, *, git=True, extra=None):
+    """Build a test environment isolated from live display, D-Bus, runtime sockets, and ambient Git vars."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in DISPLAY_ENV_DROP and not k.startswith("GIT_")}
+    home_path = Path(home)
+    runtime_path = Path(runtime_dir) if runtime_dir is not None else home_path / ".runtime"
+    if runtime_path.is_symlink():
+        raise ValueError(f"runtime_dir must not be a symlink: {runtime_path}")
+    runtime_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(runtime_path, 0o700)
+    env["HOME"] = str(home_path)
+    env["XDG_CONFIG_HOME"] = str(home_path / ".config")
+    env["XDG_DATA_HOME"] = str(home_path / ".local/share")
+    env["XDG_STATE_HOME"] = str(home_path / ".local/state")
+    env["XDG_CACHE_HOME"] = str(home_path / ".cache")
+    env["XDG_RUNTIME_DIR"] = str(runtime_path)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if git:
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_AUTHOR_NAME"] = "Test"
+        env["GIT_AUTHOR_EMAIL"] = "test@example.invalid"
+        env["GIT_COMMITTER_NAME"] = "Test"
+        env["GIT_COMMITTER_EMAIL"] = "test@example.invalid"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def headless_qt_env(home=None, runtime_dir=None, base_env=None):
+    """Build an offscreen Qt/Quickshell environment with no live compositor or D-Bus access."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in HEADLESS_QT_ENV_DROP and not k.startswith("GIT_")}
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["QT_QUICK_BACKEND"] = "software"
+    if home is not None:
+        home_path = Path(home)
+        env["HOME"] = str(home_path)
+        env["XDG_CONFIG_HOME"] = str(home_path / ".config")
+        env["XDG_DATA_HOME"] = str(home_path / ".local/share")
+        env["XDG_STATE_HOME"] = str(home_path / ".local/state")
+        env["XDG_CACHE_HOME"] = str(home_path / ".cache")
+    if runtime_dir is not None:
+        env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    else:
+        env.pop("XDG_RUNTIME_DIR", None)
+    return env
 
 
 class Omasync(unittest.TestCase):
@@ -24,18 +90,7 @@ class Omasync(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.repo = self.home / ".dotfiles"
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_AUTHOR_NAME": "Test",
-            "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test",
-            "GIT_COMMITTER_EMAIL": "test@example.invalid",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        self.env = isolated_env(self.home, runtime_dir=self.base / "runtime")
         self.cmd("git", "init", "--bare", "-b", "main", self.repo)
         self.cmd("git", "--git-dir", self.repo, "config", "--local", "user.name", "Test")
         self.cmd(

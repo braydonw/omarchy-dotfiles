@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_omasync
+
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib"
 CLI = ROOT / "bin/omasync"
@@ -44,15 +46,9 @@ class LauncherIconTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "home"
         self.home.mkdir()
-        self.env = {
-            **os.environ,
-            "HOME": str(self.home),
-            "XDG_CONFIG_HOME": str(self.home / ".config"),
-            "OMARCHY_PATH": str(self.home.parent / "omarchy"),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-        }
+        self.env = test_omasync.isolated_env(
+            self.home, extra={"OMARCHY_PATH": str(self.home.parent / "omarchy")}
+        )
         omarchy = """case "$1" in
 region) echo us ;;
 commands) echo '{"commands": []}' ;;

@@ -443,6 +443,11 @@ class Phase3AppsTests(unittest.TestCase):
             patch.object(module.cfg, "validate", return_value=None),
             patch.object(module.cfg, "config", return_value={}),
             patch.object(module.cfg, "plugin_drift", return_value=[{"value": "plugin drift notice"}]),
+            patch.object(
+                module.extras,
+                "snapshot",
+                return_value={"launchers": [], "plugins": [], "themes": []},
+            ),
             patch.object(module, "profile", return_value="test"),
         ):
             result = module.checkup(FakeRepo())

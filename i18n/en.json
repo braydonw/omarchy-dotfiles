@@ -138,7 +138,7 @@
   "groupNotSent": { "one": "%1 sensitive, binary, or partially staged file was not sent.", "other": "%1 sensitive, binary, or partially staged files were not sent." },
   "groupStaleEdit": "Selected files changed after grouping. Review or regenerate the message, then create the checkpoint again.",
   "ofSelected": "%1 of %2 selected",
-  "reviewKeys": "Space Select   A All   M Message   G / Shift+G AI   Tab Actions",
+  "reviewKeys": "Space Select    A All    M Message    G Generate    Tab Actions",
   "reviewCancel": "Esc Cancel",
   "diff": "View diff",
   "edit": "Open in editor",
