@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&amp;label=version&amp;style=flat-square&amp;labelColor=222222&amp;color=a38a48" alt="Latest tag"></a>
-  <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Omarchy-4.6-858449?style=flat-square&amp;labelColor=222222" alt="Omarchy 4.6"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-6b7442?style=flat-square&amp;labelColor=222222&amp;logo=python&amp;logoColor=white" alt="Python 3.11 or newer"></a>
-  <a href="https://github.com/braydonw/omasync/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&amp;label=tests&amp;style=flat-square&amp;labelColor=222222&amp;color=565e36" alt="Tests"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/braydonw/omasync?style=flat-square&amp;labelColor=222222&amp;color=3c4125" alt="License"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&amp;label=version&amp;style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="Latest tag"></a>
+  <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Omarchy-4.6-78824b?style=flat-square&amp;labelColor=3c4125" alt="Omarchy 4.6"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-78824b?style=flat-square&amp;labelColor=3c4125&amp;logo=python&amp;logoColor=white" alt="Python 3.11 or newer"></a>
+  <a href="https://github.com/braydonw/omasync/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&amp;label=tests&amp;style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/braydonw/omasync?style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="License"></a>
 </p>
 
 <p align="center">
