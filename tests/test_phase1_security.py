@@ -1,5 +1,7 @@
 """Phase 1 security, reviewed-state contract, secret scanning, and descriptor I/O tests."""
 
+import fcntl
+import hashlib
 import json
 import re
 import struct
@@ -190,9 +192,11 @@ class Phase1SecurityTests(unittest.TestCase):
         (clone / ".config/foo").write_text("remote-2\n")
         self.cmd("git", "-C", str(clone), "commit", "-am", "r2")
         self.cmd("git", "-C", str(clone), "push")
-        self.cli("pull", "--yes", "--expect-review", pull_prev["review_token"])
-        self.assertEqual(self.git("rev-parse", "HEAD").strip(), r1)
-        self.assertEqual((self.home / ".config/foo").read_text(), "remote-1\n")
+        # A newer remote commit was never reviewed, so confirming the old preview changes nothing.
+        before = (self.git("rev-parse", "HEAD"), (self.home / ".config/foo").read_text())
+        self.cli("pull", "--yes", "--expect-review", pull_prev["review_token"], fail=True)
+        after = (self.git("rev-parse", "HEAD"), (self.home / ".config/foo").read_text())
+        self.assertEqual(after, before)
         pull_prev2 = self.cli("pull", "--dry-run")
         self.cli("pull", "--yes", "--expect-review", pull_prev2["review_token"])
         self.assertEqual((self.home / ".config/foo").read_text(), "remote-2\n")
@@ -224,6 +228,133 @@ class Phase1SecurityTests(unittest.TestCase):
             ".config/foo",
             fail=True,
         )
+
+    def saved_state(self):
+        """Hash every file in the home directory, including the repository and local state."""
+        return {
+            str(f.relative_to(self.home)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in self.home.rglob("*")
+            if f.is_file()
+        }
+
+    def preview(self, *args, fail=False):
+        """Run a preview and check that it left the home directory and repository as they were."""
+        before = self.saved_state()
+        result = self.cli(*args, fail=fail)
+        self.assertEqual(self.saved_state(), before, args)
+        return result
+
+    def test_previews_leave_repository_and_state_unchanged(self):
+        remote = self.setup_remote()
+        peer = self.base / "peer"
+
+        def incoming(text):
+            (peer / ".config/foo").write_text(text)
+            self.cmd("git", "-C", peer, "commit", "-am", "Incoming")
+            self.cmd("git", "-C", peer, "push", "origin", "HEAD:main")
+            return self.cmd("git", "-C", peer, "rev-parse", "HEAD").strip()
+
+        # origin has the same commit, but there is no tracking ref, upstream, or saved fetch.
+        self.git("push", str(remote), "main")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.cmd("git", "clone", remote, peer)
+        for action in ("pull", "push", "sync"):
+            plan = self.preview(action, "--dry-run")
+            self.assertEqual(plan["resolved_action"], "noop", action)
+            self.assertEqual(plan["status"]["upstream"], "origin/main")
+            self.assertGreater(plan["status"]["checked"], 0)
+        self.assertEqual(self.git("for-each-ref", "refs/remotes"), "")
+
+        # An incoming commit is reviewed in full, and the preview can then be confirmed.
+        oid = incoming("remote\n")
+        plan = self.preview("pull", "--dry-run")
+        self.assertEqual((plan["oid"], plan["files"]), (oid, [".config/foo"]))
+        self.assertEqual((plan["status"]["ahead"], plan["status"]["behind"]), (0, 1))
+        self.git("cat-file", "-e", self.initial)
+        self.cmd("git", "--git-dir", self.repo, "cat-file", "-e", oid, fail=True)
+        self.preview("push", "--dry-run", fail=True)
+        self.cli("pull", "--yes", "--expect-review", plan["review_token"])
+        self.assertEqual((self.home / ".config/foo").read_text(), "remote\n")
+
+        # Checkpoint previews do not store the edited file, and their tokens stay valid.
+        self.write(".config/foo", "edited here\n")
+        blob = self.cmd("git", "hash-object", self.home / ".config/foo").strip()
+        files = ("--", "Edit", ".config/foo")
+        self.preview("checkpoint", "--dry-run")
+        self.preview("checkpoint-files", "--dry-run", *files)
+        self.preview("sync", "--dry-run")
+        plan = self.preview("checkpoint-push", "--dry-run", *files)
+        self.cmd("git", "--git-dir", self.repo, "cat-file", "-e", blob, fail=True)
+        self.cli("checkpoint-push", "--yes", "--expect-review", plan["review_token"], *files)
+        self.assertEqual(self.cli("status")["ahead"], 0)
+
+        # Diverged history and failed previews save nothing either.
+        self.cmd("git", "-C", peer, "pull")
+        incoming("remote again\n")
+        self.write(".config/foo", "edited here too\n")
+        self.preview("checkpoint-push", "--dry-run", *files, fail=True)
+        self.cli("checkpoint", "Local")
+        self.preview("pull", "--dry-run", fail=True)
+        self.git("remote", "set-url", "origin", str(self.base / "missing"))
+        self.preview("sync", "--dry-run", fail=True)
+        self.assertEqual(self.cli("status")["error"], "")
+
+    def test_previews_run_while_another_operation_holds_the_lock(self):
+        self.setup_remote()
+        self.cli("push", "--yes")
+        self.write(".config/foo", "edited here\n")
+        with (self.home / ".local/state/omasync/lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("Another Omasync operation", self.cli("fetch", fail=True)["failure"])
+            self.preview("sync", "--dry-run")
+            self.preview("checkpoint-push", "--dry-run", "--", "Edit", ".config/foo")
+            self.write(".config/foo", "one\n")
+            self.preview("pull", "--dry-run")
+            self.preview("push", "--dry-run")
+
+    def test_preview_fails_like_fetch_when_origin_does_not_track_the_branch(self):
+        remote = self.setup_remote()
+        self.git("push", str(remote), "main")
+        default = "+refs/heads/*:refs/remotes/origin/*"
+        for refspecs in (
+            (),
+            ("+refs/heads/other:refs/remotes/origin/other",),
+            ("+refs/heads/*:refs/remotes/x/*",),
+            (default, "^refs/heads/main"),
+            ("^refs/heads/m*", default),
+        ):
+            self.git("config", "--replace-all", "remote.origin.fetch", "cleared")
+            self.git("config", "--unset-all", "remote.origin.fetch")
+            for refspec in refspecs:
+                self.git("config", "--add", "remote.origin.fetch", refspec)
+            self.cli("fetch", fail=True)
+            err = self.preview("pull", "--dry-run", fail=True)["failure"]
+            self.assertIn("remote.origin.fetch", err, refspecs)
+        self.git("config", "--replace-all", "remote.origin.fetch", default)
+        # Leftover merge settings are replaced when the upstream is set, so they do not matter.
+        self.git("config", "branch.main.merge", "refs/heads/other")
+        previewed = self.preview("pull", "--dry-run")["status"]["upstream"]
+        self.assertEqual((previewed, self.cli("fetch")["upstream"]), ("origin/main", "origin/main"))
+        self.git("branch", "--unset-upstream")
+        self.git("branch", "-m", "main", "a=b")
+        self.git("push", str(remote), "a=b")
+        self.assertEqual(self.preview("pull", "--dry-run")["status"]["upstream"], "origin/a=b")
+
+    def test_preview_reads_objects_from_an_unusual_repository_path(self):
+        moved = self.repo.with_name('.dot "a\\b"\nfiles')
+        self.repo.rename(moved)
+        self.write(".config/omasync/local.toml", f"[repository]\npath = {json.dumps(str(moved))}\n")
+        self.write(".config/foo", "edited here\n")
+        self.assertEqual(self.preview("checkpoint", "--dry-run")["files"], [".config/foo"])
+
+    def test_preview_matches_fetch_after_remote_branch_is_deleted(self):
+        remote = self.setup_remote()
+        self.cli("push", "--yes")
+        self.cmd("git", "--git-dir", remote, "update-ref", "-d", "refs/heads/main")
+        previewed = self.preview("push", "--dry-run")["status"]
+        fetched = self.cli("fetch")
+        for key in ("upstream", "ahead", "behind", "error"):
+            self.assertEqual(previewed[key], fetched[key], key)
 
     def test_terminal_show_distinguishes_previews_from_completed_actions(self):
         self.setup_remote()
