@@ -4,6 +4,28 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-02
+
+### Added
+
+- `omasync help COMMAND`, `omasync COMMAND --help`, and `-h` explain every command and its options, including what `omasync doctor` checks. `omasync help` now groups commands by task with a short description of each.
+- `omasync version`, `--version`, and `-V` print the version, and the branch when it is not `main`.
+- `omasync timer disable` stops background checks and keeps the timer installed, so `omasync timer enable` works again.
+- `omasync doctor` reports a missing, stopped, or failing background timer when remote checks or reminders are on.
+- Bash completion covers subcommands, scopes, profiles, and the options each command accepts.
+
+### Changed
+
+- `omasync timer` prints readable text instead of JSON. `--json` output is unchanged.
+- Options must be written in full. Abbreviations such as `--js` are refused.
+
+### Fixed
+
+- `omasync edit FILE --dry-run` no longer opens the editor.
+- `--dry-run` rejects unknown commands and invalid arguments, and commands that only read show their usual output.
+- Missing or extra arguments show how to use the command instead of `list index out of range` or being ignored.
+- Bash completion no longer suggests command names where a file name belongs.
+
 ## [0.19.0] - 2027-01-02
 
 ### Added
@@ -370,7 +392,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/braydonw/omasync/compare/v0.16.0...v0.17.0
