@@ -1279,8 +1279,14 @@ def saved_name(rows, key, action, known=(), saved_in_scope=()):
     if saved.startswith("launcher:"):
         require(action != "packages", "Only packages can be saved under packages.")
         return saved
+
+    def misread(name):
+        # Only apps.packages and apps.aur keep a name such as emacs from meaning omarchy-emacs.
+        literal = row.get("manual") or row.get("aur")
+        return key != name and canonical_key(name) != name and not literal
+
     if action == "forget" and saved in saved_in_scope:
-        return saved
+        return key if misread(saved) else saved
     listed = _is_listed(rows, row)
     if (
         action == "packages"
@@ -1303,7 +1309,12 @@ def saved_name(rows, key, action, known=(), saved_in_scope=()):
                 raise
             # The listed name is still a correct choice for non-forget actions.
     if action == "forget":
-        return saved
+        return key if misread(saved) else saved
+    require(
+        action != "install" or not misread(saved),
+        f"apps.install reads {saved} as {canonical_key(saved)}. To save the {saved} package, "
+        f"use omasync apps remember {key if valid else saved} packages.",
+    )
     if action != "packages" and (
         listed or run("pacman", "-Qq", "--", saved, check=False).split() == [saved]
     ):

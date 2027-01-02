@@ -541,7 +541,7 @@ class LiveScriptTests(unittest.TestCase):
         proc = self.toggle(self.tree)
         (self.root / "fail-restart").write_text("")
         self.enter(proc)
-        self.wait_for(lambda: "Omasync preview is still live" in self.calls.read_text())
+        self.wait_for(lambda: "Omasync preview did not end cleanly" in self.calls.read_text())
         (self.root / "fail-restart").unlink()
         self.live(self.main, "reset")
         self.assertLive(self.main)

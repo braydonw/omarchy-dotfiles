@@ -200,7 +200,7 @@ end_preview() {
   cd /
   guard=true expected="$1" lock_wait=600
   owns "$expected" || exit 0
-  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Omasync preview is still live" "Run scripts/live reset"' EXIT
+  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Omasync preview did not end cleanly" "Run scripts/live reset"' EXIT
   reset
 }
 

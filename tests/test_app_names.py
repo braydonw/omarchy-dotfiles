@@ -131,6 +131,25 @@ for action in ("install", "remove", "ignore", "forget"):
             self.assertIn("Use an exact name: rt-one, rt-two", failure)
         self.assertEqual(self.remember("rt-two", "install"), "rt-two")
 
+    def test_a_provider_whose_name_means_another_app_is_saved_literally_or_refused(self):
+        # Under apps.install, emacs means omarchy-emacs.
+        self.fake_pacman(
+            repository={"sample-editor": "emacs", "emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        )
+        failure = self.remember("sample-editor", "install", fail=True)
+        self.assertIn("omasync apps remember sample-editor packages", failure)
+        self.assertEqual(self.remember("sample-editor", "packages"), "emacs")
+        plan = [(x["kind"], x["name"]) for x in self.cli("plan") if x["kind"] == "install"]
+        self.assertEqual(plan, [("install", "emacs")])
+        self.assertEqual(self.remember("sample-editor", "install"), "emacs")  # Already literal.
+        self.assertEqual(self.saved("packages"), ["emacs"])
+        self.remember("sample-editor", "forget")
+        self.assertEqual(self.saved("packages"), [])
+        for name in ("omarchy-emacs", "emacs"):  # Clearing the provider keeps the other app.
+            self.config.write_text(f'[apps]\ninstall = ["{name}"]\n')
+            self.remember("sample-editor", "forget")
+            self.assertEqual(self.saved("install"), [name])
+
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """
 import apps
