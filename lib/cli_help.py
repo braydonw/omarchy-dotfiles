@@ -343,7 +343,7 @@ launcher:, plugin:, or theme:. SCOPE is shared (the default), local, or a profil
   install, remove Install or remove one now, after you confirm
   remember        Save a choice without installing or removing anything now:
                     install    Keep it installed
-                    remove     Keep it removed
+                    remove     Keep it removed (refused for protected packages)
                     ignore     Leave it out of unmanaged
                     packages   Save an exact repository package name
                     aur        Save an exact AUR package name

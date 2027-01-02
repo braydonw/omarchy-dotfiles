@@ -32,6 +32,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `omasync profile` and `omasync audit` work while another operation is running.
 - Bash completion no longer suggests command names where a file name belongs.
 
+## [0.19.2] - 2027-01-02
+
+### Fixed
+
+- `omasync apps remember NAME remove` refuses protected packages, such as `git`, and installed packages that provide one, such as `yay-bin`. Before, it reported success but the package was never removed. `omasync plan` and `omasync apply` now list a removal that is already saved for one, and how to clear it.
+
 ## [0.19.1] - 2027-01-02
 
 ### Changed
@@ -415,7 +421,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
 [Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
-[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.20.0
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.20.0
+[0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/braydonw/omasync/compare/v0.17.0...v0.18.0
