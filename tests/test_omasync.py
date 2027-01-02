@@ -114,7 +114,7 @@ class Omasync(unittest.TestCase):
         self.assertEqual(bool(p.returncode), fail, p.stdout + p.stderr)
         return p.stdout
 
-    def fake_pacman(self, installed=None, repository=None, defaults=()):
+    def fake_pacman(self, installed=None, repository=None, defaults=(), explicit=None):
         """Put a pacman on PATH that maps names to the installed or repository package with them."""
         tools = self.base / "fake-pacman"
         tools.mkdir(exist_ok=True)
@@ -122,14 +122,24 @@ class Omasync(unittest.TestCase):
         pacman.write_text(f"""#!{sys.executable}
 import sys
 installed, repository = {installed or {}!r}, {repository or {}!r}
+explicit = {explicit!r}
 flag, key = sys.argv[1], sys.argv[-1]
 packages = sorted(set(installed.values()))
-if flag == "-Qq" and key in installed:
-    print(installed[key])
+explicit_pkgs = packages if explicit is None else sorted(set(explicit))
+if flag == "-Qq":
+    args = sys.argv[3:] if sys.argv[2:3] == ["--"] else sys.argv[2:]
+    missing = False
+    for arg in args:
+        if arg in installed:
+            print(installed[arg])
+        else:
+            missing = True
+    if missing:
+        sys.exit(1)
 elif flag == "-Q":
     print(*(f"{{x}} 1.0" for x in packages), sep="\\n")
 elif flag in ("-Qqe", "-Qqn"):
-    print(*packages, sep="\\n")
+    print(*explicit_pkgs, sep="\\n")
 elif flag == "-T":
     print(*(x for x in sys.argv[2:] if x not in installed), sep="\\n")
     sys.exit(127)
@@ -3984,7 +3994,7 @@ def fake_run(*args, **kw):
         return explicit
     if args[:2] == ("pacman", "-T"):
         return apps.subprocess.CompletedProcess(args, 0, b"", b"")
-    if args[:3] == ("pacman", "-Qq", "--"):
+    if args[:3] == ("pacman", "-Qq", "--") and set(args[3:]) & {"nvim", "neovim"}:
         return "neovim"
     return ""
 apps.run = fake_run

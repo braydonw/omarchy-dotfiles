@@ -877,6 +877,7 @@ def remember(
     result = {"name": title, "scope": scope, "preference": action}
     if replaced:
         result["replaced_icons"] = replaced
+    require(expect_review in (None, review), "This launcher changed after the review. Review it again.")
     if dry_run:
         if removed:
             result["removed_icons"] = removed
@@ -887,7 +888,6 @@ def remember(
             "image_id": image_id[:16],
             "review_token": review,
         }
-    require(expect_review in (None, review), "This launcher changed after the review. Review it again.")
     added = resource and (not resource.exists() or (old or {}).get("icon") != resource.name)
     if added and path != LOCAL:
         result["track_icon"] = str(resource.relative_to(HOME))
