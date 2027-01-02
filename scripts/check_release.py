@@ -42,14 +42,18 @@ def sections(text):
     return found
 
 
-def check_released(text, base_text):
-    """Released sections are final. Merges can move a new entry into one without a conflict."""
-    released = sections(base_text)
-    return [
-        f"The changelog section {heading} is already released and must match main. Move new entries to [Unreleased]."
-        for heading, body in sections(text).items()
-        if heading != "[Unreleased]" and body != released.get(heading, body)
+def check_released(text, base_text, version=""):
+    """Released sections are final. VERSION is the one a release pull request adds."""
+    now, released = sections(text), sections(base_text)
+    errors = [
+        f"The changelog section {heading} is already released and must not change. Put new entries under [Unreleased]."
+        for heading, body in released.items()
+        if heading != "[Unreleased]" and now.get(heading) != body
     ]
+    for heading in now.keys() - released.keys() - {"[Unreleased]"}:
+        if not version or not heading.startswith(f"[{version}] - "):
+            errors.append(f"The changelog section {heading} does not belong in this pull request.")
+    return errors
 
 
 def check_changelog(text, version, previous):
@@ -81,8 +85,9 @@ def check_changelog(text, version, previous):
 
 def check_change(title, version, base_version, changelog, base_changelog):
     """Return problems with a pull request into main, or with the commit it became."""
-    errors = check_released(changelog, base_changelog)
-    if version == base_version and not title.startswith("Release v"):
+    added = version if version != base_version else ""
+    errors = check_released(changelog, base_changelog, added)
+    if not added and not re.match(r"Release v\d", title):
         return errors
     if not title.startswith("Release"):
         return [

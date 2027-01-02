@@ -15,14 +15,22 @@ set -euo pipefail
 # Dotfiles work can export GIT_DIR, which would point Git at another repository.
 unset "${!GIT_@}"
 
-tmp=
-trap '[[ -z $tmp ]] || rm -f "$tmp"' EXIT
+tmp=      # a link or file that is not in place yet
+session=  # the toggle that owns the next switch
+expected= # switch only if this toggle still owns the preview
+lock_wait=0
+
+remove_tmp() {
+  [[ -z $tmp ]] || rm -f "$tmp"
+}
+trap remove_tmp EXIT
 
 ID="braydonw.omasync"
 PLUGIN="$HOME/.config/omarchy/plugins/$ID"
 CLI="$HOME/.local/bin/omasync"
 SKILL="$HOME/.agents/skills/omasync"
 LOCK="$HOME/.local/state/omasync/lock"
+OWNER="$HOME/.local/state/omasync/live-preview"
 HERE=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)
 
 fail() {
@@ -70,7 +78,22 @@ take_lock() {
   [[ ! -L $LOCK ]] || fail "$LOCK must not be a link"
   exec {lock_fd}>>"$LOCK"
   chmod 600 "$LOCK"
-  flock -n "$lock_fd" || fail "Omasync is busy. Try again when it finishes"
+  flock -w "$lock_wait" "$lock_fd" || fail "Omasync is busy. Try again when it finishes"
+}
+
+owns() {
+  [[ $(cat "$OWNER" 2>/dev/null) == "$1" ]]
+}
+
+# The old owner keeps waiting until this changes, so call it only after a switch.
+save_owner() {
+  if [[ -n $session ]]; then
+    tmp="$OWNER.$$"
+    printf '%s\n' "$session" >"$tmp"
+    mv -T "$tmp" "$OWNER"
+  else
+    rm -f "$OWNER"
+  fi
 }
 
 restart_shell() {
@@ -83,6 +106,7 @@ switch_to() {
   [[ $(jq -r '.id' "$target/manifest.json" 2>/dev/null) == "$ID" ]] || fail "not an Omasync checkout: $target"
   omarchy plugin validate "$target" || fail "the plugin in $target is not valid, so nothing changed"
   take_lock
+  [[ -z $expected ]] || owns "$expected" || exit 0
   check_link "$CLI" bin/omasync "$target"
   check_link "$SKILL" skills/omasync "$target"
 
@@ -92,12 +116,13 @@ switch_to() {
   follow_plugin "$SKILL" skills/omasync
 
   if ! restart_shell; then
-    [[ $keep_on_failure == true ]] && fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
+    [[ $keep_on_failure == true ]] && save_owner && fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
     # The shell may have started the preview before reporting the failure.
     point "$PLUGIN" "$previous"
     restart_shell || fail "the plugin is back on $previous, but the shell did not restart. Run: omarchy restart shell"
     fail "the shell did not restart cleanly, so the plugin is back on $previous"
   fi
+  save_owner
 }
 
 status() {
@@ -116,63 +141,85 @@ is_live() {
   [[ -L $PLUGIN && $(realpath -m "$PLUGIN") == "$1" ]]
 }
 
+notify() {
+  omarchy notification send "$1" "$2" >/dev/null 2>&1 || true
+}
+
+# A closed terminal makes printing fail. That must not stop a finished switch.
 preview() {
   switch_to "$HERE" false
-  status
-  omarchy notification send "Previewing branch" "$(branch_of "$HERE")" >/dev/null 2>&1 || true
+  status || true
+  notify "Previewing branch" "$(branch_of "$HERE")"
 }
 
 reset() {
-  switch_to "$1" true
-  status
-  omarchy notification send "Preview ended" "Running $(branch_of "$1")" >/dev/null 2>&1 || true
+  local main
+  main=$(main_checkout)
+  switch_to "$main" true
+  status || true
+  notify "Preview ended" "Running $(branch_of "$main")"
 }
 
-# Stay in the foreground while the preview is live, so T3 Code shows it running.
-hold() {
-  local code
-  # Global, because the exit trap also runs after this function returns.
-  normal="$1"
+# End the preview that a toggle started, unless another one has replaced it.
+# It runs in the background, so it waits for Omasync and reports failures.
+end_preview() {
+  expected="$1" lock_wait=600
+  owns "$expected" || exit 0
+  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Preview is still live" "Run scripts/live reset"' EXIT
+  reset
+}
+
+# Runs when toggle exits, however that happens. A new session keeps a closing
+# terminal from interrupting the restart. The worktree may be gone by then.
+finish() {
+  local live="$HERE/scripts/live"
+  [[ -x $live ]] || live="$normal/scripts/live"
+  ! owns "$1" || setsid -f "$live" end "$1" </dev/null >/dev/null 2>&1
+}
+
+toggle() {
+  local id code stopped=
+  normal=$(main_checkout)
+  if [[ $HERE == "$normal" ]] && is_live "$normal"; then
+    fail "this is the normal checkout, so there is nothing to preview"
+  elif [[ $HERE == "$normal" ]] || is_live "$HERE"; then
+    reset
+    return
+  fi
+
+  id="$$-$EPOCHSECONDS-$RANDOM"
+  # Expanded now, because the trap also runs after this function returns.
+  trap "finish $id" EXIT
+  trap 'stopped=1' HUP INT TERM
+  # The switch ignores signals, so it never stops halfway. They count afterwards.
+  (
+    trap '' HUP INT TERM
+    trap remove_tmp EXIT
+    session="$id"
+    preview
+  )
   trap 'exit 0' HUP INT TERM
-  # Finish in a new session: closing the terminal must not interrupt the restart.
-  trap '[[ -z $tmp ]] || rm -f "$tmp"; ! is_live "$HERE" || setsid -f "$normal/scripts/live" reset </dev/null >/dev/null 2>&1' EXIT
+  [[ -z $stopped ]] || exit 0
+
+  # Stay in the foreground while the preview is live, so T3 Code shows it running.
   echo "Press Enter to end the preview."
-  while is_live "$HERE"; do
+  while owns "$id"; do
     code=0
     read -r -t 1 _ || code=$?
     # Above 128 is only the timeout. Anything else is Enter or a closed terminal.
     (( code > 128 )) || break
   done
-  is_live "$HERE" || echo "This preview has ended."
-}
-
-toggle() {
-  local main
-  main=$(main_checkout)
-  if [[ $HERE == "$main" ]]; then
-    is_live "$main" && fail "this is the normal checkout, so there is nothing to preview"
-    reset "$main"
-  elif is_live "$HERE"; then
-    reset "$main"
-  else
-    # A closed terminal must not stop the switch halfway. hold() notices it.
-    trap '' HUP INT TERM
-    preview
-    exec {lock_fd}>&-
-    hold "$main"
-  fi
+  owns "$id" || echo "This preview has ended."
 }
 
 usage="usage: scripts/live toggle|preview|reset|status"
-(( $# == 1 )) || fail "$usage"
+[[ $# == 1 || ( $# == 2 && $1 == end ) ]] || fail "$usage"
 
 case "$1" in
 toggle) toggle ;;
 preview) preview ;;
-reset)
-  main=$(main_checkout)
-  reset "$main"
-  ;;
+reset) reset ;;
 status) status ;;
+end) end_preview "${2:?}" ;; # used by toggle
 *) fail "$usage" ;;
 esac

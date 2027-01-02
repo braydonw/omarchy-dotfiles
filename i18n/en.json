@@ -328,7 +328,7 @@
   "noDiff": "No differences",
   "danger": "Confirm this operation?",
   "tip.version": "Omasync version: %1",
-  "tip.buildBranch": "Omasync is running from a development branch.\nBranch: %1\nVersion: %2",
+  "tip.buildBranch": "Omasync is running from a development branch.\nVersion: %1\nBranch: %2",
   "tip.branch": "Branch: %1\nUpstream: %2",
   "tip.noUpstream": "None configured",
   "tip.profile": "Profile: %1",

@@ -2132,15 +2132,16 @@ Item {
   TestCase {
     name: "BuildLabel"
     when: windowShown
-    function shown(o, text) {
-      if (o.text === text && o.visible) return o
+    function find(o, match) {
+      if (match(o)) return o
       const kids = o.children || []
       for (let i = 0; i < kids.length; i++) {
-        const found = shown(kids[i], text)
+        const found = find(kids[i], match)
         if (found) return found
       }
       return null
     }
+    function shown(o, text) { return find(o, i => i.text === text && i.visible) }
     function test_label() {
       const s = { ready: true, configured: true, branch: "main", files: [] }
       plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "main" } }, s))
@@ -2151,11 +2152,20 @@ Item {
       verify(!shown(dash, "v1.2.3"))
       const label = shown(dash, "feature/x")
       verify(label)
-      compare(label.tip, "feature/x 1.2.3")
+      compare(label.tip, "1.2.3 feature/x")
       // A long name shrinks instead of widening the panel.
       const long = "feature/" + "long-".repeat(40)
-      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: long } }, s))
-      tryVerify(() => shown(dash, long).width < dash.width)
+      const crowded = Object.assign({}, s, { branch: "dotfiles-" + long, profile: long, ahead: 200, behind: 80 })
+      for (const branch of ["main", long]) {
+        plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: branch } }, crowded))
+        tryVerify(() => {
+          const refresh = find(dash, o => o.label === "tip.refresh")
+          return refresh.width > 0 && refresh.mapToItem(dash, refresh.width, 0).x <= dash.width
+        })
+      }
+      // Branch names can contain anything that looks like a placeholder.
+      plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "fix/%1" } }, s))
+      compare(shown(dash, "fix/%1").tip, "1.2.3 fix/%1")
       plugin.applySummary(Object.assign({ omasync: { version: "1.2.3", branch: "feature/x" } }, s))
       // An error summary has no build, so the last one stays.
       plugin.applySummary({ files: [], error: "broken", statusError: true })

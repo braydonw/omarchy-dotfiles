@@ -204,7 +204,9 @@ def build_info(root=ROOT):
     except (OSError, ValueError):
         return info
     if head.startswith("ref: refs/heads/"):
-        info["branch"] = head.removeprefix("ref: refs/heads/")
+        branch = head.removeprefix("ref: refs/heads/")
+        # Git's reftable format writes this here and keeps the real branch elsewhere.
+        info["branch"] = "" if branch == ".invalid" else branch
     elif re.fullmatch(r"[0-9a-f]{40,64}", head):
         info["branch"] = head[:7]
     return info

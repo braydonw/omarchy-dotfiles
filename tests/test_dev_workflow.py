@@ -30,7 +30,7 @@ def changelog(version="0.17.0", previous="0.16.0", unreleased=""):
 
 class ReleaseCheckTests(unittest.TestCase):
     def release(self, title="Release v0.17.0: add things", version="0.17.0", base="0.16.0", text=None):
-        released = changelog(base, "0.15.0")
+        released = f"## [Unreleased]\n\n## [{base}] - 2027-02-03\n\n### Added\n\n- Thing.\n"
         return check_release.check_change(
             title, version, base, text or changelog(version, base), released
         )
@@ -72,7 +72,12 @@ class ReleaseCheckTests(unittest.TestCase):
 
     def test_other_changes_keep_the_version(self):
         check = check_release.check_change
-        for title in ("Add things", "Add things (#14)", "Release the lock sooner"):
+        for title in (
+            "Add things",
+            "Add things (#14)",
+            "Release the lock sooner",
+            "Release version text (#21)",
+        ):
             self.assertEqual(check(title, "0.16.0", "0.16.0", "", ""), [])
         self.assertEqual(len(check("Add things", "0.17.0", "0.16.0", "", "")), 1)
         self.assertTrue(check("Release v0.16.0: x", "0.16.0", "0.16.0", "", ""))
@@ -81,7 +86,12 @@ class ReleaseCheckTests(unittest.TestCase):
         released = changelog()
         check = check_release.check_released
         self.assertEqual(check(changelog(unreleased="\n### Added\n\n- New.\n"), released), [])
-        self.assertEqual(check(changelog("0.16.0", "0.15.0"), released), [])
+        self.assertTrue(check("# Changelog\n\n## [Unreleased]\n", released))
+        redated = released.replace("2027-02-03", "2027-02-04", 1)
+        self.assertEqual(len(check(redated, released)), 2)
+        added = released.replace("## [0.17.0]", "## [0.18.0] - 2027-03-04\n\n- New.\n\n## [0.17.0]")
+        self.assertEqual(len(check(added, released)), 1)
+        self.assertEqual(check(added, released, "0.18.0"), [])
         moved = released.replace("- Thing.\n", "- Thing.\n- New.\n", 1)
         self.assertEqual(len(check(moved, released)), 1)
         self.assertIn("[0.17.0]", check(moved, released)[0])
@@ -115,6 +125,9 @@ class BuildInfoTests(unittest.TestCase):
         tree = self.root.parent / "tree"
         self.git("worktree", "add", "-q", "-b", "feature/x", str(tree))
         self.assertEqual(build_info(tree), {"version": "1.2.3", "branch": "feature/x"})
+        (self.root / ".git/HEAD").write_text("ref: refs/heads/.invalid\n")
+        self.assertEqual(build_info(self.root)["branch"], "")
+        (self.root / ".git/HEAD").write_text("ref: refs/heads/main\n")
         self.git("checkout", "-q", "--detach")
         self.assertRegex(build_info(self.root)["branch"], r"^[0-9a-f]{7}$")
 
@@ -133,14 +146,19 @@ class LiveScriptTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
+        self.root = root
         self.home, self.main, self.tree = root / "home", root / "main", root / "tree"
         self.calls, stubs = root / "calls", root / "stubs"
         stubs.mkdir()
         self.write(
             stubs / "omarchy",
-            f'#!/bin/bash\necho "$*" >> "{self.calls}"\n[[ "$1 $2" == "$FAIL_ON" ]] && exit 1\n'
+            f'#!/bin/bash\necho "$*" >> "{self.calls}"\n'
             '[[ -n "${PROBE:-}" && "$1" == restart ]] && ! flock -n "$PROBE" true && '
-            f'echo "probe locked" >> "{self.calls}"\nexit 0\n',
+            f'echo "probe locked" >> "{self.calls}"\n'
+            # The first call to find a gate waits there until the test opens it.
+            f'if mv "{root}/gate-$1" "{root}/held-$1" 2>/dev/null; then\n'
+            f'  while [[ -e "{root}/held-$1" ]]; do sleep 0.02; done\nfi\n'
+            f'[[ "$1 $2" != "$FAIL_ON" && ! -e "{root}/fail-$1" ]]\n',
         )
         (stubs / "omarchy").chmod(0o755)
         self.env = {
@@ -233,16 +251,7 @@ class LiveScriptTests(unittest.TestCase):
         self.assertLive(self.main)
 
     def test_refuses_while_omasync_is_busy(self):
-        lock = self.home / ".local/state/omasync/lock"
-        self.write(lock, "")
-        holder = subprocess.Popen(
-            ["flock", str(lock), "sh", "-c", "echo held; read _"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(holder.communicate, "\n")
-        self.assertEqual(holder.stdout.readline(), "held\n")
+        self.hold_lock()
         self.assertIn("busy", self.live(self.tree, "preview", code=1))
         self.assertLive(self.main)
 
@@ -277,18 +286,42 @@ class LiveScriptTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.plugin.parent.iterdir()], [ID])
         subprocess.run(["flock", "-n", str(lock), "true"], check=True)
 
-    def toggle(self, checkout):
+    def hold_lock(self):
+        lock = self.home / ".local/state/omasync/lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(
+            ["flock", str(lock), "sh", "-c", "echo held; read _"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(holder.communicate)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        return holder
+
+    def gate(self, name):
+        """Stop the next `omarchy NAME` call. Returns a check that it waits, and a release."""
+        held = self.root / f"held-{name}"
+        (self.root / f"gate-{name}").write_text("")
+        self.addCleanup(held.unlink, missing_ok=True)
+        return lambda: self.wait_for(held.exists), held.unlink
+
+    def start_toggle(self, checkout, **env):
         proc = subprocess.Popen(
             # A background test run ignores Ctrl+C, and Bash cannot trap an ignored signal.
             ["env", "--default-signal=INT", str(checkout / "scripts/live"), "toggle"],
-            env=self.env,
+            env=self.env | env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
         )
-        self.addCleanup(proc.communicate)
+        self.addCleanup(lambda: proc.stdout.closed or proc.communicate())
+        return proc
+
+    def toggle(self, checkout):
+        proc = self.start_toggle(checkout)
         for line in proc.stdout:
             if "Press Enter" in line:
                 return proc
@@ -330,8 +363,7 @@ class LiveScriptTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text().count("Preview ended"), 1)
 
     def test_another_preview_takes_over_without_a_reset(self):
-        other = Path(f"{self.tree}-other")
-        self.git("worktree", "add", "-q", "-b", "feature/y", str(other))
+        other = self.other_tree()
         first = self.toggle(self.tree)
         second = self.toggle(other)
         self.assertEqual(first.wait(10), 0)
@@ -341,6 +373,88 @@ class LiveScriptTests(unittest.TestCase):
         self.live(self.main, "toggle")
         self.assertEqual(second.wait(10), 0)
         self.assertLive(self.main)
+
+    def enter(self, proc):
+        proc.stdin.write("\n")
+        proc.stdin.flush()
+        self.assertEqual(proc.wait(10), 0)
+
+    def other_tree(self):
+        other = Path(f"{self.tree}-other")
+        self.git("worktree", "add", "-q", "-b", "feature/y", str(other))
+        return other
+
+    def test_a_late_reset_leaves_the_next_preview_alone(self):
+        for successor in (self.tree, self.other_tree()):
+            with self.subTest(successor=successor.name):
+                self.calls.write_text("")
+                first = self.toggle(self.tree)
+                waiting, release = self.gate("plugin")
+                self.enter(first)
+                waiting()
+                # Let the worktree look free, as a reset from elsewhere would.
+                if successor == self.tree:
+                    self.live(self.main, "reset")
+                second = self.toggle(successor)
+                before = self.calls.read_text().count("Preview ended")
+                release()
+                time.sleep(1.5)
+                self.assertLive(successor)
+                self.assertIsNone(second.poll())
+                self.assertEqual(self.calls.read_text().count("Preview ended"), before)
+                self.enter(second)
+                self.wait_for(lambda: self.plugin.resolve() == self.main)
+                self.assertLive(self.main)
+
+    def test_ending_waits_for_omasync(self):
+        proc = self.toggle(self.tree)
+        holder = self.hold_lock()
+        self.enter(proc)
+        time.sleep(0.5)
+        self.assertLive(self.tree)
+        holder.communicate("\n")
+        self.assertReset()
+
+    def test_a_failed_end_is_reported(self):
+        proc = self.toggle(self.tree)
+        (self.root / "fail-restart").write_text("")
+        self.enter(proc)
+        self.wait_for(lambda: "Preview is still live" in self.calls.read_text())
+        (self.root / "fail-restart").unlink()
+        self.live(self.main, "reset")
+        self.assertLive(self.main)
+
+    def test_stopping_during_startup_ends_the_preview(self):
+        for stop in ("close", signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(stop=stop):
+                self.calls.write_text("")
+                waiting, release = self.gate("restart")
+                proc = self.start_toggle(self.tree)
+                waiting()
+                if stop == "close":
+                    proc.stdout.close()
+                    proc.stdin.close()
+                    proc.stdin = None
+                    os.killpg(proc.pid, signal.SIGHUP)
+                else:
+                    os.killpg(proc.pid, stop)
+                release()
+                proc.wait(10)
+                self.assertReset()
+
+    def test_a_failed_takeover_leaves_the_first_preview_in_charge(self):
+        first = self.toggle(self.tree)
+        waiting, release = self.gate("restart")
+        second = self.start_toggle(self.other_tree(), FAIL_ON="restart shell")
+        waiting()
+        time.sleep(1.5)
+        self.assertIsNone(first.poll())
+        release()
+        self.assertEqual(second.wait(10), 1)
+        self.assertLive(self.tree)
+        self.assertIsNone(first.poll())
+        self.enter(first)
+        self.assertReset()
 
     def test_toggle_in_the_normal_checkout_has_nothing_to_preview(self):
         self.assertIn("nothing to preview", self.live(self.main, "toggle", code=1))
