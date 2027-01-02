@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.19.4] - 2027-01-02
+
 ### Fixed
 
 - `omasync apps remember NAME install` no longer saves a package whose name Omasync reads as another app, such as `emacs` for `omarchy-emacs`, which made the plan install the other app. It now refuses and points to `packages`, or to `aur` for an AUR package, in the scope you chose. **Keep installed** in the panel shows the same message. `remove` and `ignore` also refuse such a name on this machine when only the active profile lists it under `packages` or `aur`.
@@ -11,6 +13,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Ignoring such a package after its installer fails no longer stops `apply` or ignores the other app. Omasync says why it cannot be ignored and asks again.
 - `omasync apps remember NAME forget` accepts the displayed name of such a package. When nothing is saved for it in that scope, Omasync says so instead of clearing the other app's choice.
 - A settings file that lists such a package under both `install` and `packages` or `aur` no longer overrides the choice for the other app.
+
+## [0.19.3] - 2027-01-02
+
+### Fixed
+
+- For development, the tests for slow secret-scan patterns no longer fail on a busy machine. They compare CPU time as the input grows, or check that the scan is skipped, instead of using wall-clock limits.
 
 ## [0.19.2] - 2027-01-02
 
@@ -400,7 +408,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.4...HEAD
+[0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
+[0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/braydonw/omasync/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/braydonw/omasync/compare/v0.18.0...v0.19.0
