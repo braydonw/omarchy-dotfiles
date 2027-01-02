@@ -1,6 +1,8 @@
 #!/bin/bash
 # Choose which Omasync checkout the desktop runs. Development only.
 #
+#   scripts/live toggle    preview this checkout until you press Enter or stop the
+#                          command, or end its preview if it is already live
 #   scripts/live preview   run the plugin, CLI, and skill from this checkout
 #   scripts/live reset     go back to the main checkout of this repository
 #   scripts/live status    show which checkout is live
@@ -13,14 +15,24 @@ set -euo pipefail
 # Dotfiles work can export GIT_DIR, which would point Git at another repository.
 unset "${!GIT_@}"
 
-tmp=
-trap '[[ -z $tmp ]] || rm -f "$tmp"' EXIT
+tmp= owner_tmp= # not in place yet
+session=        # the toggle that will own the next switch
+guard=false     # switch only if nothing changed since `expected` and `from` were read
+expected= from=
+lock_wait=0
+
+remove_tmp() {
+  [[ -z $tmp ]] || rm -f "$tmp"
+  [[ -z $owner_tmp ]] || rm -f "$owner_tmp"
+}
+trap remove_tmp EXIT
 
 ID="braydonw.omasync"
 PLUGIN="$HOME/.config/omarchy/plugins/$ID"
 CLI="$HOME/.local/bin/omasync"
 SKILL="$HOME/.agents/skills/omasync"
 LOCK="$HOME/.local/state/omasync/lock"
+OWNER="$HOME/.local/state/omasync/live-preview"
 HERE=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)
 
 fail() {
@@ -68,7 +80,27 @@ take_lock() {
   [[ ! -L $LOCK ]] || fail "$LOCK must not be a link"
   exec {lock_fd}>>"$LOCK"
   chmod 600 "$LOCK"
-  flock -n "$lock_fd" || fail "Omasync is busy. Try again when it finishes"
+  flock -w "$lock_wait" "$lock_fd" || fail "Omasync is busy. Try again when it finishes"
+}
+
+owns() {
+  [[ $(cat "$OWNER" 2>/dev/null) == "$1" ]]
+}
+
+# Written before the switch, so a full or read-only disk stops it in time.
+prepare_owner() {
+  [[ -n $session ]] || return 0
+  owner_tmp="$OWNER.$$"
+  printf '%s\n' "$session" >"$owner_tmp" || fail "cannot write $OWNER, so nothing changed"
+}
+
+# The old owner keeps waiting until this changes, so call it only after a switch.
+save_owner() {
+  if [[ -n $session ]]; then
+    mv -T "$owner_tmp" "$OWNER"
+  else
+    rm -f "$OWNER"
+  fi
 }
 
 restart_shell() {
@@ -81,20 +113,28 @@ switch_to() {
   [[ $(jq -r '.id' "$target/manifest.json" 2>/dev/null) == "$ID" ]] || fail "not an Omasync checkout: $target"
   omarchy plugin validate "$target" || fail "the plugin in $target is not valid, so nothing changed"
   take_lock
+  if [[ $guard == true ]] && ! { owns "$expected" && { [[ -z $from ]] || is_live "$from"; }; }; then
+    echo "Another preview has started, so nothing changed."
+    exit 0
+  fi
   check_link "$CLI" bin/omasync "$target"
   check_link "$SKILL" skills/omasync "$target"
 
+  prepare_owner
   previous=$(readlink "$PLUGIN")
   point "$PLUGIN" "$target"
   follow_plugin "$CLI" bin/omasync
   follow_plugin "$SKILL" skills/omasync
 
-  if ! restart_shell; then
-    [[ $keep_on_failure == true ]] && fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
+  if ! { restart_shell && save_owner; }; then
+    if [[ $keep_on_failure == true ]]; then
+      save_owner || true
+      fail "now using $target, but the shell did not restart. Run: omarchy restart shell"
+    fi
     # The shell may have started the preview before reporting the failure.
     point "$PLUGIN" "$previous"
     restart_shell || fail "the plugin is back on $previous, but the shell did not restart. Run: omarchy restart shell"
-    fail "the shell did not restart cleanly, so the plugin is back on $previous"
+    fail "the switch did not finish, so the plugin is back on $previous"
   fi
 }
 
@@ -110,22 +150,98 @@ status() {
   fi
 }
 
-(( $# == 1 )) || fail "usage: scripts/live preview|reset|status"
+is_live() {
+  [[ -L $PLUGIN && $(realpath -m "$PLUGIN") == "$1" ]]
+}
 
-case "$1" in
-preview)
+notify() {
+  omarchy notification send "$1" "$2" >/dev/null 2>&1 || true
+}
+
+# A closed terminal makes printing fail. That must not stop a finished switch.
+preview() {
   switch_to "$HERE" false
-  ;;
-reset)
+  status || true
+  notify "Omasync preview started" "$(branch_of "$HERE")"
+}
+
+reset() {
+  local main
   main=$(main_checkout)
   switch_to "$main" true
-  ;;
-status) ;;
-*) fail "usage: scripts/live preview|reset|status" ;;
-esac
+  status || true
+  notify "Omasync preview ended" "Running $(branch_of "$main")"
+}
 
-now=$(status)
-echo "$now"
-if [[ $1 != status ]]; then
-  omarchy notification send "Omasync" "$now" >/dev/null 2>&1 || true
-fi
+# The switch ignores signals, so it never stops halfway.
+uninterrupted() {
+  (
+    trap '' HUP INT TERM
+    trap remove_tmp EXIT
+    "$@"
+  )
+}
+
+# End the preview that a toggle started, unless another one has replaced it.
+# It runs in the background, so it waits for Omasync and reports failures.
+end_preview() {
+  guard=true expected="$1" lock_wait=600
+  owns "$expected" || exit 0
+  trap 'code=$?; remove_tmp; (( code == 0 )) || notify "Omasync preview is still live" "Run scripts/live reset"' EXIT
+  reset
+}
+
+# Runs when toggle exits, however that happens. A new session keeps a closing
+# terminal from interrupting the restart. The worktree may be gone by then.
+finish() {
+  local live="$HERE/scripts/live"
+  [[ -x $live ]] || live="$normal/scripts/live"
+  ! owns "$1" || setsid -f "$live" end "$1" </dev/null >/dev/null 2>&1
+}
+
+toggle() {
+  local id code stopped=
+  normal=$(main_checkout)
+  # Read first, so a preview that starts after this is never reset by mistake.
+  expected=$(cat "$OWNER" 2>/dev/null) || true
+  if [[ $HERE == "$normal" ]] && is_live "$normal"; then
+    fail "this is the normal checkout, so there is nothing to preview"
+  elif [[ $HERE == "$normal" ]] || is_live "$HERE"; then
+    guard=true
+    [[ $HERE == "$normal" ]] || from="$HERE"
+    uninterrupted reset
+    return
+  fi
+
+  id="$$-$EPOCHSECONDS-$RANDOM"
+  # Expanded now, because the trap also runs after this function returns.
+  trap "finish $id" EXIT
+  trap 'stopped=1' HUP INT TERM
+  # A signal during the switch counts when it finishes.
+  session="$id"
+  uninterrupted preview
+  trap 'exit 0' HUP INT TERM
+  [[ -z $stopped ]] || exit 0
+
+  # Stay in the foreground while the preview is live, so T3 Code shows it running.
+  echo "Press Enter to end the preview."
+  while owns "$id"; do
+    code=0
+    read -r -t 1 _ || code=$?
+    # Above 128 is only the timeout. Anything else is Enter or a closed terminal.
+    (( code > 128 )) || break
+  done
+  owns "$id" || echo "This preview has ended."
+}
+
+usage="usage: scripts/live toggle|preview|reset|status"
+[[ $# == 1 || ( $# == 2 && $1 == end ) ]] || fail "$usage"
+
+case "$1" in
+toggle) toggle ;;
+preview) uninterrupted preview ;;
+reset) uninterrupted reset ;;
+status) status ;;
+end) end_preview "${2:?}" ;; # used by toggle
+*) fail "$usage" ;;
+esac

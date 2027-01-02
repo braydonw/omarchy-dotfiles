@@ -1,0 +1,24 @@
+#!/bin/bash
+# Tag the checked-out commit on GitHub if it changed the version. CI runs this on
+# main after the tests pass. Running it again for the same commit is safe.
+
+set -euo pipefail
+
+version=$(jq -r .version manifest.json)
+before=$(git show HEAD^1:manifest.json | jq -r .version)
+if [[ $version == "$before" ]]; then
+  echo "The version is still $version, so there is nothing to tag."
+  exit 0
+fi
+
+tag="v$version"
+commit=$(git rev-parse HEAD)
+if tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null); then
+  [[ $tagged == "$commit" ]] && echo "$tag is already on this commit." && exit 0
+  echo "$tag is already on another commit: $tagged" >&2
+  exit 1
+fi
+
+object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$commit" -f type=commit --jq .sha)
+gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$object" --silent
+echo "Tagged $commit as $tag."

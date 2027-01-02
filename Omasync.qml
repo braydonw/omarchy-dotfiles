@@ -14,6 +14,8 @@ Panel {
   implicitHeight: icon.implicitHeight
   readonly property string executable: decodeURIComponent(String(Qt.resolvedUrl("bin/omasync")).replace(/^file:\/\//, ""))
   property var summary: ({ files: [] })
+  // Kept apart from the summary, so the header still shows it after an error.
+  property var build: ({})
   property string preview: ""
   property bool fetching: false
   property bool refreshQueued: false
@@ -88,6 +90,7 @@ Panel {
   function applySummary(next, epoch) {
     if (typeof epoch === "number" && epoch > summaryEpoch) summaryEpoch = epoch
     summaryAboutToChange()
+    if (next && next.omasync) build = next.omasync
     summary = next
   }
 
@@ -144,7 +147,11 @@ Panel {
             if (!best || (peer.summaryEpoch || 0) >= (best.summaryEpoch || 0)) best = peer
           }
         }
-        if (best) applySummary(best.summary, best.summaryEpoch || 0)
+        if (best) {
+          // The latest summary can be an error, which has no build.
+          if (best.build) build = best.build
+          applySummary(best.summary, best.summaryEpoch || 0)
+        }
       }
     }
   })

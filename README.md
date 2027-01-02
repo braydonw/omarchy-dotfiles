@@ -2,13 +2,17 @@
   <img src="docs/brand/omasync-wordmark.png" width="420" alt="Omasync">
 </p>
 
-[![Latest tag](https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&label=version&style=flat-square&color=607d45)](CHANGELOG.md)
-[![Omarchy 4.6](https://img.shields.io/badge/Omarchy-4.6-475569?style=flat-square)](https://omarchy.org/)
-[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/braydonw/omasync/actions/workflows/tests.yml)
-[![License](https://img.shields.io/github/license/braydonw/omasync?style=flat-square&color=64748b)](LICENSE)
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/braydonw/omasync?sort=semver&amp;label=version&amp;style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="Latest tag"></a>
+  <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Omarchy-4.6-78824b?style=flat-square&amp;labelColor=3c4125" alt="Omarchy 4.6"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-78824b?style=flat-square&amp;labelColor=3c4125&amp;logo=python&amp;logoColor=white" alt="Python 3.11 or newer"></a>
+  <a href="https://github.com/braydonw/omasync/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/braydonw/omasync/tests.yml?branch=main&amp;label=tests&amp;style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/braydonw/omasync?style=flat-square&amp;labelColor=3c4125&amp;color=78824b" alt="License"></a>
+</p>
 
-Review changes, save Git checkpoints, and manage apps, launchers, plugins, and themes from the Omarchy bar. Share settings across machines while keeping hardware choices local.
+<p align="center">
+  Review changes, save Git checkpoints, and manage apps, launchers, plugins, and themes from the Omarchy bar. Share settings across machines while keeping hardware choices local.
+</p>
 
 <p align="center">
   <img src="docs/screenshots/files.png" width="556" alt="Files showing eight changes on the desktop profile and one outgoing checkpoint">
@@ -46,7 +50,7 @@ ln -s "$HOME/Projects/omasync" "$HOME/.config/omarchy/plugins/braydonw.omasync"
 omarchy bar put braydonw.omasync --section right
 ```
 
-Then run the setup wizard above. To try another Git worktree on your desktop, run `scripts/live preview` inside it. `scripts/live reset` goes back to the main checkout.
+Then run the setup wizard above. To try another Git worktree on your desktop, run `scripts/live toggle` inside it. Press Enter or run it again to go back to the main checkout. `scripts/live reset` does the same from anywhere in the repository.
 
 </details>
 
@@ -372,13 +376,13 @@ Each local reminder appears once while its condition remains true. A checkpoint 
 
 Divergence alone does not establish a merge conflict. Pull checks again before making changes and only fast-forwards.
 
-`omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and reload the shell plugins.
+`omasync audit` compares the installed Omarchy defaults, routes, bindings, and shell layout with `omarchy-baseline.json`. Use `omasync audit save` after reviewing the changes. The bundled `omasync` agent skill covers maintenance. Update a published install with `omarchy plugin update braydonw.omasync`. For a linked checkout, update the checkout itself and run `omarchy restart shell`.
 
 Before uninstalling, disable `omasync.timer` with `systemctl --user disable --now omasync.timer`. Remove the integration symlinks, any shortcut you added to `~/.config/hypr/bindings.lua`, and the Bash source line. Keep the repo, local files, and backups.
 
 ## Development
 
-Work happens on branches from `dev`. `main` holds releases only. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches, and each pull request merges into `main`. The panel header shows the version, or the branch name when the plugin runs from any other branch. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v

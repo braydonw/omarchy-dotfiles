@@ -28,6 +28,7 @@ from common import (
     STATE,
     BusyError,
     OperationCanceled,
+    build_info,
     clean,
     dump,
     install_sigterm_handler,
@@ -1330,6 +1331,7 @@ def main(o):
         raise ValueError("Use omasync list apps or list extras.")
     if op == "status":
         status = repo.status()
+        status["omasync"] = build_info()
         if status["ready"] and status["configured"]:
             conf = cfg.config()
             notif = conf.get("notifications", {})
