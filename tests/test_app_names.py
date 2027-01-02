@@ -177,6 +177,9 @@ for action in ("install", "remove", "ignore", "forget"):
         self.config.write_text('[apps]\npackages = ["emacs"]\n')
         for action in ("install", "remove", "ignore"):
             self.assertEqual(self.remember("sample-editor", action, "local"), "emacs")
+        local.write_text('[apps]\nremove = ["emacs", "sample-editor"]\n')
+        self.remember("sample-editor", "forget", "local")
+        self.assertNotIn("emacs", local.read_text())
 
     def test_a_broken_database_refuses_guesses_but_not_listed_names(self):
         code = """
