@@ -46,7 +46,7 @@ ln -s "$HOME/Projects/omasync" "$HOME/.config/omarchy/plugins/braydonw.omasync"
 omarchy bar put braydonw.omasync --section right
 ```
 
-Then run the setup wizard above. To try another Git worktree on your desktop, run `scripts/live preview` inside it. `scripts/live reset` goes back to the main checkout.
+Then run the setup wizard above. To try another Git worktree on your desktop, run `scripts/live toggle` inside it. Press Enter or run it again to go back to the main checkout. `scripts/live reset` does the same from anywhere in the repository.
 
 </details>
 
@@ -378,9 +378,7 @@ Before uninstalling, disable `omasync.timer` with `systemctl --user disable --no
 
 ## Development
 
-Work happens on branches from `dev`. `main` holds releases only. In a development clone, run `git remote set-head origin dev` once so T3 Code starts worktrees and pull requests from `dev`.
-
-The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
+Work happens on branches from `dev`. `main` holds releases only. The Python tests use temporary home directories and local Git repositories. Run the last two checks on an Omarchy desktop. The screenshots above use sample data.
 
 ```sh
 python -B -m unittest discover -s tests -v

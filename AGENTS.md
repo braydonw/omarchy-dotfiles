@@ -5,10 +5,10 @@ This is the public `omasync` plugin for Omarchy. The plugin ID and panel IPC tar
 ## Development workflow
 
 - `main` holds releases only, because `omarchy plugin update` installs it. Every commit on `main` is `Release vX.Y.Z: short overview`, with no pull request number. Never push to it directly.
-- `dev` holds finished work for the next release. Branch from `origin/dev` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `dev` with a plain title that says what changed. If a new worktree starts from `main`, run `git remote set-head origin dev` in the main checkout.
+- `dev` holds finished work for the next release. Branch from `origin/dev` as `feature/…`, `fix/…`, or `docs/…` in your own worktree, and open the pull request against `dev` with a plain title that says what changed. T3 Code starts new worktrees from `main`, so confirm the base before your first commit.
 - `~/Projects/omasync` is the normal live checkout and stays on `dev`. Do not edit it while working in a worktree.
 - Agents may commit to and push their own branch, open pull requests, and file issues without asking. Merging, tagging, releasing, and changing repository settings need the user's approval. Use `17246072+braydonw@users.noreply.github.com` for every public commit, merge, and tag, and set it per command.
-- Check UI changes offscreen. Run `scripts/live preview` only when the user asks: it runs the branch against their real dotfiles, and only one checkout can be live. Run `scripts/live reset` from the main checkout before removing that worktree.
+- Check UI changes offscreen. The user previews a worktree with the **Preview live** action in T3 Code, which runs `scripts/live toggle`. Run `scripts/live` yourself only when they ask: it runs the branch against their real dotfiles, and only one checkout can be live. Run `scripts/live reset` from the main checkout before removing that worktree.
 - Add changelog notes under `[Unreleased]`. Only a release pull request changes the version. Released sections are final. Merging or rebasing across a release can move your note into one without a conflict, so check where it landed and move it back.
 - Look for issues only when asked. If you notice an unrelated bug while working, search for duplicates and file it instead of fixing it there. Issues and pull requests are public, so leave out personal data. Report security problems to the user privately.
 - If CI fails on a pull request, push the fix to the same branch. Never move a published tag.

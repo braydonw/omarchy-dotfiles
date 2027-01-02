@@ -1,7 +1,9 @@
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -232,6 +234,86 @@ class LiveScriptTests(unittest.TestCase):
         self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
         self.assertEqual([p.name for p in self.plugin.parent.iterdir()], [ID])
         subprocess.run(["flock", "-n", str(lock), "true"], check=True)
+
+    def toggle(self, checkout):
+        proc = subprocess.Popen(
+            # A background test run ignores Ctrl+C, and Bash cannot trap an ignored signal.
+            ["env", "--default-signal=INT", str(checkout / "scripts/live"), "toggle"],
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(proc.communicate)
+        for line in proc.stdout:
+            if "Press Enter" in line:
+                return proc
+        return self.fail("the preview did not stay open")
+
+    def wait_for(self, check):
+        deadline = time.monotonic() + 10
+        while not check() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(check())
+
+    def assertReset(self):
+        self.wait_for(lambda: "Preview ended" in self.calls.read_text())
+        self.assertLive(self.main)
+
+    def test_toggle_holds_until_enter_or_a_closed_terminal(self):
+        for finish in ("enter", "close", signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(finish=finish):
+                self.calls.write_text("")
+                proc = self.toggle(self.tree)
+                self.assertLive(self.tree)
+                self.assertIsNone(proc.poll())
+                if finish == "enter":
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
+                elif finish == "close":
+                    proc.stdin.close()
+                    proc.stdin = None
+                else:
+                    os.killpg(proc.pid, finish)
+                self.assertEqual(proc.wait(10), 0)
+                self.assertReset()
+
+    def test_second_toggle_ends_the_preview_once(self):
+        proc = self.toggle(self.tree)
+        self.live(self.tree, "toggle")
+        self.assertEqual(proc.wait(10), 0)
+        self.assertLive(self.main)
+        self.assertEqual(self.calls.read_text().count("Preview ended"), 1)
+
+    def test_another_preview_takes_over_without_a_reset(self):
+        other = Path(f"{self.tree}-other")
+        self.git("worktree", "add", "-q", "-b", "feature/y", str(other))
+        first = self.toggle(self.tree)
+        second = self.toggle(other)
+        self.assertEqual(first.wait(10), 0)
+        self.assertLive(other)
+        self.assertNotIn("Preview ended", self.calls.read_text())
+        self.assertIsNone(second.poll())
+        self.live(self.main, "toggle")
+        self.assertEqual(second.wait(10), 0)
+        self.assertLive(self.main)
+
+    def test_toggle_in_the_normal_checkout_has_nothing_to_preview(self):
+        self.assertIn("nothing to preview", self.live(self.main, "toggle", code=1))
+
+    def test_notifications_leave_out_paths(self):
+        self.live(self.tree, "preview")
+        self.live(self.main, "reset")
+        sent = [line for line in self.calls.read_text().splitlines() if line.startswith("notification")]
+        self.assertEqual(
+            sent,
+            [
+                "notification send Previewing branch feature/x",
+                "notification send Preview ended Running dev",
+            ],
+        )
 
     def test_usage(self):
         self.live(self.main, code=1)
