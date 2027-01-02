@@ -14,6 +14,40 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/omasync"
+DISPLAY_ENV_DROP = (
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "DISPLAY",
+    "XAUTHORITY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+)
+HEADLESS_QT_ENV_DROP = (
+    *DISPLAY_ENV_DROP,
+    "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE",
+    "QT_IM_MODULE",
+    "OMARCHY_LANGUAGE_FILE",
+)
+
+
+def headless_qt_env(home=None, runtime_dir=None, base_env=None):
+    """Build an offscreen Qt/Quickshell environment with no live compositor access."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in HEADLESS_QT_ENV_DROP}
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["QT_QUICK_BACKEND"] = "software"
+    if home is not None:
+        home_path = Path(home)
+        env["HOME"] = str(home_path)
+        env["XDG_CONFIG_HOME"] = str(home_path / ".config")
+        env["XDG_DATA_HOME"] = str(home_path / ".local/share")
+        env["XDG_STATE_HOME"] = str(home_path / ".local/state")
+        env["XDG_CACHE_HOME"] = str(home_path / ".cache")
+    if runtime_dir is not None:
+        env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    else:
+        env.pop("XDG_RUNTIME_DIR", None)
+    return env
 
 
 class Omasync(unittest.TestCase):
@@ -25,7 +59,7 @@ class Omasync(unittest.TestCase):
         self.home.mkdir()
         self.repo = self.home / ".dotfiles"
         self.env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k not in DISPLAY_ENV_DROP},
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "GIT_CONFIG_NOSYSTEM": "1",

@@ -2,19 +2,24 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "lib")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "lib"), str(ROOT / "tests")]
 
 import bump_version
 import check_release
+import look
+import test_omasync
 from common import build_info
 
 ID = "braydonw.omasync"
@@ -591,6 +596,273 @@ class LiveScriptTests(unittest.TestCase):
     def test_usage(self):
         self.live(self.main, code=1)
         self.live(self.main, "other", code=1)
+
+
+def _make_png_with_text():
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00")
+    return (
+        look.PNG_SIGNATURE
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"tEXt", b"Software\x00personal-machine")
+        + chunk(b"IDAT", idat)
+        + chunk(b"IEND", b"")
+    )
+
+
+class LookTests(unittest.TestCase):
+    def test_parse_property(self):
+        self.assertEqual(look.parse_property("preview=dirty"), ("preview", "dirty"))
+        self.assertEqual(look.parse_property("count=42"), ("count", 42))
+        self.assertEqual(look.parse_property("fetching=true"), ("fetching", True))
+        self.assertEqual(look.parse_property("items=[1,2]"), ("items", [1, 2]))
+        for bad in ("preview", "=dirty", "1bad=x", "a-b=x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                look.parse_property(bad)
+
+    def test_headless_envs_strip_display_and_compositor(self):
+        dirty = {
+            "PATH": "/usr/bin",
+            "WAYLAND_DISPLAY": "wayland-1",
+            "WAYLAND_SOCKET": "3",
+            "DISPLAY": ":0",
+            "XAUTHORITY": "/tmp/.Xauth",
+            "HYPRLAND_INSTANCE_SIGNATURE": "sig",
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "XDG_DATA_HOME": "/real/data",
+            "OMARCHY_LANGUAGE_FILE": "/real/lang",
+            "QT_QPA_PLATFORM": "wayland;xcb",
+            "QT_QPA_PLATFORMTHEME": "qtengine",
+            "QT_STYLE_OVERRIDE": "kvantum",
+            "QT_IM_MODULE": "fcitx",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = look.headless_env(
+                root / "home", root / "runtime", base_env=dirty, omarchy_path=root / "omarchy"
+            )
+            for key in look.HEADLESS_DROP_ENV:
+                self.assertNotIn(key, env)
+            self.assertEqual(env["QT_QPA_PLATFORM"], "offscreen")
+            self.assertEqual(env["QT_QUICK_BACKEND"], "software")
+            self.assertEqual(env["HOME"], str(root / "home"))
+            self.assertEqual(env["XDG_DATA_HOME"], str(root / "home/.local/share"))
+            self.assertEqual(env["XDG_RUNTIME_DIR"], str(root / "runtime"))
+            self.assertEqual(env["OMARCHY_PATH"], str(root / "omarchy"))
+
+            qt_env = test_omasync.headless_qt_env(root / "home", base_env=dirty)
+            for key in test_omasync.HEADLESS_QT_ENV_DROP:
+                self.assertNotIn(key, qt_env)
+            self.assertNotIn("XDG_RUNTIME_DIR", qt_env)
+            self.assertEqual(qt_env["QT_QPA_PLATFORM"], "offscreen")
+            self.assertEqual(qt_env["QT_QUICK_BACKEND"], "software")
+            self.assertEqual(qt_env["HOME"], str(root / "home"))
+            self.assertEqual(qt_env["XDG_DATA_HOME"], str(root / "home/.local/share"))
+
+    def test_strip_png_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shot.png"
+            path.write_bytes(_make_png_with_text())
+            look.strip_png_metadata(path)
+            raw = path.read_bytes()
+            self.assertTrue(raw.startswith(look.PNG_SIGNATURE))
+            self.assertNotIn(b"tEXt", raw)
+            self.assertNotIn(b"personal-machine", raw)
+            self.assertIn(b"IHDR", raw)
+            self.assertIn(b"IDAT", raw)
+            self.assertIn(b"IEND", raw)
+
+            # Truncated PNG without IEND must not be overwritten.
+            truncated = Path(tmp) / "truncated.png"
+            partial = _make_png_with_text()[:-12]
+            truncated.write_bytes(partial)
+            look.strip_png_metadata(truncated)
+            self.assertEqual(truncated.read_bytes(), partial)
+
+    def test_collect_problems(self):
+        plugin = Path("/tmp/demo plugin")
+        log = (
+            "  WARN: $HYPRLAND_INSTANCE_SIGNATURE is unset. Cannot connect to hyprland.\n"
+            "  WARN scene: file:///tmp/demo%20plugin/Omasync.qml:10: ReferenceError: oops\n"
+            " DEBUG qml: PREVIEW_ERROR bad prop"
+        )
+        problems = look.collect_problems(log, plugin, implicit="0x26", panel_mode=False)
+        self.assertEqual(len(problems), 3)
+        self.assertIn("ReferenceError: oops", problems[0])
+        self.assertEqual(problems[1], "bad prop")
+        self.assertIn("implicit size is 0x26", problems[2])
+        panel_problems = look.collect_problems(log, plugin, implicit="0x26", panel_mode=True)
+        self.assertEqual(len(panel_problems), 2)
+        general = look.collect_problems(
+            "  WARN: $HYPRLAND_INSTANCE_SIGNATURE is unset.\n  ERROR: module boom\n",
+            plugin,
+            include_general=True,
+        )
+        self.assertEqual(general, ["module boom"])
+
+    def test_populate_home_uses_selected_theme_and_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_home = root / "real"
+            omarchy = root / "omarchy"
+            theme = omarchy / "themes/sample-dark"
+            theme.mkdir(parents=True)
+            (theme / "colors.toml").write_text('background = "#101315"\n', encoding="utf-8")
+            (theme / "shell.toml").write_text("[bar]\nbackground = '#101315'\n", encoding="utf-8")
+            fake_home = root / "fake"
+            fake_home.mkdir()
+
+            look.populate_home(fake_home, real_home, omarchy, theme="Sample Dark", language="zh-Hans-CN")
+            self.assertTrue((fake_home / ".local/state/omarchy/current/theme/colors.toml").is_file())
+            self.assertTrue((fake_home / ".local/state/omarchy/current/theme/shell.toml").is_file())
+            self.assertEqual(
+                (fake_home / ".config/omarchy/language").read_text(encoding="utf-8"), "zh-Hans-CN\n"
+            )
+
+            for bad_theme in ("", "missing-theme", "../escape"):
+                with self.subTest(theme=bad_theme), self.assertRaises(ValueError):
+                    look.populate_home(fake_home, real_home, omarchy, theme=bad_theme)
+            for bad_lang in ("", "../bad"):
+                with self.subTest(language=bad_lang), self.assertRaises(ValueError):
+                    look.populate_home(fake_home, real_home, omarchy, language=bad_lang)
+
+    def test_plugin_entry_rejects_traversal_and_malformed_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "plugin"
+            plugin.mkdir()
+            for content in (
+                json.dumps({"entryPoints": {"barWidget": "../escape.qml"}}),
+                "[]",
+                json.dumps({"entryPoints": "bad"}),
+                "{not-json",
+            ):
+                (plugin / "manifest.json").write_text(content, encoding="utf-8")
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    look.plugin_entry(plugin)
+
+    @unittest.skipUnless(
+        shutil.which("quickshell")
+        and (Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy")) / "shell/Ui").is_dir(),
+        "quickshell and Omarchy shell QML modules are needed for offscreen preview test",
+    )
+    def test_offscreen_render_bar_and_panel_never_touches_compositor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "caller-home"
+            theme_dir = fake_home / ".local/state/omarchy/current/theme"
+            theme_dir.mkdir(parents=True)
+            (theme_dir / "colors.toml").write_text(
+                'background = "#101315"\nforeground = "#cacccc"\naccent = "#78824b"\n',
+                encoding="utf-8",
+            )
+            guard_bin = root / "bin"
+            guard_bin.mkdir()
+            hypr_log = root / "hyprctl.log"
+            hyprctl = guard_bin / "hyprctl"
+            hyprctl.write_text(
+                "#!/bin/sh\n"
+                f'printf "%s|%s|%s|%s\\n" "$WAYLAND_DISPLAY" "$DISPLAY" "$HYPRLAND_INSTANCE_SIGNATURE" "$*" >> {str(hypr_log)!r}\n'
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            hyprctl.chmod(0o755)
+            env = {
+                **os.environ,
+                "HOME": str(fake_home),
+                "XDG_CONFIG_HOME": str(fake_home / ".config"),
+                "PATH": f"{guard_bin}:{os.environ.get('PATH', '')}",
+                "WAYLAND_DISPLAY": "blocked-display",
+                "DISPLAY": ":999",
+                "HYPRLAND_INSTANCE_SIGNATURE": "blocked-sig",
+            }
+            bar_out = root / "bar.png"
+            bar = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/look.py"),
+                    str(ROOT),
+                    "--set",
+                    "preview=dirty",
+                    "--out",
+                    str(bar_out),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(bar.returncode, 0, bar.stdout + bar.stderr)
+            self.assertTrue(bar_out.is_file() and bar_out.stat().st_size > 0)
+            self.assertNotIn(b"tEXt", bar_out.read_bytes())
+
+            panel_out = root / "panel.png"
+            panel = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/look.py"),
+                    str(ROOT),
+                    "--panel",
+                    "--out",
+                    str(panel_out),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(panel.returncode, 0, panel.stdout + panel.stderr)
+            self.assertTrue(panel_out.is_file() and panel_out.stat().st_size > 0)
+            self.assertNotIn(b"tEXt", panel_out.read_bytes())
+
+            if hypr_log.exists():
+                for line in hypr_log.read_text(encoding="utf-8").splitlines():
+                    wayland, x11, sig, argv = line.split("|", 3)
+                    self.assertEqual((wayland, x11, sig), ("", "", ""), line)
+                    self.assertNotIn("dispatch", argv, line)
+
+            bad = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/look.py"),
+                    str(ROOT),
+                    "--set",
+                    "noSuchProperty=1",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("no property noSuchProperty", bad.stdout + bad.stderr)
+
+            readonly = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/look.py"),
+                    str(ROOT),
+                    "--set",
+                    "indicator=dirty",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(readonly.returncode, 1, readonly.stdout + readonly.stderr)
+            self.assertIn("--set indicator:", readonly.stdout + readonly.stderr)
 
 
 if __name__ == "__main__":

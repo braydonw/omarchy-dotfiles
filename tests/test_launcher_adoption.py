@@ -37,7 +37,18 @@ class LauncherAdoptionTests(unittest.TestCase):
         self.home.mkdir()
         self.omarchy = self.base / "omarchy"
         self.env = {
-            **os.environ,
+            **{
+                k: v
+                for k, v in os.environ.items()
+                if k
+                not in (
+                    "WAYLAND_DISPLAY",
+                    "WAYLAND_SOCKET",
+                    "DISPLAY",
+                    "XAUTHORITY",
+                    "HYPRLAND_INSTANCE_SIGNATURE",
+                )
+            },
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "OMARCHY_PATH": str(self.omarchy),
@@ -1031,7 +1042,7 @@ Item {
                 str(qml_dir),
             ],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=test_phase2_panel.headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,

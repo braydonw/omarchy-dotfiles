@@ -720,7 +720,7 @@ class HistoryBrowsePanelTests(unittest.TestCase):
         p = subprocess.run(
             [str(panel_tests.QMLTESTRUNNER), "-input", "tst_history.qml", "-import", str(qml_dir)],
             cwd=qml_dir,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            env=panel_tests.headless_qt_env(self.home),
             stdin=subprocess.DEVNULL,
             text=True,
             capture_output=True,
