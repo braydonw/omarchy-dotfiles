@@ -152,6 +152,7 @@ class LiveScriptTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(self.wait_until_idle)
         root = Path(tmp.name).resolve()
         self.root = root
         self.home, self.main, self.tree = root / "home", root / "main", root / "tree"
@@ -340,8 +341,15 @@ class LiveScriptTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(check())
 
+    def wait_until_idle(self):
+        """Wait for a background reset, which holds the lock until it exits."""
+        lock = self.home / ".local/state/omasync/lock"
+        if lock.exists():
+            subprocess.run(["flock", "-w", "10", str(lock), "true"], check=True)
+
     def assertReset(self):
         self.wait_for(lambda: "Omasync preview ended" in self.calls.read_text())
+        self.wait_until_idle()
         self.assertLive(self.main)
 
     def test_toggle_holds_until_enter_or_a_closed_terminal(self):
@@ -411,6 +419,7 @@ class LiveScriptTests(unittest.TestCase):
                 self.assertEqual(self.calls.read_text().count("Omasync preview ended"), before)
                 self.enter(second)
                 self.wait_for(lambda: self.plugin.resolve() == self.main)
+                self.wait_until_idle()
                 self.assertLive(self.main)
 
     def test_a_late_second_toggle_leaves_the_next_preview_alone(self):
