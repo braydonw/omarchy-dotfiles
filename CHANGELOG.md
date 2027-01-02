@@ -15,7 +15,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Changed
 
 - Reorganized the test suite from 20 legacy phase-named files into 41 feature-oriented `tests/test_*.py` modules, 11 standalone `tests/qml/tst_*.qml` suites loaded with the real `i18n/en.json` and strict QML warning failures, and shared fixtures and fast POSIX shell stubs in `tests/support/`.
-- Sharded GitHub Actions unit tests across 3 parallel jobs per Python version and split GUI tests into a dedicated Ubuntu 24.04 (Qt 6.4) job with `OMASYNC_REQUIRE_QML=1`.
+- Sharded GitHub Actions unit tests across 3 parallel jobs per Python version and split GUI tests into a dedicated Ubuntu 24.04 (Qt 6.4) job with `OMASYNC_REQUIRE_QML=1`, keeping `test (3.11)` and `test (3.14)` as required gate checks.
+
+## [0.19.7] - 2027-01-02
+
+### Changed
+
+- Updated the copyright years in `LICENSE` to 2026-2027.
 
 ## [0.19.6] - 2027-01-02
 
@@ -440,7 +446,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
 [Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
-[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.20.0
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.20.0
+[0.19.7]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.19.7
 [0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4

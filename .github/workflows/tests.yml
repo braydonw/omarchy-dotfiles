@@ -87,10 +87,30 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           OMASYNC_REQUIRE_QML: '1'
         run: python -B scripts/run_tests.py --gui-only --jobs 4 --timing
+  test:
+    # Gate job preserving the required check names: test (3.11) and test (3.14).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [test-unit, test-gui]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    steps:
+      - name: Verify test jobs succeeded
+        env:
+          UNIT_RESULT: ${{ needs.test-unit.result }}
+          GUI_RESULT: ${{ needs.test-gui.result }}
+        run: |
+          if [ "$UNIT_RESULT" != "success" ] || [ "$GUI_RESULT" != "success" ]; then
+            echo "Required test jobs did not succeed (test-unit=$UNIT_RESULT, test-gui=$GUI_RESULT)" >&2
+            exit 1
+          fi
   tag:
     # Runs only on main, after everything above passes.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, test-unit, test-gui]
+    needs: [checks, test-unit, test-gui, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
